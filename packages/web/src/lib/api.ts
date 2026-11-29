@@ -1905,6 +1905,16 @@ export const api = {
     /** D3: «عكس التحصيل» of the latest paid result (permission collections.reverse). */
     reverseCollection: (id: number, reason: string) =>
       request<any>(`/open-tasks/${id}/reverse-collection`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    officeCollectionQuote: (id: number) =>
+      request<{ collectionDay: string; rate: number | null; usdDue: any | null; remainingBalance: number }>(
+        `/open-tasks/${id}/office-collection/quote`,
+      ),
+    recordOfficeCollection: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-collection`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeCollection: (id: number, resultId: number, reason: string) =>
+      request<unknown>(`/open-tasks/${id}/office-collection/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      }),
     update: (id: number, data: any) => request<any>(`/open-tasks/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     cancel: (id: number, reasonId: number) =>
       request<{ task: any; cancellationReason: { id: number; category: string; value: string; label: string } }>(
@@ -2013,6 +2023,10 @@ export const api = {
 
   schedules: {
     get: (date: string) => request<DaySchedule>(`/schedules/${date}`),
+    officeCollectionNotices: (date: string) =>
+      request<Array<{ visitId: string; scheduledTime: string | null; cancelledAt: string }>>(
+        `/schedules/${date}/office-collection-notices`,
+      ),
     save: (date: string, data: { teams: Array<Partial<DayScheduleTeam> & Record<string, unknown>> }) => request<DaySchedule>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
   },
   // Team types catalog (DEC-026): company-wide; the branch picks which it schedules with.

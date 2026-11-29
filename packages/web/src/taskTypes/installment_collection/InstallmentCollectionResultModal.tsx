@@ -49,7 +49,16 @@ function money(n: number): string {
   return n.toLocaleString('ar-SY');
 }
 
-export default function InstallmentCollectionResultModal({ visitId, taskId, task, onClose, onSaved }: TaskResultModalProps) {
+type CollectionModalProps = TaskResultModalProps | (Omit<TaskResultModalProps, 'visitId'> & {
+  visitId?: undefined;
+  confirmedVisitId?: number | null;
+});
+
+export default function InstallmentCollectionResultModal(props: CollectionModalProps) {
+  const { visitId, taskId, task, onClose, onSaved } = props;
+  const office = visitId == null;
+  const confirmedVisitId = 'confirmedVisitId' in props ? props.confirmedVisitId : null;
+  const [submissionKey] = useState(() => office ? crypto.randomUUID() : null);
   const [mode, setMode] = useState<Mode>('paid_full');
   const [entries, setEntries] = useState<PaymentEntry[]>([newEntry()]);
   const [partialReasons, setPartialReasons] = useState<any[]>([]);
@@ -64,10 +73,14 @@ export default function InstallmentCollectionResultModal({ visitId, taskId, task
 
   // D5: the due and the USD rate are those of the visit's collection day (its
   // execution date), read from the server — refreshed right before submit.
-  const [serverDue, setServerDue] = useState<{ rate: number | null; usdDue: UsdDue | null; collectionDay: string } | null>(null);
+  const [serverDue, setServerDue] = useState<{ rate: number | null; usdDue: UsdDue | null; collectionDay: string; remainingBalance?: number } | null>(null);
   useEffect(() => {
-    if (!visitId || !taskId) return;
-    api.fieldVisits.taskUsdDue(visitId, taskId).then(setServerDue).catch(() => setServerDue(null));
+    if (!taskId) return;
+    const quote = visitId == null ? api.openTasks.officeCollectionQuote(taskId) : api.fieldVisits.taskUsdDue(visitId, taskId);
+    quote.then(setServerDue).catch((err: Error) => {
+      setServerDue(null);
+      if (visitId == null) setError(err.message);
+    });
   }, [visitId, taskId]);
   const usdDue: UsdDue | null = serverDue ? serverDue.usdDue : (task?.usdDue ?? null);
   const usdLinked = usdDue != null;
@@ -76,13 +89,14 @@ export default function InstallmentCollectionResultModal({ visitId, taskId, task
   // receivables keep the typed rate — out of scope).
   const centralRate = serverDue?.rate ?? null;
   const isWarranty = (task?.receivableSourceType ?? task?.receivable_source_type) === 'golden_warranty';
-  const fixedUsdRate = usdLinked ? usdDue!.dayRate : (isWarranty ? null : centralRate);
-  const usdLocked = !isWarranty;
+  const fixedUsdRate = usdLinked ? usdDue!.dayRate : (isWarranty && !office ? null : centralRate);
+  const usdLocked = office || !isWarranty;
 
   // المطلوب = الذمة (الرصيد المتبقي على القسط). للقسط المربوط بالدولار:
   // المتبقي بالدولار × سعر اليوم مقرّباً — لا القيمة المجمّدة على المهمة.
   const expectedAmount = useMemo(() => {
     if (usdDue) return usdDue.dueTodaySyp;
+    if (office) return serverDue?.remainingBalance ?? null;
     return num(
       task?.expectedAmountSyp
       ?? task?.expected_amount_syp
@@ -90,7 +104,7 @@ export default function InstallmentCollectionResultModal({ visitId, taskId, task
       ?? task?.remainingBalance
       ?? task?.remaining_balance,
     );
-  }, [task, usdDue]);
+  }, [task, usdDue, office, serverDue]);
 
   const isPayment = mode === 'paid_full' || mode === 'paid_partial';
   const totalPaid = useMemo(() => entries.reduce((s, e) => s + partSyp(e, fixedUsdRate), 0), [entries, fixedUsdRate]);
@@ -135,17 +149,27 @@ export default function InstallmentCollectionResultModal({ visitId, taskId, task
       closing_notes: notes.trim() || null,
     };
 
-    if (isPayment && usdLinked) {
+    if (isPayment && (usdLinked || office)) {
       // D5: re-read the due right before submitting; a changed due is shown, not rejected.
       try {
-        const fresh = await api.fieldVisits.taskUsdDue(visitId, taskId);
+        const fresh = visitId == null ? await api.openTasks.officeCollectionQuote(taskId) : await api.fieldVisits.taskUsdDue(visitId, taskId);
         const before = usdDue?.dueTodaySyp ?? null;
         setServerDue(fresh);
-        if (fresh.usdDue && before != null && fresh.usdDue.dueTodaySyp !== before) {
-          setError(`تغيّر المستحق إلى ${money(Number(fresh.usdDue.dueTodaySyp))} ل.س (سعر صرف يوم الزيارة) — راجع المبلغ ثم أعد التسجيل.`);
+        if ('remainingBalance' in fresh && (fresh.remainingBalance !== serverDue?.remainingBalance
+          || (fresh.rate !== serverDue?.rate && entries.some(entry => entry.method !== 'barter' && entry.currency === 'usd')))) {
+          setError('تغيّر رصيد القسط أو سعر الصرف. راجع المبلغ ثم أعد التسجيل.');
           return;
         }
-      } catch { /* the server re-validates anyway */ }
+        if (fresh.usdDue && before != null && fresh.usdDue.dueTodaySyp !== before) {
+          setError(`تغيّر المستحق إلى ${money(Number(fresh.usdDue.dueTodaySyp))} ل.س. راجع المبلغ ثم أعد التسجيل.`);
+          return;
+        }
+      } catch (error) {
+        if (office) {
+          setError(error instanceof Error ? error.message : 'تعذر التحقق من مستحق القسط');
+          return;
+        }
+      }
     }
 
     if (isPayment) {
@@ -209,7 +233,11 @@ export default function InstallmentCollectionResultModal({ visitId, taskId, task
 
     setSaving(true);
     try {
-      await api.fieldVisits.recordTaskResult(visitId, taskId, body);
+      if (visitId == null) {
+        await api.openTasks.recordOfficeCollection(taskId, { ...body, submissionKey, confirmedVisitId });
+      } else {
+        await api.fieldVisits.recordTaskResult(visitId, taskId, body);
+      }
       onSaved();
     } catch (e: any) {
       setError(e?.message ?? 'فشل تسجيل نتيجة تسديد الذمة');
@@ -223,11 +251,11 @@ export default function InstallmentCollectionResultModal({ visitId, taskId, task
       isOpen
       onClose={onClose}
       size="2xl"
-      title={<span className="flex items-center gap-2"><CreditCard className="h-5 w-5 text-emerald-600" />نتيجة تسديد الذمة</span>}
+      title={<span className="flex items-center gap-2"><CreditCard className="h-5 w-5 text-emerald-600" />{office ? 'تحصيل من المكتب' : 'نتيجة تسديد الذمة'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">إلغاء</button>
-          <button onClick={submit} disabled={saving}
+          <button onClick={submit} disabled={saving || (office && !serverDue)}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             تسجيل النتيجة
@@ -264,7 +292,7 @@ export default function InstallmentCollectionResultModal({ visitId, taskId, task
           )}
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {chooser.map(({ key, label, Icon, cls }) => (
+            {chooser.filter(({ key }) => !office || key === 'paid_full' || key === 'paid_partial').map(({ key, label, Icon, cls }) => (
               <button key={key} type="button" onClick={() => setMode(key)}
                 className={`rounded-lg border-2 p-3 text-center transition ${mode === key ? cls : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
                 <Icon className="mx-auto mb-1 h-5 w-5" />

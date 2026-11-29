@@ -7,6 +7,7 @@ import { DollarSign } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import { InfoLine, formatDate } from '../../components/tasks/shared';
 import type { TaskDetailData, TaskTypeExtension } from '../../components/tasks/types';
+import OfficeCollectionButton from '../../components/tasks/OfficeCollectionButton';
 
 const RECEIVABLE_SOURCE_TYPE_LABELS: Record<string, string> = {
   contract: 'عقد',
@@ -21,7 +22,7 @@ function money(value: unknown): string {
 
 // D3: «عكس التحصيل» — appends opposite entries (nothing is edited or deleted)
 // and makes the task collectable again. Behind collections.reverse.
-function ReverseCollectionAction({ taskId, reversal }: { taskId: number; reversal: any }) {
+function ReverseCollectionAction({ taskId, reversal, officeResultId }: { taskId: number; reversal: any; officeResultId?: number }) {
   const { user, hasPermission } = useAuthStore();
   const canReverse = user?.isSuperAdmin === true || hasPermission('collections.reverse');
   const [open, setOpen] = useState(false);
@@ -38,7 +39,8 @@ function ReverseCollectionAction({ taskId, reversal }: { taskId: number; reversa
     if (!await confirmDialog({ message: 'تأكيد عكس التحصيل؟ تُسجَّل قيود معاكسة ويعود القسط غير مسدَّد، ثم تُسجَّل النتيجة الصحيحة من جديد.', tone: 'danger' })) return;
     setBusy(true); setError('');
     try {
-      await api.openTasks.reverseCollection(taskId, reason.trim());
+      if (officeResultId) await api.openTasks.reverseOfficeCollection(taskId, officeResultId, reason.trim());
+      else await api.openTasks.reverseCollection(taskId, reason.trim());
       window.location.reload();
     } catch (e: any) {
       setError(e?.message ?? 'فشل عكس التحصيل');
@@ -70,6 +72,24 @@ function ReverseCollectionAction({ taskId, reversal }: { taskId: number; reversa
   );
 }
 
+function OfficeCollectionActions({ task }: Pick<TaskDetailData, 'task'>) {
+  const office = task.officeCollection;
+  if (!office) return null;
+  const result = office.result;
+  return (
+    <div className="mt-3 space-y-3">
+      <OfficeCollectionButton task={task} onRecorded={() => window.location.reload()} />
+      {result && <div className="rounded-lg border border-emerald-100 p-3">
+        <InfoLine label="آخر نتيجة من المكتب" value={money(result.paidAmountSyp)} />
+        <InfoLine label="المسجّل" value={result.recordedBy ?? '—'} />
+        <InfoLine label="تاريخ التسجيل" value={formatDate(result.recordedAt)} />
+        <ReverseCollectionAction taskId={Number(task.id)} officeResultId={result.id}
+          reversal={{ reversedAt: result.reversedAt, reversible: result.canReverse }} />
+      </div>}
+    </div>
+  );
+}
+
 function collectionOverviewCard(data: TaskDetailData) {
   const { task } = data;
   // قسط مربوط بالدولار (migr 493): المستحق يُحسب اليوم من الخادم.
@@ -94,6 +114,7 @@ function collectionOverviewCard(data: TaskDetailData) {
         )}
       </div>
       <ReverseCollectionAction taskId={Number((task as any).id)} reversal={(task as any).collectionReversal ?? null} />
+      <OfficeCollectionActions task={task} />
     </div>
   );
 }

@@ -20,6 +20,7 @@ import { taskDecisionLabel } from '../lib/taskDecisionLabels';
 import type { Client, GeoUnit } from '../lib/types';
 import { buildGeoPath, geoLevelLabel } from '../lib/geoPath';
 import ClientAvatar from '../components/ClientAvatar';
+import OfficeCollectionButton from '../components/tasks/OfficeCollectionButton';
 import { getOutcomeMeta, OUTCOMES_BY_GROUP, TelemarketingOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY, OUTCOME_MAP } from '@golden-crm/shared';
 import {
     getTaskPhase,
@@ -36,6 +37,7 @@ import PhoneCallLog from '../components/customers/PhoneCallLog';
 import DeviceOfferModal from '../components/clients/DeviceOfferModal';
 import NewServiceRequestModal from '../components/service-requests/NewServiceRequestModal';
 import { usePermissions } from '../hooks/usePermissions';
+import { useBranchContextStore } from '../hooks/useBranchContextStore';
 import ClientAppAccountCard from '../components/appAccounts/ClientAppAccountCard';
 import ServiceRequestsTab from './clientProfile/ServiceRequestsTab';
 import OwnershipTab from './clientProfile/OwnershipTab';
@@ -1384,7 +1386,7 @@ function timelineItemDevices(item: TimelineItem): InstalledDeviceRef[] {
     return item.data.devices ?? [];
 }
 
-function TaskNode({ task }: { task: any }) {
+function TaskNode({ task, onTaskUpdated }: { task: any; onTaskUpdated: () => void }) {
     const status = task.status as string;
     const phase = getTaskPhase(status as OpenTaskStatus);
     const typeLabel = OPEN_TASK_TYPE_LABELS[task.taskType] ?? task.taskType ?? 'مهمة';
@@ -1396,6 +1398,7 @@ function TaskNode({ task }: { task: any }) {
     const attempts: number = task.attemptsCount ?? 0;
     const lastAttempt = task.lastAttempt ?? null;
     const activeVisit = task.activeVisit ?? null;
+    const officeResult = task.officeCollection?.result;
 
     return (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1436,6 +1439,20 @@ function TaskNode({ task }: { task: any }) {
             )}
 
             {task.notes && <div className="mt-2 text-xs leading-relaxed text-slate-400">{task.notes}</div>}
+
+            {task.taskType === 'installment_collection' && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <OfficeCollectionButton task={task} onRecorded={onTaskUpdated} />
+                    {officeResult && (
+                        <Chip className={officeResult.reversedAt
+                            ? 'bg-slate-50 text-slate-600 border-slate-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'}>
+                            {officeResult.reversedAt ? 'تحصيل من المكتب · تم العكس' : 'تم التحصيل من المكتب'}
+                            {' · '}{Number(officeResult.paidAmountSyp).toLocaleString('ar-SY')} ل.س
+                        </Chip>
+                    )}
+                </div>
+            )}
 
             {(attempts > 0 || activeVisit || lastAttempt) && (
                 <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
@@ -1532,7 +1549,9 @@ function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeo
     );
 }
 
-function TimelineRow({ item, isLast, navigate }: { item: TimelineItem; isLast: boolean; navigate: ReturnType<typeof useNavigate> }) {
+function TimelineRow({ item, isLast, navigate, onTaskUpdated }: {
+    item: TimelineItem; isLast: boolean; navigate: ReturnType<typeof useNavigate>; onTaskUpdated: () => void;
+}) {
     const isTask = item.kind === 'task';
     const Icon = isTask ? taskTypeIcon(item.data.taskType) : Navigation;
     const dotClass = isTask ? taskDotClass(item.data.status) : visitDotClass(item.data.status);
@@ -1545,7 +1564,7 @@ function TimelineRow({ item, isLast, navigate }: { item: TimelineItem; isLast: b
                 {!isLast && <span className="mt-1 w-px flex-1 bg-slate-200" />}
             </div>
             <div className="min-w-0 flex-1 pb-6">
-                {isTask ? <TaskNode task={item.data} /> : <VisitNode visit={item.data} navigate={navigate} />}
+                {isTask ? <TaskNode task={item.data} onTaskUpdated={onTaskUpdated} /> : <VisitNode visit={item.data} navigate={navigate} />}
             </div>
         </li>
     );
@@ -1565,6 +1584,7 @@ function SummaryStat({ label, value, icon: Icon, className }: { label: string; v
 
 export function VisitsTab({ client }: { client: Client }) {
     const navigate = useNavigate();
+    const branchId = useBranchContextStore(state => state.branchId);
     const [visits, setVisits] = useState<any[]>([]);
     const [tasks, setTasks] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
@@ -1592,7 +1612,7 @@ export function VisitsTab({ client }: { client: Client }) {
             setVisits([]);
         }
         setLoading(false);
-    }, [client.id]);
+    }, [client.id, branchId]);
 
     useEffect(() => {
         fetchData();
@@ -1699,6 +1719,7 @@ export function VisitsTab({ client }: { client: Client }) {
                                 item={item}
                                 isLast={i === filteredTimeline.length - 1}
                                 navigate={navigate}
+                                onTaskUpdated={() => void fetchData()}
                             />
                         ))}
                     </ol>

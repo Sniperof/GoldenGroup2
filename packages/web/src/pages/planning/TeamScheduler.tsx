@@ -63,6 +63,7 @@ export default function TeamScheduler() {
     const [loading, setLoading] = useState(true);
     const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
     const [saveError, setSaveError] = useState<string | null>(null);
+    const [officeNotices, setOfficeNotices] = useState<Awaited<ReturnType<typeof api.schedules.officeCollectionNotices>>>([]);
     // DEC-026 D2: the branch picks which company team types it schedules with.
     const [typesOpen, setTypesOpen] = useState(false);
     const [typesDraft, setTypesDraft] = useState<number[]>([]);
@@ -83,6 +84,24 @@ export default function TeamScheduler() {
             .then(data => setTeams(toEditor(Array.isArray(data?.teams) ? data.teams : [])))
             .catch(() => setTeams([]))
             .finally(() => setLoading(false));
+    }, [date, branchId]);
+
+    useEffect(() => {
+        let active = true;
+        setOfficeNotices([]);
+        async function refresh() {
+            try {
+                const notices = await api.schedules.officeCollectionNotices(date);
+                if (active) setOfficeNotices(notices);
+            } catch {
+                // Retain the last successful response for this day and branch.
+            }
+        }
+        void refresh();
+        const timer = window.setInterval(() => {
+            if (document.visibilityState === 'visible') void refresh();
+        }, 30_000);
+        return () => { active = false; window.clearInterval(timer); };
     }, [date, branchId]);
 
     const typeByKey = useMemo(() => new Map(catalog.map(type => [type.key, type])), [catalog]);
@@ -211,6 +230,19 @@ export default function TeamScheduler() {
                     </button>
                 }
             />
+
+            {officeNotices.length > 0 && (
+                <section aria-live="polite" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                    <h2 className="font-bold">مواعيد تحررت بسبب التحصيل من المكتب</h2>
+                    <ul className="mt-1 space-y-1">
+                        {officeNotices.map(notice => (
+                            <li key={notice.visitId}>
+                                أُلغيت الزيارة #{notice.visitId}{notice.scheduledTime ? ` · ${notice.scheduledTime.slice(0, 5)}` : ''}
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            )}
 
             {/* Control Bar */}
             <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6 flex items-center gap-4 flex-wrap">
