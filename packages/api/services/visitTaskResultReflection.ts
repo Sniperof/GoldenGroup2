@@ -2515,34 +2515,139 @@ interface GoldenCardResultBody {
   closing_notes?: string | null;
 }
 
-export async function applyGoldenWarrantyCardDeliveryResult(
+export function applyGoldenWarrantyCardDeliveryResult(
   visitTaskId: number,
   body: GoldenCardResultBody,
   performedByUserId: number,
   externalDb?: PoolClient,
 ): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; visitCompleted: boolean; deliveredCount: number }> {
+  return applyGoldenCardResult({ channel: 'field_visit', visitTaskId }, body, performedByUserId, externalDb);
+}
+
+/**
+ * DEC-027: VIP card delivery from the office — the customer (or a named
+ * person on their behalf) collects the golden warranty card at the branch.
+ * Successful delivery only; every linked warranty must still await its card.
+ */
+export function applyOfficeGoldenWarrantyCardDeliveryResult(
+  context: OfficeCollectionContext,
+  body: GoldenCardResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; visitCompleted: boolean; deliveredCount: number }> {
+  return applyGoldenCardResult({ ...context, channel: 'office' }, body, performedByUserId, externalDb);
+}
+
+async function applyGoldenCardResult(
+  context: { channel: 'field_visit'; visitTaskId: number } | (OfficeCollectionContext & { channel: 'office' }),
+  body: GoldenCardResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; visitCompleted: boolean; deliveredCount: number }> {
+  const office = context.channel === 'office' ? context : null;
+  const visitTaskId = context.channel === 'field_visit' ? context.visitTaskId : null;
   const useExternal = externalDb != null;
   const db = useExternal ? (externalDb as PoolClient) : await pool.connect();
   try {
     if (!useExternal) await db.query('BEGIN');
 
-    const { rows: vtRows } = await db.query(
-      `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
-              fv.status AS visit_status, ot.device_id
-         FROM visit_tasks vt
-         JOIN field_visits fv ON fv.id = vt.field_visit_id
-         LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
-        WHERE vt.id = $1 LIMIT 1`,
-      [visitTaskId],
-    );
-    if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
-    const vt = vtRows[0];
-    if (vt.task_type !== 'golden_warranty_card_delivery') {
-      throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لتسليم كرت الكفالة فقط`);
+    let vt: any;
+    let scheduledBooking: Awaited<ReturnType<typeof loadOfficeCollectionBookings>>[number] | undefined;
+    if (office) {
+      // Visit start and cancellation take the visit row before its open tasks.
+      const lockedVisits = await loadOfficeCollectionBookings(db, office.openTaskId, true);
+      const { rows } = await db.query(
+        `SELECT ot.id AS source_open_task_id, ot.task_type, ot.status AS open_task_status, ot.device_id,
+                ot.branch_id, c.branch_id AS client_branch_id
+           FROM open_tasks ot JOIN clients c ON c.id = ot.client_id
+          WHERE ot.id = $1 FOR UPDATE OF ot FOR SHARE OF c`,
+        [office.openTaskId],
+      );
+      if (rows.length === 0) throw new ResultValidationError('مهمة تسليم الكرت غير موجودة', 404);
+      vt = rows[0];
+      if (vt.task_type !== 'golden_warranty_card_delivery') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا المسار خاص بتسليم كرت الكفالة`);
+      }
+      const branchId = Number(vt.branch_id);
+      if (!isPositiveInteger(branchId) || branchId !== Number(vt.client_branch_id) || !office.authorizeBranch(branchId)) {
+        throw new ResultValidationError('تسليم الكرت من المكتب مسموح في فرع الزبون وللموظف المخوّل فقط', 403);
+      }
+      if (typeof office.submissionKey !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(office.submissionKey)) {
+        throw new ResultValidationError('مفتاح تسجيل التسليم غير صالح');
+      }
+      // A resent request returns the result it already recorded.
+      const { rows: [previous] } = await db.query(
+        `SELECT r.id, r.reverted_at FROM visit_task_results r
+          WHERE r.open_task_id = $1 AND r.submission_key = $2 AND r.execution_channel = 'office'`,
+        [office.openTaskId, office.submissionKey],
+      );
+      if (previous) {
+        if (previous.reverted_at) throw new ResultValidationError('سبق التراجع عن نتيجة هذا الطلب', 409);
+        const { rows: [{ count }] } = await db.query(
+          `SELECT count(*)::int AS count FROM open_task_golden_warranties WHERE task_id = $1 AND link_status = 'delivered'`,
+          [office.openTaskId],
+        );
+        if (!useExternal) await db.query('COMMIT');
+        return { visitTaskResultId: Number(previous.id), openTaskNewStatus: 'completed', visitCompleted: false, deliveredCount: count };
+      }
+      const bookings = await loadOfficeCollectionBookings(db, office.openTaskId, false);
+      const [booking] = bookings;
+      if (booking && (bookings.length !== 1 || booking.visit_status !== 'scheduled' || booking.task_status !== 'pending'
+          || Number(booking.branch_id) !== branchId || !lockedVisits.some(locked => locked.visit_id === booking.visit_id))) {
+        throw new ResultValidationError(`لا يمكن تسليم الكرت من المكتب لأن المهمة مرتبطة بالزيارة #${booking.visit_id}`, 409);
+      }
+      if (booking && office.confirmedVisitId !== undefined && Number(booking.visit_id) !== office.confirmedVisitId) {
+        throw new ResultValidationError('تغيّر حجز المهمة. حدّث الصفحة وأكّد فصل المهمة من الزيارة.', 409);
+      }
+      scheduledBooking = booking;
+      const allowed = booking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
+      if (!allowed.includes(vt.open_task_status)) {
+        throw new ResultValidationError('حالة مهمة تسليم الكرت الحالية لا تسمح بالتسليم من المكتب', 409);
+      }
+      if (body.final_decision !== 'delivered') {
+        throw new ResultValidationError('تسليم الكرت من المكتب يقبل التسليم الناجح فقط');
+      }
+    } else {
+      await db.query(
+        `SELECT ot.id FROM open_tasks ot
+           JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
+          WHERE vt.id = $1 FOR UPDATE OF ot`,
+        [visitTaskId],
+      );
+      const { rows: vtRows } = await db.query(
+        `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
+                fv.status AS visit_status, ot.device_id
+           FROM visit_tasks vt
+           JOIN field_visits fv ON fv.id = vt.field_visit_id
+           LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
+          WHERE vt.id = $1 LIMIT 1`,
+        [visitTaskId],
+      );
+      if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
+      vt = vtRows[0];
+      if (vt.task_type !== 'golden_warranty_card_delivery') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لتسليم كرت الكفالة فقط`);
+      }
+      if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
+        throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
+      }
     }
-    if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
-      throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
-    }
+    const taskId = vt.source_open_task_id ? Number(vt.source_open_task_id) : null;
+    const readOpenTaskState = async () => taskId == null ? null : (await db.query(
+      `SELECT status, last_waiting_status, cancellation_reason, expected_date::text, expected_time
+         FROM open_tasks WHERE id = $1`,
+      [taskId],
+    )).rows[0];
+    const readCardLinks = async () => taskId == null ? [] : (await db.query(
+      `SELECT link.warranty_id AS "warrantyId", link.link_status AS "linkStatus",
+              w.card_delivery_task_id AS "cardDeliveryTaskId"
+         FROM open_task_golden_warranties link
+         JOIN device_warranties w ON w.id = link.warranty_id
+        WHERE link.task_id = $1 ORDER BY link.warranty_id`,
+      [taskId],
+    )).rows;
+    const taskBefore = await readOpenTaskState();
+    const linksBefore = await readCardLinks();
 
     const decision = body.final_decision;
     if (!['delivered', 'rescheduled', 'cancelled'].includes(decision)) {
@@ -2569,7 +2674,12 @@ export async function applyGoldenWarrantyCardDeliveryResult(
       closingNotes = `تم تسليم الكرت إلى: ${recipient}${closingNotes ? ` — ${closingNotes}` : ''}`;
     }
 
-    const { rows: vtrRows } = await db.query(
+    const { rows: vtrRows } = office ? await db.query(
+      `INSERT INTO visit_task_results
+         (open_task_id, execution_channel, submission_key, final_decision, reason_code, closing_notes, closed_by)
+       VALUES ($1, 'office', $2, $3, NULL, $4, $5) RETURNING id`,
+      [office.openTaskId, office.submissionKey, decision, closingNotes, performedByUserId],
+    ) : await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
@@ -2580,7 +2690,7 @@ export async function applyGoldenWarrantyCardDeliveryResult(
        RETURNING id`,
       [visitTaskId, decision, body.reason_code ?? null, closingNotes, performedByUserId],
     );
-    const visitTaskResultId: number = vtrRows[0].id;
+    const visitTaskResultId = Number(vtrRows[0].id);
 
     let deliveredCount = 0;
     if (decision === 'delivered') {
@@ -2599,7 +2709,12 @@ export async function applyGoldenWarrantyCardDeliveryResult(
     }
 
     const newVtStatus = decision === 'cancelled' ? 'cancelled' : 'completed';
-    await db.query(`UPDATE visit_tasks SET status = $1, updated_at = NOW() WHERE id = $2`, [newVtStatus, visitTaskId]);
+    let detachedBooking: Awaited<ReturnType<typeof detachOfficeBooking>> | null = null;
+    if (!office) {
+      await db.query(`UPDATE visit_tasks SET status = $1, updated_at = NOW() WHERE id = $2`, [newVtStatus, visitTaskId]);
+    } else if (scheduledBooking) {
+      detachedBooking = await detachOfficeBooking(db, scheduledBooking);
+    }
 
     if (vt.source_open_task_id) {
       if (openTaskNewStatus === 'cancelled') {
@@ -2618,7 +2733,27 @@ export async function applyGoldenWarrantyCardDeliveryResult(
       }
     }
 
-    const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
+    // DEC-023 D2: the effects journal the revert reads.
+    if (taskId != null) {
+      const linksAfter = await readCardLinks();
+      await db.query(
+        `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+         VALUES ($1, 'golden_warranty_card_delivery', $2::jsonb)`,
+        [visitTaskResultId, JSON.stringify({
+          cards: linksBefore.map((before: any) => ({
+            warrantyId: Number(before.warrantyId),
+            before: { linkStatus: before.linkStatus, cardDeliveryTaskId: before.cardDeliveryTaskId },
+            after: (({ linkStatus, cardDeliveryTaskId }: any) => ({ linkStatus, cardDeliveryTaskId }))(
+              linksAfter.find((row: any) => Number(row.warrantyId) === Number(before.warrantyId)) ?? {},
+            ),
+          })),
+          openTask: { id: taskId, before: taskBefore, after: await readOpenTaskState() },
+          visitTask: office ? null : { id: visitTaskId, before: vt.status, after: newVtStatus },
+          detachedBooking,
+        })],
+      );
+    }
+    const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, visitCompleted: completion.completed, deliveredCount };
   } catch (err) {

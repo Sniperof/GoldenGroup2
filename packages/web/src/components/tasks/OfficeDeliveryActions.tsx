@@ -1,6 +1,6 @@
 // DEC-027: office results on the task page — the header button (D10) and,
 // under an office result, its revert inside the edit window (§3.5).
-// Serves «تسليم من المقر» (device delivery) and gift delivery from the office.
+// Serves «تسليم من المقر» (device delivery), gift delivery and VIP card delivery from the office.
 import { useState, type ComponentType } from 'react';
 import { RotateCcw, Store } from '../ui/icons';
 import { api } from '../../lib/api';
@@ -10,6 +10,7 @@ import { formatDateTime } from './shared';
 import { Avatar } from './page/primitives';
 import DeviceDeliveryResultModal from '../../taskTypes/device_delivery/DeviceDeliveryResultModal';
 import GiftDeliveryResultModal from '../../taskTypes/gift_delivery/GiftDeliveryResultModal';
+import GoldenWarrantyCardDeliveryModal from '../../taskTypes/golden_warranty_card_delivery/GoldenWarrantyCardDeliveryModal';
 
 type OfficeModal = ComponentType<{
   visitId: null;
@@ -144,5 +145,19 @@ export function OfficeGiftResult({ task }: { task: any }) {
     <OfficeResultCard task={task} result={result} title="تسليم الهدية من المكتب"
       confirmMessage="تأكيد التراجع عن تسليم الهدية؟ تعود هدايا المهمة بانتظار التسليم، ثم يمكن تسجيل النتيجة الصحيحة."
       reverse={reason => api.openTasks.reverseOfficeGiftDelivery(Number(task.id), result.id, reason)} />
+  );
+}
+
+// ── VIP card delivery from the office ──────────────────────────────────────
+export function OfficeCardButton({ task }: { task: any }) {
+  return <OfficeRecordButton task={task} office={task.officeCard} label="تسليم الكرت من المكتب" Modal={GoldenWarrantyCardDeliveryModal as OfficeModal} />;
+}
+
+export function OfficeCardResult({ task }: { task: any }) {
+  const result = task.officeCard?.result;
+  return (
+    <OfficeResultCard task={task} result={result} title="تسليم الكرت من المكتب"
+      confirmMessage="تأكيد التراجع عن تسليم الكرت؟ تعود كروت المهمة بانتظار التسليم، ثم يمكن تسجيل النتيجة الصحيحة."
+      reverse={reason => api.openTasks.reverseOfficeCardDelivery(Number(task.id), result.id, reason)} />
   );
 }

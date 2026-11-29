@@ -36,7 +36,7 @@ const OFFICE_TYPES = new Set([
 ]);
 const CUSTOMER_SELF_TYPES = new Set(['device_activation']);
 // Types whose office path is built. The rest show the channel as coming soon.
-const OFFICE_BUILT = new Set(['installment_collection', 'device_delivery', 'gift_delivery']);
+const OFFICE_BUILT = new Set(['installment_collection', 'device_delivery', 'gift_delivery', 'golden_warranty_card_delivery']);
 
 export function allowedChannels(taskType: string): Array<{ key: string; label: string; icon: LucideIcon; soon?: boolean }> {
   const channels: Array<{ key: string; label: string; icon: LucideIcon; soon?: boolean }> = [{ key: 'field_visit', label: 'زيارة', icon: Footprints }];

@@ -6,6 +6,8 @@ import { DATABASE_URL } from '../packages/api/config/env.js';
 import appPool from '../packages/api/db.js';
 import { applyDeviceDeliveryResult, applyGiftDeliveryResult, applyInstallmentCollectionResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseOfficeGiftDelivery } from '../packages/api/services/giftDeliveryReversal.js';
+import { applyGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { reverseOfficeGoldenCardDelivery } from '../packages/api/services/goldenCardDeliveryReversal.js';
 import { reverseOfficeDeviceDelivery } from '../packages/api/services/deliveryReversal.js';
 import type { InstallmentCollectionResultBody } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../packages/api/services/collectionReversal.js';
@@ -753,6 +755,102 @@ try {
   );
   assert.equal(Number(visit_journal), giftAttempt);
   console.log('PostgreSQL: office gift delivery record, refusals, resend, revert blocker, revert and visit journal passed');
+
+  // ── DEC-027: VIP card delivery from the office and its revert ──────────────
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query(`INSERT INTO task_type_config
+    (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+     contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+    VALUES ('golden_warranty_card_delivery', 'warranty', 'Test card', 'short_window', 'due_date', 3, false, true, true, 6, 'client', 'service')
+    ON CONFLICT DO NOTHING`);
+  const cardContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`, [client, branch],
+  );
+  const cardDevice = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status) VALUES ($1,$2,$3,'active') RETURNING id`,
+    [cardContract, client, branch],
+  );
+  const cardWarranty = await id(
+    `INSERT INTO device_warranties(device_id, warranty_type, status, total_value) VALUES ($1,'golden','active',100) RETURNING id`, [cardDevice],
+  );
+  const cardTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, device_id)
+     VALUES ($1,$2,'golden_warranty_card_delivery','warranty','open',$3) RETURNING id`, [client, branch, cardDevice],
+  );
+  await db.query('INSERT INTO open_task_golden_warranties(task_id, warranty_id) VALUES ($1,$2)', [cardTask, cardWarranty]);
+  await db.query('SET LOCAL session_replication_role = origin');
+
+  const cardContext = { openTaskId: cardTask, submissionKey: randomUUID(), authorizeBranch: (b: number) => b === branch };
+  const cardBody = { final_decision: 'delivered' as const, recipient_type: 'customer' as const };
+  await db.query('SAVEPOINT card_refusals');
+  await assert.rejects(applyOfficeGoldenWarrantyCardDeliveryResult(cardContext, { ...cardBody, final_decision: 'rescheduled' }, user, db), { status: 400 });
+  await assert.rejects(applyOfficeGoldenWarrantyCardDeliveryResult({ ...cardContext, authorizeBranch: () => false }, cardBody, user, db), { status: 403 });
+  await db.query('ROLLBACK TO SAVEPOINT card_refusals');
+
+  const card = await applyOfficeGoldenWarrantyCardDeliveryResult(cardContext, cardBody, user, db);
+  assert.equal(card.deliveredCount, 1);
+  assert.equal((await applyOfficeGoldenWarrantyCardDeliveryResult(cardContext, cardBody, user, db)).visitTaskResultId, card.visitTaskResultId);
+  const { rows: [cardState] } = await db.query(
+    `SELECT r.execution_channel, ot.status AS task_status, l.link_status, w.card_delivery_task_id,
+            e.payload->'cards'->0->'before'->>'linkStatus' AS before_link, e.payload->'visitTask' AS visit_effect
+       FROM visit_task_results r
+       JOIN open_tasks ot ON ot.id = r.open_task_id
+       JOIN open_task_golden_warranties l ON l.task_id = ot.id
+       JOIN device_warranties w ON w.id = l.warranty_id
+       JOIN task_result_effects e ON e.visit_task_result_id = r.id AND e.effect_type = 'golden_warranty_card_delivery'
+      WHERE r.id = $1`, [card.visitTaskResultId],
+  );
+  assert.deepEqual(cardState, {
+    execution_channel: 'office', task_status: 'completed', link_status: 'delivered',
+    card_delivery_task_id: cardTask, before_link: 'active', visit_effect: null,
+  });
+
+  const reverseCard = (reason = 'تصحيح') => reverseOfficeGoldenCardDelivery(db, cardTask, {
+    resultId: card.visitTaskResultId, authorizeBranch: (b: number) => b === branch,
+  }, reason, user);
+  await db.query('SAVEPOINT card_moved');
+  await db.query('UPDATE device_warranties SET card_delivery_task_id = NULL WHERE id = $1', [cardWarranty]);
+  await expectConflict(() => reverseCard(), /كرت الكفالة/);
+  await db.query('ROLLBACK TO SAVEPOINT card_moved');
+
+  const cardReverted = await reverseCard('الكرت لم يُسلَّم فعلياً');
+  assert.equal(cardReverted.openTaskStatus, 'open');
+  const { rows: [cardAfter] } = await db.query(
+    `SELECT ot.status, r.reverted_at IS NOT NULL AS stamped, l.link_status, w.card_delivery_task_id
+       FROM visit_task_results r
+       JOIN open_tasks ot ON ot.id = r.open_task_id
+       JOIN open_task_golden_warranties l ON l.task_id = ot.id
+       JOIN device_warranties w ON w.id = l.warranty_id
+      WHERE r.id = $1`, [card.visitTaskResultId],
+  );
+  assert.deepEqual(cardAfter, { status: 'open', stamped: true, link_status: 'active', card_delivery_task_id: null });
+  await expectConflict(() => reverseCard(), /سابقاً/);
+
+  // A redo records again; the visit path writes the same journal.
+  await applyOfficeGoldenWarrantyCardDeliveryResult({ ...cardContext, submissionKey: randomUUID() }, cardBody, user, db);
+  await reverseOfficeGoldenCardDelivery(db, cardTask, {
+    resultId: Number((await db.query(
+      `SELECT id FROM visit_task_results WHERE open_task_id = $1 AND reverted_at IS NULL AND execution_channel = 'office'`, [cardTask],
+    )).rows[0].id),
+    authorizeBranch: () => true,
+  }, 'تصحيح ثانٍ', user);
+  await db.query('SET LOCAL session_replication_role = replica');
+  const cardVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status)
+     VALUES ('service','service',$1,$2,'in_progress') RETURNING id`, [branch, client],
+  );
+  const cardAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'golden_warranty_card_delivery','service','in_progress') RETURNING id`, [cardVisit, cardTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const visitCard = await applyGoldenWarrantyCardDeliveryResult(cardAttempt, cardBody, user, db);
+  const { rows: [{ visit_journal: cardVisitJournal }] } = await db.query(
+    `SELECT payload->'visitTask'->>'id' AS visit_journal FROM task_result_effects
+      WHERE visit_task_result_id = $1 AND effect_type = 'golden_warranty_card_delivery'`, [visitCard.visitTaskResultId],
+  );
+  assert.equal(Number(cardVisitJournal), cardAttempt);
+  console.log('PostgreSQL: office VIP card delivery record, refusals, resend, revert blocker, revert, redo and visit journal passed');
   await db.query('ROLLBACK');
   await verifyOfficeCollectionHttp(db);
 } finally {

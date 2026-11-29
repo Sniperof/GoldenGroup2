@@ -2,12 +2,17 @@ import { useParams } from 'react-router-dom';
 import { ShieldCheck } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
+import { OfficeCardButton, OfficeCardResult } from '../../components/tasks/OfficeDeliveryActions';
 
 // Detail page for warranty-services tasks (golden warranty offer / VIP-card
 // delivery / reactivation / cancellation). Mirrors PostSaleTaskDetail so the
 // group table behaves like every other group: row click → this detail page,
-// while result entry remains exclusively on the linked field-visit page.
-const warrantyExtension: TaskTypeExtension = {};
+// Results are recorded on the linked field-visit page; the VIP card delivery
+// can also be recorded from the office (DEC-027), here only.
+const warrantyExtension: TaskTypeExtension = {
+  headerActions: ({ task }) => task.officeCard ? <OfficeCardButton task={task} /> : null,
+  resultActions: ({ task }) => task.officeCard ? <OfficeCardResult task={task} /> : null,
+};
 
 function hasResultFor(data: TaskDetailData): boolean {
   const s = data.task.status;
