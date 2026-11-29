@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import pg, { type PoolClient } from 'pg';
 import { DATABASE_URL } from '../packages/api/config/env.js';
 import appPool from '../packages/api/db.js';
-import { applyDeviceDeliveryResult, applyInstallmentCollectionResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { applyDeviceDeliveryResult, applyInstallmentCollectionResult, applyOfficeDeviceDeliveryResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { reverseOfficeDeviceDelivery } from '../packages/api/services/deliveryReversal.js';
 import type { InstallmentCollectionResultBody } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../packages/api/services/collectionReversal.js';
 import { loadOfficeCollectionPlanningNotices } from '../packages/api/services/officeCollectionPlanningNotices.js';
@@ -494,6 +495,162 @@ try {
   );
   assert.equal(results, 1);
   console.log('PostgreSQL: delivery journal, possession, installation task and legacy re-save passed');
+
+  // ── DEC-027: HQ delivery («تسليم من المقر») and its revert ──────────────────
+  await db.query(readFileSync('migrations/515_office_task_result_permission.sql', 'utf8'));
+  const { rows: [resultPermission] } = await db.query(`SELECT allowed_scopes,
+      (SELECT count(*)::int FROM role_permission_grants WHERE permission_id = p.id) AS grants
+     FROM permissions p WHERE key = 'tasks.results.record_office'`);
+  assert.deepEqual(resultPermission, { allowed_scopes: ['BRANCH'], grants: 0 });
+  await db.query('SET LOCAL session_replication_role = replica');
+  const hqContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`,
+    [client, branch],
+  );
+  const hqDevice = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status)
+     VALUES ($1,$2,$3,'pending_delivery') RETURNING id`,
+    [hqContract, client, branch],
+  );
+  const hqWarehouse = await id(
+    `INSERT INTO device_possession_log(device_id, holder_type, reason)
+     VALUES ($1,'warehouse','sale_delivery') RETURNING id`, [hqDevice],
+  );
+  const hqTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, last_waiting_status, contract_id, device_id, delivery_address)
+     VALUES ($1,$2,'device_delivery','delivery','scheduled','open',$3,$4,'Test address') RETURNING id`,
+    [client, branch, hqContract, hqDevice],
+  );
+  const hqVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status, scheduled_date)
+     VALUES ('service','service',$1,$2,'scheduled','2026-12-02') RETURNING id`, [branch, client],
+  );
+  const hqAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_delivery','service','pending') RETURNING id`, [hqVisit, hqTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+
+  const hqContext = { openTaskId: hqTask, submissionKey: randomUUID(), confirmedVisitId: hqVisit, authorizeBranch: (b: number) => b === branch };
+  const hqBody = {
+    final_decision: 'delivered_successfully' as const,
+    delivery_condition: 'perfect' as const,
+    customer_acknowledged: true,
+    after_delivery_action: 'create_installation_task' as const,
+    installation_address_same_as_delivery: false,
+    installation_address: 'Home',
+    installation_address_text: 'Home',
+    installation_required_date: '2026-12-05',
+  };
+  await db.query('SAVEPOINT hq_refusals');
+  await assert.rejects(applyOfficeDeviceDeliveryResult({ ...hqContext, authorizeBranch: () => false }, hqBody, user, db), { status: 403 });
+  await assert.rejects(applyOfficeDeviceDeliveryResult(hqContext, { ...hqBody, final_decision: 'rescheduled' }, user, db), { status: 400 });
+  await assert.rejects(applyOfficeDeviceDeliveryResult(hqContext, { ...hqBody, update_device_main_address: true }, user, db), { status: 400 });
+  await db.query('ROLLBACK TO SAVEPOINT hq_refusals');
+
+  const hq = await applyOfficeDeviceDeliveryResult(hqContext, hqBody, user, db);
+  const resent = await applyOfficeDeviceDeliveryResult(hqContext, hqBody, user, db);
+  assert.equal(resent.visitTaskResultId, hq.visitTaskResultId, 'a resent request returns the recorded result');
+  const { rows: [hqState] } = await db.query(
+    `SELECT r.execution_channel, r.visit_task_id, d.status AS device_status, d.delivery_date::text,
+            s.delivery_address, s.actual_delivery_date::text, ot.status AS task_status,
+            vt.status AS attempt_status, fv.status AS visit_status,
+            inst.status AS installation_status, inst.creation_origin,
+            e.payload->'detachedBooking' AS detached, e.payload->'visitTask' AS visit_effect,
+            (SELECT holder_type FROM device_possession_log WHERE device_id = d.id AND end_at IS NULL) AS holder,
+            (SELECT end_at IS NOT NULL FROM device_possession_log WHERE id = $2) AS warehouse_closed
+       FROM visit_task_results r
+       JOIN visit_task_device_delivery_results s ON s.visit_task_result_id = r.id
+       JOIN task_result_effects e ON e.visit_task_result_id = r.id AND e.effect_type = 'device_delivery'
+       JOIN open_tasks ot ON ot.id = r.open_task_id
+       JOIN installed_devices d ON d.id = ot.device_id
+       JOIN visit_tasks vt ON vt.id = $3
+       JOIN field_visits fv ON fv.id = vt.field_visit_id
+       JOIN open_tasks inst ON inst.id = $4
+      WHERE r.id = $1`,
+    [hq.visitTaskResultId, hqWarehouse, hqAttempt, hq.createdInstallationTaskId],
+  );
+  assert.equal(hqState.execution_channel, 'office');
+  assert.equal(hqState.visit_task_id, null);
+  assert.equal(hqState.visit_effect, null);
+  assert.equal(hqState.device_status, 'delivered');
+  assert.equal(hqState.delivery_date, hqState.actual_delivery_date);
+  assert.match(hqState.delivery_address, /مقر فرع/);
+  assert.equal(hqState.task_status, 'completed');
+  assert.equal(hqState.attempt_status, 'cancelled');
+  assert.equal(hqState.visit_status, 'cancelled');
+  assert.equal(hqState.detached.visitCancelled, true);
+  assert.equal(hqState.installation_status, 'open');
+  assert.equal(hqState.creation_origin, 'system_trigger');
+  assert.equal(hqState.holder, 'customer');
+  assert.equal(hqState.warehouse_closed, true);
+  const planner = {
+    userId: user, roleId: 5, isSuperAdmin: false, actingBranchId: branch, allowedBranchIds: [branch],
+    grants: [{ permission: 'planning.manage', scope: 'BRANCH' as const }],
+  };
+  assert.ok((await loadOfficeCollectionPlanningNotices(db, planner, '2026-12-02')).some(n => n.visitId === String(hqVisit)),
+    'the planner sees the visit emptied by the HQ delivery');
+
+  // Revert is refused while anything built on the delivery has moved.
+  const reverseHq = (reason = 'تصحيح') => reverseOfficeDeviceDelivery(db, hqTask, {
+    resultId: hq.visitTaskResultId, authorizeBranch: (b: number) => b === branch,
+  }, reason, user);
+  await db.query('SET LOCAL session_replication_role = replica');
+  const installVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status, scheduled_date)
+     VALUES ('service','service',$1,$2,'scheduled','2026-12-05') RETURNING id`, [branch, client],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  await db.query('SAVEPOINT hq_booked_installation');
+  await db.query(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_installation','service','pending')`, [installVisit, hq.createdInstallationTaskId],
+  );
+  await expectConflict(() => reverseHq(), /مهمة التركيب/);
+  await db.query('ROLLBACK TO SAVEPOINT hq_booked_installation');
+  await db.query('SAVEPOINT hq_device_moved');
+  await db.query("UPDATE installed_devices SET status = 'installed' WHERE id = $1", [hqDevice]);
+  await expectConflict(() => reverseHq(), /الجهاز/);
+  await db.query('ROLLBACK TO SAVEPOINT hq_device_moved');
+
+  const reverted = await reverseHq('سُجّل التسليم على الزبون الخطأ');
+  assert.equal(reverted.openTaskStatus, 'open', 'a detached task waits again');
+  assert.equal(reverted.cancelledInstallationTaskId, hq.createdInstallationTaskId);
+  const { rows: [afterRevert] } = await db.query(
+    `SELECT d.status AS device_status, d.delivery_date, ot.status AS task_status, r.reverted_at IS NOT NULL AS stamped,
+            r.revert_operation_id, inst.status AS installation_status,
+            (SELECT count(*)::int FROM device_possession_log WHERE device_id = d.id AND holder_type = 'customer') AS customer_rows,
+            (SELECT end_at IS NULL FROM device_possession_log WHERE id = $2) AS warehouse_open,
+            (SELECT reference_id FROM task_activity_log WHERE task_id = ot.id AND event_type = 'result_reverted'
+              ORDER BY id DESC LIMIT 1) AS log_reference
+       FROM visit_task_results r
+       JOIN open_tasks ot ON ot.id = r.open_task_id
+       JOIN installed_devices d ON d.id = ot.device_id
+       JOIN open_tasks inst ON inst.id = $3
+      WHERE r.id = $1`,
+    [hq.visitTaskResultId, hqWarehouse, hq.createdInstallationTaskId],
+  );
+  assert.equal(afterRevert.device_status, 'pending_delivery');
+  assert.equal(afterRevert.delivery_date, null);
+  assert.equal(afterRevert.task_status, 'open');
+  assert.equal(afterRevert.stamped, true);
+  assert.equal(afterRevert.installation_status, 'cancelled');
+  assert.equal(afterRevert.customer_rows, 0);
+  assert.equal(afterRevert.warehouse_open, true);
+  assert.equal(Number(afterRevert.log_reference), Number(afterRevert.revert_operation_id));
+  await expectConflict(() => reverseHq(), /سابقاً/);
+  await assert.rejects(applyOfficeDeviceDeliveryResult(hqContext, hqBody, user, db), { status: 409 },
+    'the reverted request key cannot record again');
+
+  // A redo is a new result row on the same task.
+  const redo = await applyOfficeDeviceDeliveryResult({ ...hqContext, submissionKey: randomUUID(), confirmedVisitId: undefined },
+    { ...hqBody, after_delivery_action: 'none' }, user, db);
+  assert.notEqual(redo.visitTaskResultId, hq.visitTaskResultId);
+  const { rows: [{ office_results }] } = await db.query(
+    "SELECT count(*)::int AS office_results FROM visit_task_results WHERE open_task_id = $1 AND execution_channel = 'office'", [hqTask],
+  );
+  assert.equal(office_results, 2);
+  console.log('PostgreSQL: HQ delivery record, detach, resend, revert blockers, revert and redo passed');
   await db.query('ROLLBACK');
   await verifyOfficeCollectionHttp(db);
 } finally {

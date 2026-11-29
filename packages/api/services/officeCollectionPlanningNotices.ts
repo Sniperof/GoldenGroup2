@@ -20,7 +20,7 @@ export async function loadOfficeCollectionPlanningNotices(db: Pool | PoolClient,
        JOIN task_result_effects effect ON effect.visit_task_result_id = result.id
       WHERE visit.scheduled_date = $1::date AND visit.status = 'cancelled'
         AND ($2::int[] IS NULL OR visit.branch_id = ANY($2::int[]))
-        AND result.execution_channel = 'office' AND effect.effect_type = 'installment_collection'
+        AND result.execution_channel = 'office' AND effect.effect_type IN ('installment_collection', 'device_delivery')
         AND effect.payload->'detachedBooking'->>'visitId' = visit.id::text
         AND effect.payload->'detachedBooking'->>'visitTaskId' = attempt.id::text
         AND effect.payload->'detachedBooking'->'visitCancelled' = 'true'::jsonb

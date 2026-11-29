@@ -2505,52 +2505,163 @@ export async function applyGoldenWarrantyCardDeliveryResult(
   }
 }
 
-export async function applyDeviceDeliveryResult(
+export function applyDeviceDeliveryResult(
   visitTaskId: number,
   body: DeviceDeliveryResultBody,
   performedByUserId: number,
   externalDb?: PoolClient,
 ): Promise<DeviceDeliveryReflectionResult> {
+  return applyDeliveryResult({ channel: 'field_visit', visitTaskId }, body, performedByUserId, externalDb);
+}
+
+/**
+ * DEC-027: «تسليم من المقر» — the customer picks the device up at the branch.
+ * Same applier and effects journal as the visit delivery; only a successful
+ * delivery is accepted, the recording employee is the deliverer, and a task
+ * booked on a not-started visit is detached from it (D5).
+ */
+export function applyOfficeDeviceDeliveryResult(
+  context: OfficeCollectionContext,
+  body: DeviceDeliveryResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<DeviceDeliveryReflectionResult> {
+  return applyDeliveryResult({ ...context, channel: 'office' }, body, performedByUserId, externalDb);
+}
+
+async function applyDeliveryResult(
+  context: { channel: 'field_visit'; visitTaskId: number } | (OfficeCollectionContext & { channel: 'office' }),
+  bodyIn: DeviceDeliveryResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<DeviceDeliveryReflectionResult> {
+  const office = context.channel === 'office' ? context : null;
+  const visitTaskId = context.channel === 'field_visit' ? context.visitTaskId : null;
+  let body = bodyIn;
   const useExternal = externalDb != null;
   const db = useExternal ? (externalDb as PoolClient) : await pool.connect();
 
   try {
     if (!useExternal) await db.query('BEGIN');
 
-    await db.query(
-      `SELECT ot.id FROM open_tasks ot
-         JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
-        WHERE vt.id = $1 FOR UPDATE OF ot`,
-      [visitTaskId],
-    );
-    const { rows: vtRows } = await db.query(
-      `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
-              fv.status AS visit_status, fv.scheduled_date AS visit_date, fv.client_id, fv.branch_id,
-              ot.id AS open_task_id, ot.contract_id, ot.device_id, ot.reason,
-              ot.delivery_address, ot.priority, ot.notes
-         FROM visit_tasks vt
-         JOIN field_visits fv ON fv.id = vt.field_visit_id
-         JOIN open_tasks ot ON ot.id = vt.source_open_task_id
-        WHERE vt.id = $1
-        LIMIT 1 FOR UPDATE OF vt`,
-      [visitTaskId],
-    );
-    if (vtRows.length === 0) throw new ResultValidationError('visit_task غير مربوط بمهمة مفتوحة');
-
-    const vt = vtRows[0];
-    if (vt.task_type !== 'device_delivery') {
-      throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لـ device_delivery فقط`);
+    let vt: any;
+    let scheduledBooking: Awaited<ReturnType<typeof loadOfficeCollectionBookings>>[number] | undefined;
+    if (office) {
+      // Visit start and cancellation take the visit row before its open tasks.
+      const lockedVisits = await loadOfficeCollectionBookings(db, office.openTaskId, true);
+      const { rows } = await db.query(
+        `SELECT ot.id AS open_task_id, ot.task_type, ot.status AS open_task_status,
+                ot.contract_id, ot.device_id, ot.reason, ot.delivery_address, ot.priority, ot.notes,
+                ot.branch_id, ot.client_id, c.branch_id AS client_branch_id, b.name AS branch_name
+           FROM open_tasks ot
+           JOIN clients c ON c.id = ot.client_id
+           LEFT JOIN branches b ON b.id = ot.branch_id
+          WHERE ot.id = $1 FOR UPDATE OF ot FOR SHARE OF c`,
+        [office.openTaskId],
+      );
+      if (rows.length === 0) throw new ResultValidationError('مهمة التسليم غير موجودة', 404);
+      vt = rows[0];
+      if (vt.task_type !== 'device_delivery') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا المسار خاص بتسليم الجهاز`);
+      }
+      const branchId = Number(vt.branch_id);
+      if (!isPositiveInteger(branchId) || branchId !== Number(vt.client_branch_id) || !office.authorizeBranch(branchId)) {
+        throw new ResultValidationError('التسليم من المقر مسموح في فرع الزبون وللموظف المخوّل فقط', 403);
+      }
+      if (typeof office.submissionKey !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(office.submissionKey)) {
+        throw new ResultValidationError('مفتاح تسجيل التسليم غير صالح');
+      }
+      // A resent request returns the result it already recorded.
+      const { rows: [previous] } = await db.query(
+        `SELECT r.id, r.reverted_at, s.id AS side_id,
+                (SELECT (e.payload->>'createdInstallationTaskId')::int FROM task_result_effects e
+                  WHERE e.visit_task_result_id = r.id AND e.effect_type = 'device_delivery'
+                  ORDER BY e.id DESC LIMIT 1) AS created_installation_task_id
+           FROM visit_task_results r
+           JOIN visit_task_device_delivery_results s ON s.visit_task_result_id = r.id
+          WHERE r.open_task_id = $1 AND r.submission_key = $2 AND r.execution_channel = 'office'`,
+        [office.openTaskId, office.submissionKey],
+      );
+      if (previous) {
+        if (previous.reverted_at) throw new ResultValidationError('سبق التراجع عن نتيجة هذا الطلب', 409);
+        if (!useExternal) await db.query('COMMIT');
+        return {
+          visitTaskResultId: Number(previous.id),
+          deviceDeliveryResultId: Number(previous.side_id),
+          openTaskNewStatus: 'completed',
+          deviceNewStatus: 'delivered',
+          createdInstallationTaskId: previous.created_installation_task_id == null ? null : Number(previous.created_installation_task_id),
+          visitCompleted: false,
+        };
+      }
+      const bookings = await loadOfficeCollectionBookings(db, office.openTaskId, false);
+      const [booking] = bookings;
+      if (booking && (bookings.length !== 1 || booking.visit_status !== 'scheduled' || booking.task_status !== 'pending'
+          || Number(booking.branch_id) !== branchId || !lockedVisits.some(locked => locked.visit_id === booking.visit_id))) {
+        throw new ResultValidationError(`لا يمكن التسليم من المقر لأن المهمة مرتبطة بالزيارة #${booking.visit_id}`, 409);
+      }
+      if (booking && office.confirmedVisitId !== undefined && Number(booking.visit_id) !== office.confirmedVisitId) {
+        throw new ResultValidationError('تغيّر حجز المهمة. حدّث الصفحة وأكّد فصل المهمة من الزيارة.', 409);
+      }
+      scheduledBooking = booking;
+      const allowed = booking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
+      if (!allowed.includes(vt.open_task_status)) {
+        throw new ResultValidationError('حالة مهمة التسليم الحالية لا تسمح بالتسليم من المقر', 409);
+      }
+      if (body.final_decision !== 'delivered_successfully') {
+        throw new ResultValidationError('التسليم من المقر يقبل التسليم الناجح فقط');
+      }
+      if (body.update_device_main_address === true) {
+        throw new ResultValidationError('تغيير عنوان الجهاز الرئيسي غير متاح في التسليم من المقر');
+      }
+      // The place, date and deliverer are the office's, not typed by the user.
+      body = {
+        ...body,
+        delivery_address: `مقر فرع ${vt.branch_name ?? branchId}`,
+        delivery_address_text: null,
+        delivery_geo_unit_id: null,
+        delivery_lat: null,
+        delivery_lng: null,
+        delivery_photos: [],
+        actual_delivery_date: await getVisitCollectionDay(db),
+        delivered_by_employee_id: await resolveEmployeeIdForUser(db, performedByUserId),
+      };
+      vt.status = null;
+    } else {
+      await db.query(
+        `SELECT ot.id FROM open_tasks ot
+           JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
+          WHERE vt.id = $1 FOR UPDATE OF ot`,
+        [visitTaskId],
+      );
+      const { rows: vtRows } = await db.query(
+        `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
+                fv.status AS visit_status, fv.scheduled_date AS visit_date, fv.client_id, fv.branch_id,
+                ot.id AS open_task_id, ot.contract_id, ot.device_id, ot.reason,
+                ot.delivery_address, ot.priority, ot.notes
+           FROM visit_tasks vt
+           JOIN field_visits fv ON fv.id = vt.field_visit_id
+           JOIN open_tasks ot ON ot.id = vt.source_open_task_id
+          WHERE vt.id = $1
+          LIMIT 1 FOR UPDATE OF vt`,
+        [visitTaskId],
+      );
+      if (vtRows.length === 0) throw new ResultValidationError('visit_task غير مربوط بمهمة مفتوحة');
+      vt = vtRows[0];
+      if (vt.task_type !== 'device_delivery') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لـ device_delivery فقط`);
+      }
+      // DEC-027 §3: a type's legacy re-save closes only in the release that ships
+      // its revert. The visit delivery has no revert yet, so a second save stays an edit.
+      if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
+        throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
+      }
+      if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
+        throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
+      }
     }
     if (!isPositiveInteger(vt.device_id)) {
       throw new ResultValidationError('device_delivery يجب أن ترتبط بـ installed_device');
-    }
-    // DEC-027 §3: a type's legacy re-save closes only in the release that ships
-    // its revert. Delivery has no revert yet, so a second save stays an edit.
-    if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
-      throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
-    }
-    if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
-      throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
     }
 
     const shape = assertDeliveryShape(body, vt);
@@ -2602,7 +2713,12 @@ export async function applyDeviceDeliveryResult(
         : failureReasonId != null ? String(failureReasonId)
           : optionalText(body.reason_code);
 
-    const { rows: vtrRows } = await db.query(
+    const { rows: vtrRows } = office ? await db.query(
+      `INSERT INTO visit_task_results
+         (open_task_id, execution_channel, submission_key, final_decision, reason_code, closing_notes, closed_by)
+       VALUES ($1, 'office', $2, $3, $4, $5, $6) RETURNING id`,
+      [office.openTaskId, office.submissionKey, shape.decision, reasonCode, body.closing_notes ?? body.notes ?? null, performedByUserId],
+    ) : await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
@@ -2709,13 +2825,18 @@ export async function applyDeviceDeliveryResult(
     const deviceDeliveryResultId = Number(deliveryRows[0].id);
 
     const visitTaskStatus = shape.openTaskNewStatus === 'cancelled' ? 'cancelled' : 'completed';
-    await db.query(
-      `UPDATE visit_tasks
-          SET status = $1,
-              updated_at = NOW()
-        WHERE id = $2`,
-      [visitTaskStatus, visitTaskId],
-    );
+    let detachedBooking: { visitId: string; visitTaskId: string; visitCancelled: boolean; reason: string } | null = null;
+    if (!office) {
+      await db.query(
+        `UPDATE visit_tasks
+            SET status = $1,
+                updated_at = NOW()
+          WHERE id = $2`,
+        [visitTaskStatus, visitTaskId],
+      );
+    } else if (scheduledBooking) {
+      detachedBooking = await detachOfficeBooking(db, scheduledBooking);
+    }
 
     if (shape.openTaskNewStatus === 'cancelled') {
       await db.query(
@@ -2849,7 +2970,7 @@ export async function applyDeviceDeliveryResult(
            source_context_type, source_context_id
          ) VALUES ($1, $2, 'device_installation', 'delivery', 'service_request', 'open',
            $3::date, $4, 'system', $5, $6, 'device_delivery_result',
-           $7, $8, 'cascading_during_visit', 'تركيب بعد نجاح التسليم', $9, 'device_delivery', $10)
+           $7, $8, $11, 'تركيب بعد نجاح التسليم', $9, 'device_delivery', $10)
          RETURNING id`,
         [
           Number(vt.client_id),
@@ -2862,6 +2983,7 @@ export async function applyDeviceDeliveryResult(
           Number(vt.device_id),
           installationAddress,
           Number(vt.open_task_id),
+          office ? 'system_trigger' : 'cascading_during_visit',
         ],
       );
       createdInstallationTaskId = Number(installRows[0].id);
@@ -2879,13 +3001,15 @@ export async function applyDeviceDeliveryResult(
       [visitTaskResultId, JSON.stringify({
         device: { id: Number(vt.device_id), before: deviceBefore, after: deviceAfter },
         openTask: { id: Number(vt.open_task_id), before: taskBefore, after: await readOpenTaskState() },
-        visitTask: { id: visitTaskId, before: vt.status, after: visitTaskStatus },
+        visitTask: office ? null : { id: visitTaskId, before: vt.status, after: visitTaskStatus },
         possession: { closed: closedPossessions, createdId: createdPossessionId },
         createdInstallationTaskId,
+        deviceDeliveryResultId,
+        detachedBooking,
       })],
     );
 
-    const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
+    const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
 
@@ -5130,6 +5254,36 @@ async function loadOfficeCollectionBookings(db: PoolClient, openTaskId: number, 
     [openTaskId],
   );
   return rows;
+}
+
+/** DEC-027 D5: detach a task done in the office from its not-started visit; an emptied visit is cancelled. */
+async function detachOfficeBooking(
+  db: PoolClient,
+  booking: Awaited<ReturnType<typeof loadOfficeCollectionBookings>>[number],
+): Promise<{ visitId: string; visitTaskId: string; visitCancelled: boolean; reason: string }> {
+  const reason = 'نُفّذت المهمة في المكتب';
+  const detached = await db.query(
+    `UPDATE visit_tasks SET status = 'cancelled',
+             execution_notes = concat_ws(E'\\n', NULLIF(execution_notes, ''), $2::text), updated_at = NOW()
+        WHERE id = $1 AND status = 'pending' RETURNING id`,
+    [booking.visit_task_id, reason],
+  );
+  if (!detached.rowCount) throw new ResultValidationError('تغيّرت حالة مهمة الزيارة أثناء التسجيل', 409);
+  const cancelledVisit = await db.query(
+    `UPDATE field_visits fv
+        SET status = 'cancelled', cancellation_notes = $2, updated_at = NOW()
+      WHERE fv.id = $1 AND fv.status = 'scheduled'
+        AND NOT EXISTS (SELECT 1 FROM visit_tasks WHERE field_visit_id = fv.id AND status <> 'cancelled')
+      RETURNING id`,
+    [booking.visit_id, reason],
+  );
+  if (cancelledVisit.rowCount) {
+    await db.query(
+      'UPDATE visit_scheduled_alerts SET resolved_at = NOW() WHERE visit_id = $1 AND resolved_at IS NULL',
+      [booking.visit_id],
+    );
+  }
+  return { visitId: booking.visit_id, visitTaskId: booking.visit_task_id, visitCancelled: Boolean(cancelledVisit.rowCount), reason };
 }
 
 export function applyOfficeInstallmentCollectionResult(
