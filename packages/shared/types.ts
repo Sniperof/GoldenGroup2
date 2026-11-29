@@ -1054,7 +1054,7 @@ export type DeviceStatus =
 
 // Warranty status — per DEC-CT-05 (replaces is_active).
 export type WarrantyStatus = 'pending' | 'active' | 'cancelled' | 'expired';
-export type WarrantyCancellationReason = 'contract_cancelled' | 'device_retrieved' | 'manual';
+export type WarrantyCancellationReason = 'contract_cancelled' | 'device_retrieved' | 'manual' | 'result_reverted';
 
 // DEC-CT-02: independent service agreement for third-party devices we maintain.
 export type ServiceAgreementStatus = 'draft' | 'active' | 'cancelled' | 'completed' | 'discarded';

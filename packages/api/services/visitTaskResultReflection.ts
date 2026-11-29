@@ -2282,42 +2282,148 @@ async function applyGiftResult(
   }
 }
 
-export async function applyGoldenWarrantyOfferResult(
+export function applyGoldenWarrantyOfferResult(
   visitTaskId: number,
   body: GoldenOfferResultBody,
   performedByUserId: number,
   externalDb?: PoolClient,
 ): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; visitCompleted: boolean; createdWarrantyIds: number[] }> {
+  return applyGoldenOfferResult({ channel: 'field_visit', visitTaskId }, body, performedByUserId, externalDb);
+}
+
+/**
+ * DEC-027: golden warranty offer accepted in the office. Activation only; the
+ * payments taken are linked to the result, and the effects journal lists every
+ * warranty, installment, payment, ledger movement and collection task created,
+ * so the revert can undo them (DEC-023 D15).
+ */
+export function applyOfficeGoldenWarrantyOfferResult(
+  context: OfficeCollectionContext,
+  body: GoldenOfferResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; visitCompleted: boolean; createdWarrantyIds: number[] }> {
+  return applyGoldenOfferResult({ ...context, channel: 'office' }, body, performedByUserId, externalDb);
+}
+
+async function applyGoldenOfferResult(
+  context: { channel: 'field_visit'; visitTaskId: number } | (OfficeCollectionContext & { channel: 'office' }),
+  body: GoldenOfferResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; visitCompleted: boolean; createdWarrantyIds: number[] }> {
+  const office = context.channel === 'office' ? context : null;
+  const visitTaskId = context.channel === 'field_visit' ? context.visitTaskId : null;
   const useExternal = externalDb != null;
   const db = useExternal ? (externalDb as PoolClient) : await pool.connect();
   try {
     if (!useExternal) await db.query('BEGIN');
 
-    const { rows: vtRows } = await db.query(
-      `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
-              fv.status AS visit_status, fv.branch_id, ot.contract_id,
-              ot.source_service_request_id,
-              sr.request_type AS source_request_type,
-              sr.installed_device_id AS requested_installed_device_id,
-              sr.requested_warranty_months
-         FROM visit_tasks vt
-         JOIN field_visits fv ON fv.id = vt.field_visit_id
-         LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
-         LEFT JOIN service_requests sr ON sr.id = ot.source_service_request_id
-        WHERE vt.id = $1 LIMIT 1`,
-      [visitTaskId],
-    );
-    if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
-    const vt = vtRows[0];
-    if (vt.task_type !== 'golden_warranty_offer') {
-      throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لعرض الكفالة الذهبية فقط`);
+    let vt: any;
+    let scheduledBooking: Awaited<ReturnType<typeof loadOfficeCollectionBookings>>[number] | undefined;
+    if (office) {
+      // Visit start and cancellation take the visit row before its open tasks.
+      const lockedVisits = await loadOfficeCollectionBookings(db, office.openTaskId, true);
+      const { rows } = await db.query(
+        `SELECT ot.id AS source_open_task_id, ot.task_type, ot.status AS open_task_status, ot.contract_id,
+                ot.branch_id, c.branch_id AS client_branch_id, ot.source_service_request_id,
+                sr.request_type AS source_request_type,
+                sr.installed_device_id AS requested_installed_device_id,
+                sr.requested_warranty_months
+           FROM open_tasks ot
+           JOIN clients c ON c.id = ot.client_id
+           LEFT JOIN service_requests sr ON sr.id = ot.source_service_request_id
+          WHERE ot.id = $1 FOR UPDATE OF ot FOR SHARE OF c`,
+        [office.openTaskId],
+      );
+      if (rows.length === 0) throw new ResultValidationError('مهمة عرض الكفالة غير موجودة', 404);
+      vt = rows[0];
+      if (vt.task_type !== 'golden_warranty_offer') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا المسار خاص بعرض الكفالة الذهبية`);
+      }
+      const branchId = Number(vt.branch_id);
+      if (!isPositiveInteger(branchId) || branchId !== Number(vt.client_branch_id) || !office.authorizeBranch(branchId)) {
+        throw new ResultValidationError('تفعيل الكفالة من المكتب مسموح في فرع الزبون وللموظف المخوّل فقط', 403);
+      }
+      if (typeof office.submissionKey !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(office.submissionKey)) {
+        throw new ResultValidationError('مفتاح تسجيل التفعيل غير صالح');
+      }
+      // A resent request returns the result it already recorded.
+      const { rows: [previous] } = await db.query(
+        `SELECT r.id, r.reverted_at,
+                ARRAY(SELECT (w->>'warrantyId')::int FROM task_result_effects e,
+                       jsonb_array_elements(e.payload->'warranties') w
+                       WHERE e.visit_task_result_id = r.id AND e.effect_type = 'golden_warranty_offer') AS warranty_ids
+           FROM visit_task_results r
+          WHERE r.open_task_id = $1 AND r.submission_key = $2 AND r.execution_channel = 'office'`,
+        [office.openTaskId, office.submissionKey],
+      );
+      if (previous) {
+        if (previous.reverted_at) throw new ResultValidationError('سبق التراجع عن نتيجة هذا الطلب', 409);
+        if (!useExternal) await db.query('COMMIT');
+        return {
+          visitTaskResultId: Number(previous.id), openTaskNewStatus: 'completed', visitCompleted: false,
+          createdWarrantyIds: (previous.warranty_ids ?? []).map(Number),
+        };
+      }
+      const bookings = await loadOfficeCollectionBookings(db, office.openTaskId, false);
+      const [booking] = bookings;
+      if (booking && (bookings.length !== 1 || booking.visit_status !== 'scheduled' || booking.task_status !== 'pending'
+          || Number(booking.branch_id) !== branchId || !lockedVisits.some(locked => locked.visit_id === booking.visit_id))) {
+        throw new ResultValidationError(`لا يمكن تفعيل الكفالة من المكتب لأن المهمة مرتبطة بالزيارة #${booking.visit_id}`, 409);
+      }
+      if (booking && office.confirmedVisitId !== undefined && Number(booking.visit_id) !== office.confirmedVisitId) {
+        throw new ResultValidationError('تغيّر حجز المهمة. حدّث الصفحة وأكّد فصل المهمة من الزيارة.', 409);
+      }
+      scheduledBooking = booking;
+      const allowed = booking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
+      if (!allowed.includes(vt.open_task_status)) {
+        throw new ResultValidationError('حالة مهمة عرض الكفالة الحالية لا تسمح بالتفعيل من المكتب', 409);
+      }
+      if (body.final_decision !== 'activated') {
+        throw new ResultValidationError('عرض الكفالة من المكتب يقبل التفعيل فقط');
+      }
+    } else {
+      await db.query(
+        `SELECT ot.id FROM open_tasks ot
+           JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
+          WHERE vt.id = $1 FOR UPDATE OF ot`,
+        [visitTaskId],
+      );
+      const { rows: vtRows } = await db.query(
+        `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
+                fv.status AS visit_status, fv.branch_id, ot.contract_id,
+                ot.source_service_request_id,
+                sr.request_type AS source_request_type,
+                sr.installed_device_id AS requested_installed_device_id,
+                sr.requested_warranty_months
+           FROM visit_tasks vt
+           JOIN field_visits fv ON fv.id = vt.field_visit_id
+           LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
+           LEFT JOIN service_requests sr ON sr.id = ot.source_service_request_id
+          WHERE vt.id = $1 LIMIT 1`,
+        [visitTaskId],
+      );
+      if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
+      vt = vtRows[0];
+      if (vt.task_type !== 'golden_warranty_offer') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لعرض الكفالة الذهبية فقط`);
+      }
+      if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
+        throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
+      }
+      if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
+        throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
+      }
     }
-    if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
-      throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
-    }
-    if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
-      throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
-    }
+    const offerTaskId = vt.source_open_task_id ? Number(vt.source_open_task_id) : null;
+    const readOpenTaskState = async () => offerTaskId == null ? null : (await db.query(
+      `SELECT status, last_waiting_status, cancellation_reason, expected_date::text, expected_time
+         FROM open_tasks WHERE id = $1`,
+      [offerTaskId],
+    )).rows[0];
+    const taskBefore = await readOpenTaskState();
+    const warrantyEffects: Array<Record<string, unknown>> = [];
 
     const decision = body.final_decision;
     if (!['activated', 'rescheduled', 'cancelled'].includes(decision)) {
@@ -2354,7 +2460,12 @@ export async function applyGoldenWarrantyOfferResult(
       }
     }
 
-    const { rows: vtrRows } = await db.query(
+    const { rows: vtrRows } = office ? await db.query(
+      `INSERT INTO visit_task_results
+         (open_task_id, execution_channel, submission_key, final_decision, reason_code, closing_notes, closed_by)
+       VALUES ($1, 'office', $2, $3, NULL, $4, $5) RETURNING id`,
+      [office.openTaskId, office.submissionKey, decision, body.closing_notes ?? null, performedByUserId],
+    ) : await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
@@ -2365,7 +2476,7 @@ export async function applyGoldenWarrantyOfferResult(
        RETURNING id`,
       [visitTaskId, decision, body.reason_code ?? null, body.closing_notes ?? null, performedByUserId],
     );
-    const visitTaskResultId: number = vtrRows[0].id;
+    const visitTaskResultId = Number(vtrRows[0].id);
 
     const createdWarrantyIds: number[] = [];
     if (decision === 'activated') {
@@ -2376,6 +2487,10 @@ export async function applyGoldenWarrantyOfferResult(
         if (!Number.isFinite(deviceId) || !Number.isFinite(months) || months <= 0) {
           throw new ResultValidationError('بيانات الجهاز أو المدة غير صالحة');
         }
+        const { rows: [deviceBefore] } = await db.query(
+          'SELECT golden_warranty_end_date::text AS end_date FROM installed_devices WHERE id = $1 FOR UPDATE',
+          [deviceId],
+        );
         const { rows: act } = await db.query(
           `SELECT id FROM device_warranties WHERE device_id=$1 AND status='active' AND end_date > $2 LIMIT 1`,
           [deviceId, receiptDate],
@@ -2443,13 +2558,14 @@ export async function applyGoldenWarrantyOfferResult(
               `INSERT INTO device_warranty_payments
                  (warranty_id, method, currency, amount_value, exchange_rate, amount_syp,
                   reference_number, barter_name, barter_value_syp, transfer_company_id,
-                  received_by_employee_id, notes, entry_type)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+                  received_by_employee_id, notes, entry_type, visit_task_result_id)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
               [warrantyId, p.method, p.currency ?? 'SYP', av, er, syp,
                p.referenceNumber ?? null, p.barterName ?? null,
                isBarter ? syp : (p.barterValueSyp ?? null),
                p.transferCompanyId ?? null, performedByUserId,
-               p.notes ?? null, p.entryType ?? 'collection'],
+               p.notes ?? null, office ? 'collection' : (p.entryType ?? 'collection'),
+               office ? visitTaskResultId : null],
             );
           }
         }
@@ -2457,9 +2573,9 @@ export async function applyGoldenWarrantyOfferResult(
         // Sale + installment charges and the payments taken at activation → unified ledger.
         await syncGoldenWarrantyMovements(db, warrantyId, performedByUserId);
         // Each installment is a receivable collected through the usual collection queue.
-        if (installments.length > 0) {
-          await createInstallmentCollectionTasksForWarranty(db, warrantyId, performedByUserId);
-        }
+        const collectionTasks = installments.length > 0
+          ? await createInstallmentCollectionTasksForWarranty(db, warrantyId, performedByUserId)
+          : { created: [] as number[] };
 
         await db.query(
           `UPDATE installed_devices d SET golden_warranty_end_date = (
@@ -2468,11 +2584,35 @@ export async function applyGoldenWarrantyOfferResult(
            WHERE d.id = $1`,
           [deviceId],
         );
+        // One client: the reads run one after another.
+        const { rows: [deviceAfter] } = await db.query('SELECT golden_warranty_end_date::text AS end_date FROM installed_devices WHERE id = $1', [deviceId]);
+        const { rows: installmentRows } = await db.query('SELECT id FROM device_warranty_installments WHERE warranty_id = $1 ORDER BY id', [warrantyId]);
+        const { rows: paymentRows } = await db.query('SELECT id FROM device_warranty_payments WHERE warranty_id = $1 ORDER BY id', [warrantyId]);
+        const { rows: movementRows } = await db.query(
+            `SELECT id, kind, source_type AS "sourceType", source_ref_id AS "sourceRefId" FROM financial_movements
+              WHERE source_id = $1 AND source_type IN ('golden_warranty', 'golden_warranty_installment', 'golden_warranty_payment')
+              ORDER BY id`,
+            [warrantyId],
+          );
+        warrantyEffects.push({
+          warrantyId: Number(warrantyId),
+          deviceId,
+          deviceGoldenEnd: { before: deviceBefore?.end_date ?? null, after: deviceAfter?.end_date ?? null },
+          installmentIds: installmentRows.map((row: any) => Number(row.id)),
+          paymentIds: paymentRows.map((row: any) => Number(row.id)),
+          movements: movementRows.map((row: any) => ({ ...row, id: Number(row.id), sourceRefId: Number(row.sourceRefId) })),
+          collectionTaskIds: collectionTasks.created.map(Number),
+        });
       }
     }
 
     const newVtStatus = decision === 'cancelled' ? 'cancelled' : 'completed';
-    await db.query(`UPDATE visit_tasks SET status = $1, updated_at = NOW() WHERE id = $2`, [newVtStatus, visitTaskId]);
+    let detachedBooking: Awaited<ReturnType<typeof detachOfficeBooking>> | null = null;
+    if (!office) {
+      await db.query(`UPDATE visit_tasks SET status = $1, updated_at = NOW() WHERE id = $2`, [newVtStatus, visitTaskId]);
+    } else if (scheduledBooking) {
+      detachedBooking = await detachOfficeBooking(db, scheduledBooking);
+    }
 
     if (vt.source_open_task_id) {
       if (openTaskNewStatus === 'cancelled') {
@@ -2491,7 +2631,20 @@ export async function applyGoldenWarrantyOfferResult(
       }
     }
 
-    const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
+    // DEC-023 D2: the effects journal the revert reads (D15 lists what it undoes).
+    if (offerTaskId != null) {
+      await db.query(
+        `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+         VALUES ($1, 'golden_warranty_offer', $2::jsonb)`,
+        [visitTaskResultId, JSON.stringify({
+          warranties: warrantyEffects,
+          openTask: { id: offerTaskId, before: taskBefore, after: await readOpenTaskState() },
+          visitTask: office ? null : { id: visitTaskId, before: vt.status, after: newVtStatus },
+          detachedBooking,
+        })],
+      );
+    }
+    const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, visitCompleted: completion.completed, createdWarrantyIds };
   } catch (err) {

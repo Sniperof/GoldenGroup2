@@ -11,7 +11,7 @@
 // Submits via the unified recordTaskResult; warranty creation is a reflection.
 // ============================================================
 import { useEffect, useMemo, useState } from 'react';
-import { Award, CalendarClock, ChevronDown, ChevronLeft, CircleCheck, CircleX, CreditCard, Loader2, Trash2, Wrench } from '../../components/ui/icons';
+import { Award, CalendarClock, ChevronDown, ChevronLeft, CircleCheck, CircleX, CreditCard, Loader2, Store, Trash2, Wrench } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import Modal from '../../components/ui/Modal';
 import type { TaskResultModalProps } from '../../components/tasks/types';
@@ -49,7 +49,12 @@ function addMonths(dateStr: string, months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClose, onSaved }: TaskResultModalProps) {
+// DEC-027 D10: with no visit the same window activates the offer from the
+// office — activation only; nothing receipt-related is built for office work.
+export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClose, onSaved, confirmedVisitId = null }:
+  Omit<TaskResultModalProps, 'visitId'> & { visitId: number | null; confirmedVisitId?: number | null }) {
+  const office = visitId == null;
+  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
   const openTaskId = task?.sourceOpenTaskId ?? task?.source_open_task_id ?? task?.id;
   const today = new Date().toISOString().slice(0, 10);
 
@@ -167,7 +172,8 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
     }
     setSaving(true);
     try {
-      await api.fieldVisits.recordTaskResult(visitId, taskId, body);
+      if (office) await api.openTasks.recordOfficeGoldenOffer(taskId, { ...body, submissionKey, confirmedVisitId });
+      else await api.fieldVisits.recordTaskResult(visitId, taskId, body);
       onSaved();
     } catch (e: any) {
       setError(e?.message ?? 'فشل تسجيل النتيجة');
@@ -176,24 +182,25 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
     }
   }
 
-  const chooser: Array<{ key: Mode; label: string; Icon: any; cls: string }> = [
+  const allChoices: Array<{ key: Mode; label: string; Icon: any; cls: string }> = [
     { key: 'activate', label: 'تفعيل الكفالة', Icon: CircleCheck, cls: 'border-emerald-300 bg-emerald-50 text-emerald-800' },
     { key: 'later', label: 'تفعيل لاحقاً', Icon: CalendarClock, cls: 'border-amber-300 bg-amber-50 text-amber-800' },
     { key: 'reject', label: 'رفض التفعيل', Icon: CircleX, cls: 'border-rose-300 bg-rose-50 text-rose-800' },
   ];
+  const chooser = office ? allChoices.filter(choice => choice.key === 'activate') : allChoices;
 
   return (
     <Modal
       isOpen
       onClose={onClose}
       size="3xl"
-      title={<span className="flex items-center gap-2"><Award className="h-5 w-5 text-amber-600" />نتيجة عرض الكفالة الذهبية</span>}
+      title={<span className="flex items-center gap-2"><Award className="h-5 w-5 text-amber-600" />{office ? 'تفعيل الكفالة الذهبية من المكتب' : 'نتيجة عرض الكفالة الذهبية'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">إلغاء</button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-500 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            {mode === 'activate' ? 'تفعيل وتسليم الوصل' : mode === 'later' ? 'حفظ (تفعيل لاحقاً)' : 'حفظ (رفض)'}
+            {mode === 'activate' ? (office ? 'تفعيل الكفالة' : 'تفعيل وتسليم الوصل') : mode === 'later' ? 'حفظ (تفعيل لاحقاً)' : 'حفظ (رفض)'}
           </button>
         </>
       }
@@ -201,7 +208,14 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
         <div className="space-y-4 px-5 py-4">
           {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
 
-          <div className="grid grid-cols-3 gap-2">
+          {office && (
+            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800">
+              <Store className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>يُفعَّل العرض في مكتب الفرع وتُسجَّل الدفعات المقبوضة باسمك. يمكن التراجع خلال مهلة التصحيح ما لم يُبنَ على الكفالة شيء.</span>
+            </div>
+          )}
+
+          <div className={`grid gap-2 ${office ? 'grid-cols-1' : 'grid-cols-3'}`}>
             {chooser.map(({ key, label, Icon, cls }) => (
               <button key={key} type="button" onClick={() => { setMode(key); setReason(''); }}
                 className={`rounded-lg border-2 p-3 text-center transition ${mode === key ? cls : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
@@ -213,7 +227,7 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
           {mode === 'activate' && (
             <>
               <label className="flex items-center gap-3 text-sm">
-                <span className="font-bold text-slate-600">تاريخ الوصل (بداية)</span>
+                <span className="font-bold text-slate-600">{office ? 'تاريخ البداية' : 'تاريخ الوصل (بداية)'}</span>
                 <DateField value={receiptDate} onChange={setReceiptDate} className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm" />
                 <span className="mr-auto text-xs text-emerald-700">المحصلة: {activatedCount} جهاز</span>
               </label>

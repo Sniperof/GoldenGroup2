@@ -11,6 +11,7 @@ import { Avatar } from './page/primitives';
 import DeviceDeliveryResultModal from '../../taskTypes/device_delivery/DeviceDeliveryResultModal';
 import GiftDeliveryResultModal from '../../taskTypes/gift_delivery/GiftDeliveryResultModal';
 import GoldenWarrantyCardDeliveryModal from '../../taskTypes/golden_warranty_card_delivery/GoldenWarrantyCardDeliveryModal';
+import GoldenWarrantyOfferModal from '../../taskTypes/golden_warranty_offer/GoldenWarrantyOfferModal';
 
 type OfficeModal = ComponentType<{
   visitId: null;
@@ -54,10 +55,11 @@ function OfficeRecordButton({ task, office, label, Modal }: { task: any; office:
   );
 }
 
-function OfficeResultCard({ task, result, title, detail, confirmMessage, reverse }: {
+function OfficeResultCard({ task, result, title, detail, confirmMessage, reverse, revertLabel = 'التراجع عن التسليم' }: {
   task: any;
   result: any;
   title: string;
+  revertLabel?: string;
   detail?: string | null;
   confirmMessage: string;
   reverse: (reason: string) => Promise<unknown>;
@@ -92,7 +94,7 @@ function OfficeResultCard({ task, result, title, detail, confirmMessage, reverse
         {result.canReverse && !open && (
           <button type="button" onClick={() => setOpen(true)}
             className="mr-auto inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100">
-            <RotateCcw className="h-3.5 w-3.5" /> التراجع عن التسليم
+            <RotateCcw className="h-3.5 w-3.5" /> {revertLabel}
           </button>
         )}
         {!result.canReverse && !result.reversedAt && (
@@ -159,5 +161,21 @@ export function OfficeCardResult({ task }: { task: any }) {
     <OfficeResultCard task={task} result={result} title="تسليم الكرت من المكتب"
       confirmMessage="تأكيد التراجع عن تسليم الكرت؟ تعود كروت المهمة بانتظار التسليم، ثم يمكن تسجيل النتيجة الصحيحة."
       reverse={reason => api.openTasks.reverseOfficeCardDelivery(Number(task.id), result.id, reason)} />
+  );
+}
+
+// ── Golden warranty offer activated in the office ──────────────────────────
+export function OfficeOfferButton({ task }: { task: any }) {
+  return <OfficeRecordButton task={task} office={task.officeOffer} label="تفعيل الكفالة من المكتب" Modal={GoldenWarrantyOfferModal as OfficeModal} />;
+}
+
+export function OfficeOfferResult({ task }: { task: any }) {
+  const result = task.officeOffer?.result;
+  const ids: number[] = result?.warrantyIds ?? [];
+  return (
+    <OfficeResultCard task={task} result={result} title="تفعيل الكفالة من المكتب" revertLabel="التراجع عن التفعيل"
+      detail={ids.length ? `الكفالات المنشأة: ${ids.map(id => `#${id}`).join('، ')}` : null}
+      confirmMessage="تأكيد التراجع عن تفعيل الكفالة؟ تُلغى الكفالة وأقساطها ومهام تحصيلها، وتُعكس دفعاتها بقيد مرتجع، وتُحسم استحقاقاتها من الدفتر. لا يُحذف شيء."
+      reverse={reason => api.openTasks.reverseOfficeGoldenOffer(Number(task.id), result.id, reason)} />
   );
 }

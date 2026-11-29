@@ -8,6 +8,8 @@ import { applyDeviceDeliveryResult, applyGiftDeliveryResult, applyInstallmentCol
 import { reverseOfficeGiftDelivery } from '../packages/api/services/giftDeliveryReversal.js';
 import { applyGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseOfficeGoldenCardDelivery } from '../packages/api/services/goldenCardDeliveryReversal.js';
+import { applyOfficeGoldenWarrantyOfferResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { reverseOfficeGoldenOffer } from '../packages/api/services/goldenOfferReversal.js';
 import { reverseOfficeDeviceDelivery } from '../packages/api/services/deliveryReversal.js';
 import type { InstallmentCollectionResultBody } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../packages/api/services/collectionReversal.js';
@@ -851,6 +853,134 @@ try {
   );
   assert.equal(Number(cardVisitJournal), cardAttempt);
   console.log('PostgreSQL: office VIP card delivery record, refusals, resend, revert blocker, revert, redo and visit journal passed');
+
+  // ── DEC-027: golden warranty offer activated in the office, and its revert ──
+  await db.query(readFileSync('migrations/516_golden_offer_office_revert.sql', 'utf8'));
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query(`INSERT INTO task_type_config
+    (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+     contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+    VALUES ('golden_warranty_offer', 'warranty', 'Test offer', 'short_window', 'due_date', 3, false, true, true, 7, 'client', 'service'),
+           ('installment_collection', 'collection', 'Test collection', 'short_window', 'due_date', 3, false, true, true, 8, 'client', 'service')
+    ON CONFLICT DO NOTHING`);
+  await db.query(
+    `INSERT INTO system_lists(category, value, metadata, is_active)
+     VALUES ('installment_collection_creation_reasons', 'probe golden installment', '{"systemReason":"golden_warranty_receivable_due"}'::jsonb, TRUE)`,
+  );
+  const offerContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`, [client, branch],
+  );
+  const offerDevice = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status) VALUES ($1,$2,$3,'active') RETURNING id`,
+    [offerContract, client, branch],
+  );
+  const offerTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, device_id, contract_id)
+     VALUES ($1,$2,'golden_warranty_offer','warranty','open',$3,$4) RETURNING id`, [client, branch, offerDevice, offerContract],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+
+  const offerContext = { openTaskId: offerTask, submissionKey: randomUUID(), authorizeBranch: (b: number) => b === branch };
+  const offerBody = {
+    final_decision: 'activated' as const,
+    receipt_date: '2026-11-29',
+    devices: [{
+      installedDeviceId: offerDevice, months: 12, totalValue: 300000, paymentType: 'installment' as const,
+      installments: [
+        { installmentNumber: 1, dueDate: '2030-01-01', amountSyp: 100000 },
+        { installmentNumber: 2, dueDate: '2030-02-01', amountSyp: 100000 },
+      ],
+      payments: [{ method: 'cash', currency: 'SYP', amountValue: 100000 }],
+    }],
+  };
+  await db.query('SAVEPOINT offer_refusals');
+  await assert.rejects(applyOfficeGoldenWarrantyOfferResult(offerContext, { final_decision: 'rescheduled', reason_code: 'x', expected_date: '2030-01-01' } as any, user, db), { status: 400 });
+  await assert.rejects(applyOfficeGoldenWarrantyOfferResult({ ...offerContext, authorizeBranch: () => false }, offerBody as any, user, db), { status: 403 });
+  await db.query('ROLLBACK TO SAVEPOINT offer_refusals');
+
+  const offer = await applyOfficeGoldenWarrantyOfferResult(offerContext, offerBody as any, user, db);
+  assert.equal(offer.createdWarrantyIds.length, 1);
+  const offerWarranty = Number(offer.createdWarrantyIds[0]);
+  assert.deepEqual((await applyOfficeGoldenWarrantyOfferResult(offerContext, offerBody as any, user, db)).createdWarrantyIds, [offerWarranty]);
+  const ledger = async () => (await db.query(
+    `SELECT kind, count(*)::int AS rows, sum(amount_syp)::int AS total FROM financial_movements
+      WHERE source_id = $1 AND source_type IN ('golden_warranty', 'golden_warranty_installment', 'golden_warranty_payment')
+      GROUP BY kind ORDER BY kind`, [offerWarranty],
+  )).rows;
+  assert.deepEqual(await ledger(), [
+    { kind: 'charge', rows: 3, total: 300000 },
+    { kind: 'payment', rows: 1, total: 100000 },
+  ]);
+  const { rows: [offerState] } = await db.query(
+    `SELECT w.status, d.golden_warranty_end_date IS NOT NULL AS device_end_set, ot.status AS task_status,
+            (SELECT count(*)::int FROM device_warranty_payments WHERE warranty_id = w.id AND visit_task_result_id = $2) AS linked_payments,
+            (SELECT count(*)::int FROM open_tasks WHERE warranty_installment_id IN
+               (SELECT id FROM device_warranty_installments WHERE warranty_id = w.id) AND status = 'open') AS collection_tasks
+       FROM device_warranties w JOIN installed_devices d ON d.id = w.device_id
+       JOIN open_tasks ot ON ot.id = $3 WHERE w.id = $1`, [offerWarranty, offer.visitTaskResultId, offerTask],
+  );
+  assert.deepEqual(offerState, { status: 'active', device_end_set: true, task_status: 'completed', linked_payments: 1, collection_tasks: 2 });
+
+  const reverseOffer = (reason = 'تصحيح') => reverseOfficeGoldenOffer(db, offerTask, {
+    resultId: offer.visitTaskResultId, authorizeBranch: (b: number) => b === branch,
+  }, reason, user);
+  // D15 blockers: an installment collected, a VIP card task linked.
+  await db.query('SAVEPOINT offer_collected');
+  const { rows: [firstInstallment] } = await db.query(
+    'SELECT id FROM device_warranty_installments WHERE warranty_id = $1 ORDER BY installment_number LIMIT 1', [offerWarranty],
+  );
+  await db.query(
+    `INSERT INTO device_warranty_payments(warranty_id, method, currency, amount_value, amount_syp, entry_type, installment_id)
+     VALUES ($1,'cash','SYP',50000,50000,'collection',$2)`, [offerWarranty, firstInstallment.id],
+  );
+  await db.query('SELECT recompute_warranty_installment_balance($1)', [firstInstallment.id]);
+  await expectConflict(() => reverseOffer(), /دفعة لاحقة|حُصّل/);
+  await db.query('ROLLBACK TO SAVEPOINT offer_collected');
+  await db.query('SAVEPOINT offer_card');
+  await db.query('SET LOCAL session_replication_role = replica');
+  const offerCardTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, device_id)
+     VALUES ($1,$2,'golden_warranty_card_delivery','warranty','open',$3) RETURNING id`, [client, branch, offerDevice],
+  );
+  await db.query('INSERT INTO open_task_golden_warranties(task_id, warranty_id) VALUES ($1,$2)', [offerCardTask, offerWarranty]);
+  await db.query('SET LOCAL session_replication_role = origin');
+  await expectConflict(() => reverseOffer(), /كرت الكفالة/);
+  await db.query('ROLLBACK TO SAVEPOINT offer_card');
+
+  const offerReverted = await reverseOffer('فُعّلت على الجهاز الخطأ');
+  assert.equal(offerReverted.openTaskStatus, 'open');
+  assert.deepEqual(await ledger(), [
+    { kind: 'charge', rows: 3, total: 300000 },
+    { kind: 'discount', rows: 3, total: 300000 },
+    { kind: 'payment', rows: 1, total: 100000 },
+    { kind: 'refund', rows: 1, total: 100000 },
+  ]);
+  const { rows: [{ unreversed }] } = await db.query(
+    `SELECT count(*)::int AS unreversed FROM financial_movements m
+      WHERE m.source_id = $1 AND m.source_type IN ('golden_warranty', 'golden_warranty_installment', 'golden_warranty_payment')
+        AND m.kind IN ('charge', 'payment')
+        AND NOT EXISTS (SELECT 1 FROM financial_movements r WHERE r.reverses_id = m.id)`, [offerWarranty],
+  );
+  assert.equal(unreversed, 0, 'every charge and payment has its opposite movement');
+  const { rows: [offerAfter] } = await db.query(
+    `SELECT w.status, w.cancellation_reason, d.golden_warranty_end_date, ot.status AS task_status,
+            r.reverted_at IS NOT NULL AS stamped,
+            (SELECT count(*)::int FROM device_warranty_payments WHERE warranty_id = w.id AND entry_type = 'refund' AND reverses_entry_id IS NOT NULL) AS refunds,
+            (SELECT count(*)::int FROM open_tasks WHERE warranty_installment_id IN
+               (SELECT id FROM device_warranty_installments WHERE warranty_id = w.id) AND status = 'cancelled') AS cancelled_tasks
+       FROM device_warranties w JOIN installed_devices d ON d.id = w.device_id
+       JOIN open_tasks ot ON ot.id = $2 JOIN visit_task_results r ON r.id = $3 WHERE w.id = $1`,
+    [offerWarranty, offerTask, offer.visitTaskResultId],
+  );
+  assert.deepEqual(offerAfter, {
+    status: 'cancelled', cancellation_reason: 'result_reverted', golden_warranty_end_date: null,
+    task_status: 'open', stamped: true, refunds: 1, cancelled_tasks: 2,
+  });
+  await expectConflict(() => reverseOffer(), /سابقاً/);
+  // A redo activates a new warranty on the same device.
+  const redoOffer = await applyOfficeGoldenWarrantyOfferResult({ ...offerContext, submissionKey: randomUUID() }, offerBody as any, user, db);
+  assert.notEqual(Number(redoOffer.createdWarrantyIds[0]), offerWarranty);
+  console.log('PostgreSQL: office golden offer activation, refusals, resend, D15 blockers, money revert (discount + refund) and redo passed');
   await db.query('ROLLBACK');
   await verifyOfficeCollectionHttp(db);
 } finally {

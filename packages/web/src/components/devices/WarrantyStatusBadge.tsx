@@ -14,6 +14,7 @@ const REASON_LABEL: Record<WarrantyCancellationReason, string> = {
   contract_cancelled: 'سبب الإلغاء: تم إلغاء العقد قبل استيفاء الذمم.',
   device_retrieved:   'سبب الإلغاء: تم استرجاع الجهاز.',
   manual:             'سبب الإلغاء: إلغاء يدوي.',
+  result_reverted:    'سبب الإلغاء: تراجع عن نتيجة عرض الكفالة.',
 };
 
 interface Props {

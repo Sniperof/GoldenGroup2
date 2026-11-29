@@ -2,7 +2,7 @@ import { useParams } from 'react-router-dom';
 import { ShieldCheck } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
-import { OfficeCardButton, OfficeCardResult } from '../../components/tasks/OfficeDeliveryActions';
+import { OfficeCardButton, OfficeCardResult, OfficeOfferButton, OfficeOfferResult } from '../../components/tasks/OfficeDeliveryActions';
 
 // Detail page for warranty-services tasks (golden warranty offer / VIP-card
 // delivery / reactivation / cancellation). Mirrors PostSaleTaskDetail so the
@@ -10,8 +10,10 @@ import { OfficeCardButton, OfficeCardResult } from '../../components/tasks/Offic
 // Results are recorded on the linked field-visit page; the VIP card delivery
 // can also be recorded from the office (DEC-027), here only.
 const warrantyExtension: TaskTypeExtension = {
-  headerActions: ({ task }) => task.officeCard ? <OfficeCardButton task={task} /> : null,
-  resultActions: ({ task }) => task.officeCard ? <OfficeCardResult task={task} /> : null,
+  headerActions: ({ task }) => task.officeCard ? <OfficeCardButton task={task} />
+    : task.officeOffer ? <OfficeOfferButton task={task} /> : null,
+  resultActions: ({ task }) => task.officeCard ? <OfficeCardResult task={task} />
+    : task.officeOffer ? <OfficeOfferResult task={task} /> : null,
 };
 
 function hasResultFor(data: TaskDetailData): boolean {

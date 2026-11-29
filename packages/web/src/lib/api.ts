@@ -1925,6 +1925,12 @@ export const api = {
       request<unknown>(`/open-tasks/${id}/office-card-delivery/${resultId}/reverse`, {
         method: 'POST', body: JSON.stringify({ reason }),
       }),
+    recordOfficeGoldenOffer: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-golden-offer`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeGoldenOffer: (id: number, resultId: number, reason: string) =>
+      request<unknown>(`/open-tasks/${id}/office-golden-offer/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      }),
     reverseOfficeDelivery: (id: number, resultId: number, reason: string) =>
       request<unknown>(`/open-tasks/${id}/office-delivery/${resultId}/reverse`, {
         method: 'POST', body: JSON.stringify({ reason }),

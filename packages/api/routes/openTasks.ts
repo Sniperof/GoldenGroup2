@@ -16,7 +16,8 @@ import { requirePermission, getOrBuildAuthContext } from '../middleware/permissi
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
 import { CollectionReversalError, loadReversalTarget, reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../services/collectionReversal.js';
-import { applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyOfferResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { GoldenOfferReversalError, reverseOfficeGoldenOffer } from '../services/goldenOfferReversal.js';
 import { GoldenCardReversalError, reverseOfficeGoldenCardDelivery } from '../services/goldenCardDeliveryReversal.js';
 import { GiftDeliveryReversalError, reverseOfficeGiftDelivery } from '../services/giftDeliveryReversal.js';
 import { canRecordOfficeCollection, canRecordOfficeTaskResult, canReverseOfficeCollection } from '../policies/officeCollectionPolicy.js';
@@ -3567,6 +3568,55 @@ router.post('/:id/office-card-delivery/:resultId/reverse', requirePermission('ta
   }
 });
 
+// DEC-027: golden warranty offer accepted in the office.
+router.post('/:id/office-golden-offer', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeGoldenWarrantyOfferResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office golden offer failed', error);
+    return res.status(500).json({ error: 'فشل تفعيل الكفالة من المكتب' });
+  }
+});
+
+router.post('/:id/office-golden-offer/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
+    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  }
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const result = await reverseOfficeGoldenOffer(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof GoldenOfferReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office golden offer reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن تفعيل الكفالة' });
+  } finally {
+    db.release();
+  }
+});
+
 router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);
@@ -3862,6 +3912,37 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
           recordedAt: officeResult.created_at,
           recordedBy: officeResult.recorded_by,
           reversedAt: officeResult.reverted_at,
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027: golden warranty offer accepted in the office.
+    if ((taskData as any).taskType === 'golden_warranty_offer') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by,
+                           (SELECT jsonb_agg((w->>'warrantyId')::int) FROM task_result_effects e,
+                                   jsonb_array_elements(e.payload->'warranties') w
+                             WHERE e.visit_task_result_id = r.id AND e.effect_type = 'golden_warranty_offer') AS warranty_ids
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeOffer = {
+        canRecord: allowed,
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          warrantyIds: officeResult.warranty_ids ?? [],
           canReverse: Boolean(allowed && !officeResult.reverted_at
             && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
         } : null,
