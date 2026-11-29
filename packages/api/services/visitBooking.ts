@@ -214,7 +214,9 @@ async function validateSelectedTasks(
        FROM open_tasks ot
        INNER JOIN task_type_config ttc ON ttc.task_type = ot.task_type
       WHERE ot.id = ANY($1::int[])
-        AND ttc.is_active = TRUE`,
+        AND ttc.is_active = TRUE
+      ORDER BY ot.id
+      FOR UPDATE OF ot`,
     [taskIds],
   );
   const byId = new Map<number, TaskRow>();

@@ -19,6 +19,7 @@ export const EDITABLE_KEYS = [
   'name_nomination_daily_per_unverified_ip',
   'fx_collection_rounding_unit',
   'fx_installments_usd_link_enabled',
+  'task_result_edit_window_hours',
 ] as const;
 
 export type EditableKey = typeof EDITABLE_KEYS[number];
@@ -45,6 +46,7 @@ const SETTING_TYPES: Record<EditableKey, EditableSettingType> = {
   name_nomination_daily_per_unverified_ip: 'integer',
   fx_collection_rounding_unit: 'integer',
   fx_installments_usd_link_enabled: 'boolean',
+  task_result_edit_window_hours: 'integer',
 };
 
 const ALLOWED_PERIODIC_STATUSES = new Set(['open', 'assigned', 'in_scheduling', 'scheduled', 'waiting_execution']);

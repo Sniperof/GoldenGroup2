@@ -7,18 +7,18 @@
 
 | Metric | Count |
 |---|---:|
-| Permissions defined in migrations | 323 |
-| Permission keys used in code | 253 |
+| Permissions defined in migrations | 328 |
+| Permission keys used in code | 258 |
 | Used keys with no visible definition | 1 |
 | Defined keys with no visible usage | 71 |
 | Keys defined more than once | 6 |
-| Frontend-only permission checks | 11 |
-| Backend-only permission checks | 70 |
-| Endpoints accepting alternative permissions | 58 |
+| Frontend-only permission checks | 12 |
+| Backend-only permission checks | 69 |
+| Endpoints accepting alternative permissions | 60 |
 
 ## Used But Not Defined
 
-- `devices.view` - `packages/web/src/layout/MainLayout.tsx:228`
+- `devices.view` - `packages/web/src/layout/MainLayout.tsx:238`
 
 ## Duplicate Definitions
 
@@ -108,16 +108,17 @@
 > Review candidates only. Some permissions intentionally control page visibility.
 
 - `admin.app_contact_links.manage` - `packages/web/src/pages/admin/AppContactLinks.tsx:85`
-- `admin.app_contact_links.view` - `packages/web/src/pages/admin/AppContactLinks.tsx:84`, `packages/web/src/layout/MainLayout.tsx:260`
+- `admin.app_contact_links.view` - `packages/web/src/pages/admin/AppContactLinks.tsx:84`, `packages/web/src/layout/MainLayout.tsx:271`
 - `admin.app_home_banners.manage` - `packages/web/src/pages/admin/AppHomeBanners.tsx:74`
-- `admin.app_home_banners.view` - `packages/web/src/pages/admin/AppHomeBanners.tsx:73`, `packages/web/src/layout/MainLayout.tsx:257`
+- `admin.app_home_banners.view` - `packages/web/src/pages/admin/AppHomeBanners.tsx:73`, `packages/web/src/layout/MainLayout.tsx:268`
 - `admin.app_notifications.send` - `packages/web/src/pages/admin/AppNotifications.tsx:77`
-- `admin.app_notifications.view` - `packages/web/src/pages/admin/AppNotifications.tsx:76`, `packages/web/src/layout/MainLayout.tsx:259`
-- `admin.task_types.view` - `packages/web/src/pages/admin/TaskTypes.tsx:139`, `packages/web/src/layout/MainLayout.tsx:252`
-- `clients.contacts.view` - `packages/web/src/pages/ClientProfile.tsx:593`
-- `devices.department_availability.view` - `packages/web/src/pages/Departments.tsx:42`
-- `users.branch_assignments.manage` - `packages/web/src/pages/admin/Users.tsx:37`
-- `users.branch_assignments.view` - `packages/web/src/pages/admin/Users.tsx:36`
+- `admin.app_notifications.view` - `packages/web/src/pages/admin/AppNotifications.tsx:76`, `packages/web/src/layout/MainLayout.tsx:270`
+- `admin.task_types.view` - `packages/web/src/pages/admin/TaskTypes.tsx:139`, `packages/web/src/layout/MainLayout.tsx:262`
+- `clients.contacts.view` - `packages/web/src/pages/ClientProfile.tsx:595`
+- `devices.department_availability.view` - `packages/web/src/pages/Departments.tsx:43`
+- `planning.team_types.manage` - `packages/web/src/pages/admin/TeamTypes.tsx:97`, `packages/web/src/layout/MainLayout.tsx:263`
+- `users.branch_assignments.manage` - `packages/web/src/pages/admin/Users.tsx:38`
+- `users.branch_assignments.view` - `packages/web/src/pages/admin/Users.tsx:37`
 
 ## Backend Checks Without Visible Frontend Checks
 
@@ -125,10 +126,10 @@
 
 - `agent_license.review` - `packages/api/services/serviceRequests/atomicClientLink.test.ts:189`
 - `branches.lookup` - `packages/api/routes/branches.ts:183`, `packages/api/routes/branches.ts:251`
-- `candidates.delete` - `packages/api/routes/candidates.ts:2007`
+- `candidates.delete` - `packages/api/routes/candidates.ts:2296`
 - `clients.device_warranties.view` - `packages/api/routes/deviceWarranties.ts:100`, `packages/api/routes/deviceWarranties.ts:387`, `packages/api/routes/deviceWarranties.ts:112`, `packages/api/routes/deviceWarranties.ts:393`
-- `clients.edit` - `packages/api/routes/clients.ts:3277`, `packages/api/routes/customerPreOffers.ts:280`
-- `clients.view` - `packages/api/routes/clients.ts:1798`, `packages/api/routes/clients.ts:1855`, `packages/api/routes/clients.ts:1865`, `packages/api/services/contractCustomerLookupService.test.ts:25`
+- `clients.edit` - `packages/api/routes/clients.ts:3272`, `packages/api/routes/customerPreOffers.ts:280`
+- `clients.view` - `packages/api/routes/clients.ts:1792`, `packages/api/routes/clients.ts:1849`, `packages/api/routes/clients.ts:1859`, `packages/api/services/contractCustomerLookupService.test.ts:25`
 - `complaints.change_priority` - `packages/api/routes/complaints.ts:134`
 - `complaints.change_type` - `packages/api/routes/complaints.ts:139`
 - `complaints.download_attachments` - `packages/api/routes/complaints.ts:110`
@@ -145,31 +146,30 @@
 - `complaints.view_details` - `packages/api/policies/complaintPolicy.test.ts:10`, `packages/api/routes/complaints.ts:82`
 - `complaints.view_reports` - `packages/api/routes/complaints.ts:70`
 - `complaints.withdraw` - `packages/api/routes/complaints.ts:169`
-- `contracts.delete` - `packages/api/routes/contracts.ts:2218`, `packages/api/routes/contracts.ts:2222`
+- `contracts.delete` - `packages/api/routes/contracts.ts:2319`, `packages/api/routes/contracts.ts:2323`
 - `departments.lookup` - `packages/api/routes/departments.ts:176`, `packages/api/routes/departments.ts:281`
 - `device_models.lookup` - `packages/api/routes/deviceModels.ts:318`, `packages/api/routes/deviceModels.ts:457`
 - `device_models.task_lookup` - `packages/api/routes/deviceModels.ts:318`, `packages/api/routes/deviceModels.ts:457`
-- `employees.delete` - `packages/api/routes/employees.ts:730`, `packages/api/routes/employees.ts:741`
-- `employees.lookup` - `packages/api/routes/employees.ts:206`, `packages/api/routes/employees.ts:296`, `packages/api/routes/employees.ts:218`
-- `employees.manager_lookup` - `packages/api/routes/employees.ts:155`, `packages/api/routes/employees.ts:167`
-- `geo_units.lookup` - `packages/api/routes/geoUnits.ts:134`, `packages/api/routes/geoUnits.ts:145`, `packages/api/routes/geoUnits.ts:155`, `packages/api/routes/geoUnits.ts:170`
+- `employees.delete` - `packages/api/routes/employees.ts:706`, `packages/api/routes/employees.ts:717`
+- `employees.lookup` - `packages/api/routes/employees.ts:169`, `packages/api/routes/employees.ts:272`, `packages/api/routes/employees.ts:181`
+- `employees.manager_lookup` - `packages/api/routes/employees.ts:118`, `packages/api/routes/employees.ts:130`
+- `geo_units.lookup` - `packages/api/routes/geoUnits.ts:135`, `packages/api/routes/geoUnits.ts:146`, `packages/api/routes/geoUnits.ts:156`, `packages/api/routes/geoUnits.ts:171`
 - `golden_warranty.decide` - `packages/api/routes/serviceRequests.ts:2000`
 - `golden_warranty.review` - `packages/api/services/serviceRequests/atomicClientLink.test.ts:188`, `packages/api/services/serviceRequests/atomicClientLink.test.ts:279`
 - `installed_devices.create_external` - `packages/api/routes/installedDevices.ts:284`, `packages/api/routes/installedDevices.ts:337`, `packages/api/routes/serviceRequests.ts:1815`
-- `installed_devices.possession.manage` - `packages/api/routes/devicePossession.ts:112`
-- `jobs.applications.edit_notes` - `packages/api/routes/adminApplications.ts:1630`
-- `jobs.applications.view_detail` - `packages/api/routes/adminApplications.ts:534`
+- `jobs.applications.edit_notes` - `packages/api/routes/adminApplications.ts:1634`
+- `jobs.applications.view_detail` - `packages/api/routes/adminApplications.ts:536`, `packages/api/routes/adminApplications.ts:547`
 - `jobs.interviews.edit` - `packages/api/routes/interviews.ts:79`, `packages/api/routes/interviews.ts:319`
 - `jobs.interviews.view_detail` - `packages/api/routes/interviews.ts:265`
 - `jobs.interviews.view_eligible` - `packages/api/routes/interviews.ts:38`
 - `jobs.training.add_trainees` - `packages/api/routes/trainingCourses.ts:523`
 - `jobs.training.view_eligible` - `packages/api/routes/trainingCourses.ts:115`
-- `jobs.vacancies.view_detail` - `packages/api/routes/vacancies.ts:257`
+- `jobs.vacancies.view_detail` - `packages/api/routes/vacancies.ts:259`
 - `marketing_visits.update_result` - `packages/api/routes/emergencyResult.ts:809`, `packages/api/routes/emergencyResult.ts:921`, `packages/api/routes/emergencyResult.ts:1031`, `packages/api/routes/emergencyResult.ts:1258`
 - `marketing_visits.view` - `packages/api/routes/workScopes.ts:201`
 - `periodic_maintenance.decide` - `packages/api/routes/serviceRequests.ts:1958`
 - `periodic_maintenance.review` - `packages/api/services/serviceRequests/atomicClientLink.test.ts:187`, `packages/api/services/serviceRequests/atomicClientLink.test.ts:228`, `packages/api/services/serviceRequests/atomicClientLink.test.ts:229`, `packages/api/services/serviceRequests/atomicClientLink.test.ts:230`
-- `planning.manage` - `packages/api/routes/employees.ts:258`, `packages/api/routes/employees.ts:269`, `packages/api/routes/planning.ts:373`, `packages/api/routes/planning.ts:520`
+- `planning.manage` - `packages/api/routes/employees.ts:221`, `packages/api/routes/employees.ts:232`, `packages/api/routes/planning.ts:390`, `packages/api/routes/planning.ts:537`
 - `planning.zone_study.view` - `packages/api/routes/zoneMapStudy.ts:22`, `packages/api/routes/zoneStudy.ts:40`
 - `reference_data.lookup` - `packages/api/routes/branches.ts:183`, `packages/api/routes/branches.ts:251`, `packages/api/routes/departments.ts:176`, `packages/api/routes/departments.ts:281`
 - `reports.daily_work.visits_log.export` - `packages/api/services/reporting/tabularReportCatalog.test.ts:71`
@@ -186,26 +186,26 @@
 - `reports.work_files.geo_supervisors.view` - `packages/api/services/reporting/tabularReportAccess.test.ts:67`, `packages/api/services/reporting/tabularReportCatalog.test.ts:24`, `packages/api/services/reporting/tabularReportCatalog.test.ts:29`, `packages/api/services/reporting/tabularReportCatalog.test.ts:38`
 - `reports.work_files.names_file.export` - `packages/api/services/reporting/tabularReportCatalog.test.ts:270`, `packages/api/services/reporting/tabularReportCatalog.test.ts:289`
 - `reports.work_files.names_file.view` - `packages/api/services/reporting/tabularReportAccess.test.ts:107`, `packages/api/services/reporting/tabularReportAccess.test.ts:132`, `packages/api/services/reporting/tabularReportAccess.test.ts:141`, `packages/api/services/reporting/tabularReportCatalog.test.ts:246`
-- `routes.assign.manage` - `packages/api/policies/routeAssignmentPolicy.ts:155`, `packages/api/routes/routeAssignments.ts:339`, `packages/api/services/planningCurationContract.test.ts:395`
-- `routes.assign.view` - `packages/api/policies/routeAssignmentPolicy.ts:148`, `packages/api/routes/routeAssignments.ts:208`, `packages/api/routes/routeAssignments.ts:274`
+- `routes.assign.manage` - `packages/api/policies/routeAssignmentPolicy.ts:126`, `packages/api/routes/routeAssignments.ts:351`, `packages/api/services/planningCurationContract.test.ts:395`
+- `routes.assign.view` - `packages/api/policies/routeAssignmentPolicy.ts:119`, `packages/api/routes/routeAssignments.ts:209`, `packages/api/routes/routeAssignments.ts:286`
 - `service_requests.review` - `packages/api/services/serviceRequests/atomicClientLink.test.ts:184`, `packages/api/services/serviceRequests/atomicClientLink.test.ts:186`, `packages/api/services/serviceRequests/atomicClientLink.test.ts:215`
 - `spare_parts.lookup` - `packages/api/routes/spareParts.ts:183`
 - `spare_parts.task_lookup` - `packages/api/routes/spareParts.ts:183`
-- `telemarketing.lists.generate` - `packages/api/routes/telemarketing.ts:1378`, `packages/api/routes/telemarketing.ts:1503`, `packages/api/services/telemarketingScope.ts:231`
+- `telemarketing.lists.generate` - `packages/api/routes/telemarketing.ts:1331`, `packages/api/services/telemarketingScope.ts:214`
 - `water_check.review` - `packages/api/services/serviceRequests/atomicClientLink.test.ts:185`
 
 ## Endpoints With Alternative Permissions
 
 - `GET /` - `branches.view` or `branches.lookup` or `reference_data.lookup` - `packages/api/routes/branches.ts:183`
 - `GET /:id` - `branches.view` or `branches.lookup` or `reference_data.lookup` - `packages/api/routes/branches.ts:251`
-- `PUT /:id` - `branches.edit` or `branches.manage` - `packages/api/routes/branches.ts:462`
-- `PUT /:id` - `clients.edit` or `clients.contacts.edit` - `packages/api/routes/clients.ts:3277`
+- `PUT /:id` - `branches.edit` or `branches.manage` - `packages/api/routes/branches.ts:465`
+- `PUT /:id` - `clients.edit` or `clients.contacts.edit` - `packages/api/routes/clients.ts:3272`
 - `GET /settings/:kind` - `complaints.manage_duplicate_settings` or `complaints.manage_abuse_settings` - `packages/api/routes/complaints.ts:74`
 - `PUT /settings/:kind` - `complaints.manage_duplicate_settings` or `complaints.manage_abuse_settings` - `packages/api/routes/complaints.ts:78`
 - `GET /:id/lookups/branches` - `complaints.assign_branch` or `complaints.transfer_branch` - `packages/api/routes/complaints.ts:87`
 - `GET /:id/lookups/handlers` - `complaints.assign_handler` or `complaints.reassign_handler` - `packages/api/routes/complaints.ts:91`
-- `POST /:customerId/calls` - `clients.call_log.create` or `telemarketing.calls.create` - `packages/api/routes/customerCalls.ts:409`
-- `PATCH /calls/:callId` - `clients.call_log.edit` or `telemarketing.calls.create` - `packages/api/routes/customerCalls.ts:687`
+- `POST /:customerId/calls` - `clients.call_log.create` or `telemarketing.calls.create` - `packages/api/routes/customerCalls.ts:418`
+- `PATCH /calls/:callId` - `clients.call_log.edit` or `telemarketing.calls.create` - `packages/api/routes/customerCalls.ts:696`
 - `GET /:id/pre-offers` - `clients.pre_offers.view` or `contracts.view_list` - `packages/api/routes/customerPreOffers.ts:52`
 - `POST /:id/pre-offers` - `clients.edit` or `open_tasks.edit` - `packages/api/routes/customerPreOffers.ts:278`
 - `GET /` - `departments.view_list` or `departments.lookup` or `reference_data.lookup` - `packages/api/routes/departments.ts:176`
@@ -222,27 +222,29 @@
 - `GET /:id/discounts/all` - `devices.discounts.view` or `devices.discounts.manage` - `packages/api/routes/deviceModels.ts:897`
 - `GET /` - `clients.device_warranties.view` or `contracts.view_list` - `packages/api/routes/deviceWarranties.ts:100`
 - `GET /:id/payments` - `clients.device_warranties.view` or `contracts.view_list` - `packages/api/routes/deviceWarranties.ts:387`
-- `GET /manager-candidates` - `employees.manager_lookup` or `employees.create` or `employees.edit` or `employees.view_list` - `packages/api/routes/employees.ts:155`
-- `GET /lookup` - `employees.lookup` or `employees.create` or `employees.edit` or `employees.view_list` - `packages/api/routes/employees.ts:206`
-- `GET /closers` - `employees.lookup` or `employees.view_list` - `packages/api/routes/employees.ts:296`
-- `GET /` - `clients.visits.view` or `field_visits.view` - `packages/api/routes/fieldVisits.ts:1086`
-- `GET /:id` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:1747`
-- `GET /:id/pullable-tasks` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:2687`
-- `GET /:id/referral-sheet` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:2857`
-- `GET /:id/survey` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:3025`
-- `GET /` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:134`
-- `GET /active` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:145`
-- `GET /reference` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:155`
-- `GET /names` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:170`
-- `GET /:id` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:195`
-- `GET /` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:84`
-- `GET /paged` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:169`
-- `GET /:id` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:522`
-- `GET /:id/problems` - `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:601`
-- `GET /:id/technical-states` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:651`
-- `GET /:id/delivery-suspension-history` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:686`
+- `GET /manager-candidates` - `employees.manager_lookup` or `employees.create` or `employees.edit` or `employees.view_list` - `packages/api/routes/employees.ts:118`
+- `GET /lookup` - `employees.lookup` or `employees.create` or `employees.edit` or `employees.view_list` - `packages/api/routes/employees.ts:169`
+- `GET /closers` - `employees.lookup` or `employees.view_list` - `packages/api/routes/employees.ts:272`
+- `GET /` - `clients.visits.view` or `field_visits.view` - `packages/api/routes/fieldVisits.ts:1106`
+- `GET /:id` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:1767`
+- `GET /:id/pullable-tasks` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:2707`
+- `GET /:id/referral-sheet` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:2877`
+- `GET /:id/survey` - `field_visits.view` or `field_visits.my_visits.view` - `packages/api/routes/fieldVisits.ts:3045`
+- `GET /` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:135`
+- `GET /active` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:146`
+- `GET /reference` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:156`
+- `GET /names` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:171`
+- `GET /:id/covering-branches` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:178`
+- `GET /:id` - `geo.view` or `geo_units.lookup` - `packages/api/routes/geoUnits.ts:207`
+- `GET /` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:92`
+- `GET /paged` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:167`
+- `GET /:id` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:523`
+- `GET /:id/overview` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:567`
+- `GET /:id/problems` - `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:730`
+- `GET /:id/technical-states` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:780`
+- `GET /:id/delivery-suspension-history` - `installed_devices.view` or `clients.devices.view` or `contracts.view_list` - `packages/api/routes/installedDevices.ts:815`
 - `GET /interviewers` - `jobs.interviews.schedule` or `jobs.interviews.edit` - `packages/api/routes/interviews.ts:77`
-- `GET /client/:clientId` - `clients.visits.view` or `open_tasks.view` - `packages/api/routes/openTasks.ts:2413`
+- `GET /client/:clientId` - `clients.visits.view` or `open_tasks.view` - `packages/api/routes/openTasks.ts:2415`
 - `GET /` - `service_requests.view` or `water_check.view` or `periodic_maintenance.view` or `golden_warranty.view` or `name_nomination.view` or `agent_license.view` - `packages/api/routes/serviceRequests.ts:1074`
 - `GET /` - `spare_parts.lookup` or `spare_parts.task_lookup` or `reference_data.lookup` or `catalog.manage` - `packages/api/routes/spareParts.ts:181`
 - `POST /` - `spare_parts.manage` or `catalog.manage` - `packages/api/routes/spareParts.ts:257`
@@ -251,9 +253,9 @@
 - `GET /:id/prices` - `spare_parts.prices.manage` or `catalog.manage` - `packages/api/routes/spareParts.ts:403`
 - `GET /` - `admin.system_lists.view` or `admin.system_lists.manage` or `reference_data.lookup` - `packages/api/routes/systemLists.ts:99`
 - `GET /:code/items` - `admin.system_lists.view` or `admin.system_lists.manage` or `reference_data.lookup` - `packages/api/routes/systemLists.ts:129`
-- `GET /snapshot` - `telemarketing.lists.view` or `telemarketing.lists.view_device_demo` - `packages/api/routes/telemarketing.ts:895`
-- `GET /task-lists/:taskListId/items/:itemId/client-details` - `telemarketing.lists.view` or `telemarketing.lists.view_device_demo` - `packages/api/routes/telemarketing.ts:1280`
-- `GET /customer/:customerId/all-targets-today` - `telemarketing.lists.view` or `telemarketing.lists.view_device_demo` - `packages/api/routes/telemarketing.ts:2137`
+- `GET /snapshot` - `telemarketing.lists.view` or `telemarketing.lists.view_device_demo` - `packages/api/routes/telemarketing.ts:861`
+- `GET /task-lists/:taskListId/items/:itemId/client-details` - `telemarketing.lists.view` or `telemarketing.lists.view_device_demo` - `packages/api/routes/telemarketing.ts:1245`
+- `GET /customer/:customerId/all-targets-today` - `telemarketing.lists.view` or `telemarketing.lists.view_device_demo` - `packages/api/routes/telemarketing.ts:1970`
 
 ## Detail Files
 

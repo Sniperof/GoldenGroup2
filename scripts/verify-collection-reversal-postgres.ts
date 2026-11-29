@@ -1,0 +1,507 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import pg, { type PoolClient } from 'pg';
+import { DATABASE_URL } from '../packages/api/config/env.js';
+import appPool from '../packages/api/db.js';
+import { applyDeviceDeliveryResult, applyInstallmentCollectionResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
+import type { InstallmentCollectionResultBody } from '../packages/api/services/visitTaskResultReflection.js';
+import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../packages/api/services/collectionReversal.js';
+import { loadOfficeCollectionPlanningNotices } from '../packages/api/services/officeCollectionPlanningNotices.js';
+import { verifyOfficeCollectionHttp } from './verify-office-collection-http.js';
+
+const url = new URL(DATABASE_URL);
+const name = process.env.TASK_RESULT_VERIFY_DB ?? '';
+if (!['localhost', '127.0.0.1'].includes(url.hostname) || !/^golden_crm_result_verify_[a-f0-9]{8}$/.test(name)
+    || url.pathname !== `/${name}`) {
+  throw new Error('Run through verify-task-result-migration-clone.ts on a local schema clone');
+}
+const pool = new pg.Pool({ connectionString: url.toString() });
+const db = await pool.connect();
+
+async function id(sql: string, params: unknown[] = []) {
+  const { rows } = await db.query(sql, params);
+  return Number(rows[0].id);
+}
+
+async function expectConflict(action: () => Promise<unknown>, message?: RegExp) {
+  await db.query('SAVEPOINT expected_conflict');
+  try {
+    await assert.rejects(action, error => {
+      assert.equal((error as { status?: number }).status, 409);
+      if (message) assert.match((error as Error).message, message);
+      return true;
+    });
+  } finally {
+    await db.query('ROLLBACK TO SAVEPOINT expected_conflict');
+    await db.query('RELEASE SAVEPOINT expected_conflict');
+  }
+}
+
+async function waitsForTransaction(pid: number) {
+  for (let check = 0; check < 40; check += 1) {
+    const { rows: [row] } = await db.query(
+      'SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked', [pid],
+    );
+    if (row.blocked) return true;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+async function raceWithDuplicate<T>(action: (connection: PoolClient) => Promise<T>, message: RegExp) {
+  const concurrent = await pool.connect();
+  try {
+    await concurrent.query('BEGIN');
+    await concurrent.query("SET LOCAL lock_timeout = '5s'");
+    const { rows: [{ pid }] } = await concurrent.query('SELECT pg_backend_pid() AS pid');
+    const operation = await action(db);
+    const duplicate = action(concurrent).then(
+      () => ({ succeeded: true as const }),
+      error => ({ succeeded: false as const, error }),
+    );
+    const blocked = await waitsForTransaction(pid);
+    await db.query('COMMIT');
+    const outcome = await duplicate;
+    assert.ok(blocked, 'second PostgreSQL session waited for the first transaction');
+    assert.equal(outcome.succeeded, false);
+    assert.equal(outcome.error.status, 409);
+    assert.match(outcome.error.message, message);
+    await db.query('BEGIN');
+    return operation;
+  } finally {
+    await concurrent.query('ROLLBACK').finally(() => concurrent.release());
+  }
+}
+
+try {
+  await db.query('BEGIN');
+  const { rows: [schema] } = await db.query(`SELECT
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+      AND table_name = 'visit_task_results' AND column_name = 'open_task_id') AS has_channels,
+    to_regclass('public.task_result_effects') IS NOT NULL AS has_effects,
+    to_regclass('public.uq_warranty_payment_reversal') IS NOT NULL AS has_warranty_links`);
+  if (!schema.has_channels) await db.query(readFileSync('migrations/508_task_result_execution_channels.sql', 'utf8'));
+  if (!schema.has_effects) await db.query(readFileSync('migrations/509_task_result_effects.sql', 'utf8'));
+  if (!schema.has_warranty_links) await db.query(readFileSync('migrations/510_warranty_collection_result_links.sql', 'utf8'));
+  await db.query(readFileSync('migrations/511_office_collection_permission.sql', 'utf8'));
+  const { rows: [officePermission] } = await db.query(`SELECT allowed_scopes,
+      (SELECT count(*)::int FROM role_permission_grants WHERE permission_id = p.id) AS grants
+     FROM permissions p WHERE key = 'collections.record_office'`);
+  assert.deepEqual(officePermission, { allowed_scopes: ['BRANCH'], grants: 0 });
+  // Seed synthetic data on the schema-only clone. Business writes below run
+  // with all regular triggers and FK checks enabled.
+  await db.query('SET LOCAL session_replication_role = replica');
+  const branch = await id("INSERT INTO branches(name) VALUES ('Test') RETURNING id");
+  const client = await id("INSERT INTO clients(name, mobile, branch_id) VALUES ('Test', '0999000000', $1) RETURNING id", [branch]);
+  const user = await id("INSERT INTO hr_users(name, username, password_hash, role) VALUES ('Test', 'probe', 'unused', 'admin') RETURNING id");
+  const reason = await id("INSERT INTO system_lists(category, value) VALUES ('collection_partial_payment_reasons', 'probe') RETURNING id");
+  await db.query(`INSERT INTO system_lists(category, value, metadata)
+    VALUES ('installment_collection_creation_reasons', 'remaining_installment_balance', '{"systemReason":"remaining_installment_balance"}')`);
+  await db.query(`INSERT INTO task_type_config
+    (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+     contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+    VALUES ('installment_collection', 'collection', 'Test', 'long_window', 'due_date', 15,
+            true, true, true, 8, 'contract', 'collection'),
+           ('emergency_maintenance', 'emergency', 'Test maintenance', 'immediate', 'none', NULL,
+            true, true, false, 7, 'contract', 'service')`);
+  await db.query("INSERT INTO exchange_rates(rate, effective_from) VALUES (2000, CURRENT_DATE - 1)");
+  await db.query('COMMIT');
+
+  const cases = (['contract', 'maintenance', 'warranty'] as const).flatMap(kind =>
+    [false, true].flatMap(usd => [false, true].flatMap(partial =>
+      [false, true].filter(office => kind !== 'warranty' || office)
+        .map(office => ({ kind, usd, partial, office })),
+    )),
+  );
+  for (const { kind, usd, partial, office } of cases) {
+    const maintenance = kind === 'maintenance';
+    const warranty = kind === 'warranty';
+    const usdLinked = usd && !warranty;
+    const balanceTable = warranty ? 'device_warranty_installments' : maintenance ? 'emergency_installments' : 'contract_installments';
+    const paymentTable = warranty ? 'device_warranty_payments' : maintenance ? 'emergency_payment_entries' : 'contract_payment_entries';
+    const movementSource = warranty ? 'golden_warranty_payment' : maintenance ? 'maintenance_installment_payment' : 'contract_payment';
+    const concurrent = !office && !maintenance && !usd && !partial;
+    const collected = (partial ? 400 : 1000) * (usdLinked ? 2 : 1);
+    const rateSnapshot = usdLinked ? 1000 : null;
+    const amountUsd = usdLinked ? 1 : null;
+    await db.query('BEGIN');
+    await db.query('SET LOCAL session_replication_role = replica');
+    const contract = maintenance ? null : await id(
+      `INSERT INTO contracts (customer_id, branch_id, status, sale_type, payment_type, installments_count, final_price, usd_rate_snapshot)
+       VALUES ($1,$2,'active','direct','installments',1,1000,$3) RETURNING id`, [client, branch, rateSnapshot],
+    );
+    let installment: number;
+    let warrantyDevice: number | null = null;
+    if (warranty) {
+      warrantyDevice = await id(
+        `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status)
+         VALUES ($1,$2,$3,'installed') RETURNING id`, [contract, client, branch],
+      );
+      const warrantyId = await id(
+        `INSERT INTO device_warranties(device_id, warranty_type, status, total_value)
+         VALUES ($1,'golden','active',1000) RETURNING id`, [warrantyDevice],
+      );
+      installment = await id(
+        `INSERT INTO device_warranty_installments(warranty_id, installment_number, due_date, amount_syp, remaining_balance, confirmed)
+         VALUES ($1,1,CURRENT_DATE,1000,1000,true) RETURNING id`, [warrantyId],
+      );
+    } else if (maintenance) {
+      const maintenanceTask = await id(
+        `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status)
+         VALUES ($1,$2,'emergency_maintenance','emergency','completed') RETURNING id`, [client, branch],
+      );
+      const costs = await id(
+        `INSERT INTO emergency_result_costs(open_task_id, final_decision, installments_confirmed, usd_rate_snapshot)
+         VALUES ($1,'resolved',true,$2) RETURNING id`, [maintenanceTask, rateSnapshot],
+      );
+      installment = await id(
+        `INSERT INTO emergency_installments(costs_id, open_task_id, installment_number, due_date, amount_syp, remaining_balance, confirmed, amount_usd)
+         VALUES ($1,$2,1,CURRENT_DATE,1000,1000,true,$3) RETURNING id`, [costs, maintenanceTask, amountUsd],
+      );
+    } else {
+      installment = await id(
+        `INSERT INTO contract_installments(contract_id, installment_number, due_date, amount_syp, remaining_balance, confirmed, amount_usd)
+         VALUES ($1,1,CURRENT_DATE,1000,1000,true,$2) RETURNING id`, [contract, amountUsd],
+      );
+    }
+    const task = await id(
+      `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, contract_id, device_id,
+          ${warranty ? 'warranty_installment_id' : maintenance ? 'maintenance_installment_id' : 'installment_id'})
+       VALUES ($1,$2,'installment_collection','collection',$5,$3,$6,$4) RETURNING id`,
+      [client, branch, contract, installment, office ? 'open' : 'in_execution', warrantyDevice],
+    );
+    const planningDate = '2026-11-29';
+    const visit = await id(
+      `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status, scheduled_date)
+       VALUES ('service','service',$1,$2,'in_progress',$3) RETURNING id`, [branch, client, planningDate],
+    );
+    const attempt = await id(
+      `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+       VALUES ($1,$2,'installment_collection','service','in_progress') RETURNING id`, [visit, task],
+    );
+    await db.query('SET LOCAL session_replication_role = origin');
+    await db.query('COMMIT');
+    await db.query('BEGIN');
+
+    const body: InstallmentCollectionResultBody = {
+      final_decision: partial ? 'paid_partial' as const : 'paid_full' as const,
+      paid_amount_syp: collected,
+      payment_method: 'cash',
+      payment_parts: warranty && usd ? [{
+        method: 'cash', currency: 'usd', amountValue: collected / 2000, exchangeRate: 9000,
+      }] : undefined,
+      partial_payment_reason_id: partial ? reason : undefined,
+      next_expected_date: partial ? '2030-01-01' : undefined,
+      next_priority: partial ? 'medium' as const : undefined,
+    };
+    if (office) {
+      const context = {
+        openTaskId: task,
+        submissionKey: randomUUID(),
+        authorizeBranch: (taskBranch: number) => taskBranch === branch,
+      };
+      await assert.rejects(applyOfficeInstallmentCollectionResult(
+        { ...context, authorizeBranch: () => false }, body, user, db,
+      ), { status: 403 });
+      const collect = () => applyOfficeInstallmentCollectionResult(
+        { ...context, confirmedVisitId: booked ? visit : null }, body, user, db,
+      );
+      const booked = !usd;
+      await expectConflict(collect, /الزيارة/);
+      if (booked) {
+        await db.query("UPDATE field_visits SET status = 'scheduled' WHERE id = $1", [visit]);
+        await db.query("UPDATE visit_tasks SET status = 'pending' WHERE id = $1", [attempt]);
+        await db.query("UPDATE open_tasks SET status = 'scheduled', last_waiting_status = 'needs_follow_up' WHERE id = $1", [task]);
+        if (partial) {
+          await db.query(`INSERT INTO visit_tasks (field_visit_id, task_type, task_family, sequence_no, status)
+            VALUES ($1,'installment_collection','service',2,'pending')`, [visit]);
+        }
+        await expectConflict(() => applyOfficeInstallmentCollectionResult(
+          { ...context, confirmedVisitId: null }, body, user, db,
+        ), /تغيّر حجز/);
+      } else {
+        await db.query("UPDATE visit_tasks SET status = 'cancelled' WHERE id = $1", [attempt]);
+      }
+      if (booked && !partial && kind === 'contract') {
+        // Both connections must initially see the scheduled fixture.
+        await db.query('COMMIT');
+        await db.query('BEGIN');
+      }
+      const result = await collect();
+      assert.equal(result.remainingAfterSyp, partial ? 600 : 0);
+      assert.equal(Boolean(result.createdFollowupTaskId), partial);
+      assert.deepEqual(await collect(), result);
+      await expectConflict(() => applyOfficeInstallmentCollectionResult(
+        { ...context, submissionKey: randomUUID() }, body, user, db,
+      ), /حالة مهمة التحصيل/);
+      await db.query('SET CONSTRAINTS ALL IMMEDIATE');
+      const { rows: [officeResult] } = await db.query(
+        `SELECT r.visit_task_id, r.execution_channel, e.payload->'visitTask' AS visit_effect,
+           (SELECT count(*)::int FROM ${paymentTable} WHERE visit_task_result_id = r.id) AS payments,
+           (SELECT count(*)::int FROM visit_task_result_revisions WHERE visit_task_result_id = r.id) AS revisions
+         FROM visit_task_results r JOIN task_result_effects e ON e.visit_task_result_id = r.id
+         WHERE r.id = $1`, [result.visitTaskResultId],
+      );
+      assert.deepEqual(officeResult, {
+        visit_task_id: null, execution_channel: 'office', visit_effect: null, payments: 1, revisions: 1,
+      });
+      if (booked) {
+        const { rows: [booking] } = await db.query(
+          `SELECT v.status AS visit_status, t.status AS task_status, t.execution_notes,
+                  e.payload->'detachedBooking' AS effect
+             FROM field_visits v JOIN visit_tasks t ON t.field_visit_id = v.id
+             JOIN task_result_effects e ON e.visit_task_result_id = $2 WHERE t.id = $1`,
+          [attempt, result.visitTaskResultId],
+        );
+        assert.equal(booking.task_status, 'cancelled');
+        assert.equal(booking.visit_status, partial ? 'scheduled' : 'cancelled');
+        assert.match(booking.execution_notes, /المكتب/);
+        assert.equal(booking.effect.visitCancelled, !partial);
+        const planner = {
+          userId: user, roleId: 5, isSuperAdmin: false, actingBranchId: branch, allowedBranchIds: [branch],
+          grants: [{ permission: 'planning.manage', scope: 'BRANCH' as const }],
+        };
+        const notices = await loadOfficeCollectionPlanningNotices(db, planner, planningDate);
+        assert.equal(notices.some(notice => notice.visitId === String(visit)), !partial);
+        assert.deepEqual(await loadOfficeCollectionPlanningNotices(
+          db, { ...planner, actingBranchId: branch + 1, allowedBranchIds: [branch + 1] }, planningDate,
+        ), []);
+        assert.deepEqual(await loadOfficeCollectionPlanningNotices(db, planner, '2026-11-28'), []);
+      }
+      await db.query('SET CONSTRAINTS ALL DEFERRED');
+      if (booked && !partial && kind === 'contract') {
+        const field = await pool.connect();
+        try {
+          const { rows: [{ pid }] } = await field.query('SELECT pg_backend_pid() AS pid');
+          await field.query("SET lock_timeout = '5s'");
+          const start = field.query(
+            `UPDATE field_visits SET status = 'in_progress' WHERE id = $1 AND status = 'scheduled' RETURNING id`,
+            [visit],
+          ).then(result => ({ count: result.rowCount, error: null }), error => ({ count: null, error }));
+          const blocked = await waitsForTransaction(pid);
+          await db.query('COMMIT');
+          const attemptToStart = await start;
+          assert.ok(blocked, 'visit start waited for office collection to commit');
+          assert.deepEqual(attemptToStart, { count: 0, error: null });
+          await db.query('BEGIN');
+          console.log('PostgreSQL: concurrent visit start could not start a visit cancelled by office collection');
+        } finally {
+          field.release();
+        }
+      }
+      const correction = { resultId: result.visitTaskResultId, authorizeBranch: context.authorizeBranch };
+      const reverseOffice = () => reverseOfficeInstallmentCollection(db, task, correction, 'اختبار تصحيح المكتب', user);
+      await assert.rejects(reverseOfficeInstallmentCollection(
+        db, task, { ...correction, authorizeBranch: () => false }, 'اختبار', user,
+      ), { status: 403 });
+      await db.query('SAVEPOINT expired_result');
+      await db.query("UPDATE visit_task_results SET created_at = now() - interval '49 hours' WHERE id = $1", [result.visitTaskResultId]);
+      await expectConflict(reverseOffice, /مهلة تصحيح/);
+      await db.query('ROLLBACK TO SAVEPOINT expired_result');
+      if (result.createdFollowupTaskId) {
+        await db.query('SAVEPOINT used_followup');
+        const later = await applyOfficeInstallmentCollectionResult(
+          { ...context, openTaskId: result.createdFollowupTaskId, submissionKey: randomUUID() },
+          { payment_method: 'cash', final_decision: 'paid_full', paid_amount_syp: usdLinked ? 1200 : 600 },
+          user, db,
+        );
+        assert.equal(later.remainingAfterSyp, 0);
+        await expectConflict(reverseOffice, /مهمة المتابعة/);
+        await db.query('ROLLBACK TO SAVEPOINT used_followup');
+      }
+      const reversed = await reverseOffice();
+      assert.equal(reversed.cancelledFollowupTaskId, result.createdFollowupTaskId);
+      assert.equal(reversed.openTaskStatus, booked ? 'needs_follow_up' : 'open');
+      assert.equal(reversed.refundEntryIds.length, 1);
+      assert.equal(reversed.fxReversalIds.length, usdLinked ? 1 : 0);
+      if (warranty) {
+        const original = reversed.reversedEntryIds[0];
+        const { rows: [linked] } = await db.query(
+          `SELECT refund.reverses_entry_id, payment.entry_type AS original_type, refund.entry_type AS refund_type,
+                  EXISTS (SELECT 1 FROM financial_movements reversal JOIN financial_movements movement
+                           ON movement.id = reversal.reverses_id
+                          WHERE movement.source_ref_id = payment.id AND movement.source_type = 'golden_warranty_payment'
+                            AND reversal.source_ref_id = refund.id AND reversal.kind = 'refund') AS ledger_linked
+             FROM device_warranty_payments refund JOIN device_warranty_payments payment ON payment.id = refund.reverses_entry_id
+            WHERE refund.id = $1`, [reversed.refundEntryIds[0]],
+        );
+        assert.deepEqual(linked, { reverses_entry_id: original, original_type: 'collection', refund_type: 'refund', ledger_linked: true });
+        if (usd) {
+          const { rows: [rates] } = await db.query(
+            `SELECT payment.exchange_rate::int AS original, refund.exchange_rate::int AS refund
+               FROM device_warranty_payments refund JOIN device_warranty_payments payment ON payment.id = refund.reverses_entry_id
+              WHERE refund.id = $1`, [reversed.refundEntryIds[0]],
+          );
+          assert.deepEqual(rates, { original: 2000, refund: 2000 });
+        }
+        await db.query('SAVEPOINT protected_warranty_payment');
+        await assert.rejects(db.query('DELETE FROM device_warranty_payments WHERE id = $1', [reversed.refundEntryIds[0]]), { code: '23514' });
+        await db.query('ROLLBACK TO SAVEPOINT protected_warranty_payment');
+      }
+      await expectConflict(reverseOffice, /سابقاً/);
+      await expectConflict(collect, /سبق التراجع/);
+      await db.query('SET CONSTRAINTS ALL IMMEDIATE');
+      const { rows: [history] } = await db.query(
+        `SELECT r.reverted_at IS NOT NULL AS reverted, r.reverted_by,
+            e.effect_type, i.remaining_balance::int AS balance,
+            (SELECT count(*)::int FROM visit_task_result_revisions rev WHERE rev.visit_task_result_id = r.id) AS revisions
+           FROM visit_task_results r JOIN task_result_effects e ON e.id = r.revert_operation_id
+           JOIN ${balanceTable} i ON i.id = $2 WHERE r.id = $1`,
+        [result.visitTaskResultId, installment],
+      );
+      assert.deepEqual(history, {
+        reverted: true, reverted_by: user, effect_type: 'installment_collection_reversal', balance: 1000, revisions: 1,
+      });
+      await db.query('SET CONSTRAINTS ALL DEFERRED');
+      const replacement = await applyOfficeInstallmentCollectionResult(
+        { ...context, submissionKey: randomUUID() }, body, user, db,
+      );
+      assert.notEqual(replacement.visitTaskResultId, result.visitTaskResultId);
+      assert.equal(replacement.remainingAfterSyp, result.remainingAfterSyp);
+      await db.query('ROLLBACK');
+      console.log(`PostgreSQL: office ${kind}, ${usdLinked ? 'USD-linked' : usd ? 'USD cash' : 'SYP'}, ${partial ? 'partial' : 'full'} and reversal passed`);
+      continue;
+    }
+    const record = (connection = db) => applyInstallmentCollectionResult(attempt, body, user, connection);
+    const reverse = (connection = db) => reverseInstallmentCollection(connection, task, 'اختبار العكس', user);
+    const result = concurrent ? await raceWithDuplicate(record, /لهذه المحاولة/) : await record();
+    assert.equal(result.remainingAfterSyp, partial ? 600 : 0);
+    if (partial) assert.ok(result.createdFollowupTaskId);
+    await expectConflict(record);
+    if (result.createdFollowupTaskId) {
+      await db.query('SAVEPOINT used_followup');
+      await db.query("UPDATE open_tasks SET status = 'needs_follow_up' WHERE id = $1", [result.createdFollowupTaskId]);
+      await expectConflict(reverse, /مهمة المتابعة/);
+      await db.query('ROLLBACK TO SAVEPOINT used_followup');
+    }
+    const reversal = concurrent ? await raceWithDuplicate(reverse, /سابقاً/) : await reverse();
+    assert.equal(reversal.refundEntryIds.length, 1);
+    assert.equal(reversal.cancelledFollowupTaskId, result.createdFollowupTaskId);
+    const { rows: [verified] } = await db.query(
+      `SELECT i.remaining_balance::int AS balance,
+         (SELECT count(*)::int FROM ${paymentTable} p WHERE p.visit_task_result_id = $2) AS entries,
+         (SELECT count(*)::int FROM financial_movements refund
+          JOIN financial_movements original ON original.id = refund.reverses_id
+          WHERE original.source_ref_id IN (SELECT p.id FROM ${paymentTable} p
+            WHERE p.visit_task_result_id = $2 AND p.entry_type = 'collection')
+            AND original.source_type = $3 AND original.kind = 'payment') AS reversals,
+         (SELECT count(*)::int FROM task_result_effects e WHERE e.visit_task_result_id = $2) AS effects,
+         (SELECT count(*)::int FROM branch_fx_differences WHERE visit_task_result_id = $2) AS fx_rows,
+         (SELECT COALESCE(sum(difference_syp),0)::int FROM branch_fx_differences WHERE visit_task_result_id = $2) AS fx_net,
+         (SELECT COALESCE(sum(CASE WHEN p.entry_type = 'refund' THEN -p.usd_settled ELSE p.usd_settled END),0)::text
+          FROM ${paymentTable} p WHERE p.visit_task_result_id = $2) AS usd_net
+       FROM ${balanceTable} i WHERE i.id = $1`,
+      [installment, result.visitTaskResultId, movementSource],
+    );
+    assert.equal(Number(verified.usd_net), 0);
+    delete verified.usd_net;
+    assert.deepEqual(verified, { balance: 1000, entries: 2, reversals: 1, effects: 2, fx_rows: usd ? 2 : 0, fx_net: 0 });
+    if (usd) {
+      const { rows: [fx] } = await db.query(
+        `SELECT original.difference_syp::int AS original, refund.difference_syp::int AS refund
+           FROM branch_fx_differences original
+           JOIN branch_fx_differences refund ON refund.reverses_id = original.id
+          WHERE original.visit_task_result_id = $1`, [result.visitTaskResultId],
+      );
+      assert.deepEqual(fx, { original: collected / 2, refund: -collected / 2 });
+    }
+    await expectConflict(reverse, /سابقاً/);
+    const replay = await record();
+    assert.equal(replay.remainingAfterSyp, partial ? 600 : 0);
+    const replayReversal = await reverse();
+    assert.equal(replayReversal.reversedEntryIds.length, 1);
+    assert.notDeepEqual(replayReversal.reversedEntryIds, reversal.reversedEntryIds);
+    await db.query('ROLLBACK');
+    console.log(`PostgreSQL: ${kind}, ${usd ? 'USD-linked' : 'SYP'}, ${partial ? 'partial' : 'full'} passed${concurrent ? ' (real lock contention)' : ''}`);
+  }
+
+  await db.query('BEGIN');
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query(`INSERT INTO task_type_config
+    (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+     contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+    VALUES ('device_delivery', 'delivery', 'Test delivery', 'short_window', 'due_date', 3, true, false, true, 3, 'contract', 'service'),
+           ('device_installation', 'delivery', 'Test installation', 'short_window', 'due_date', 3, true, false, true, 4, 'contract', 'service')`);
+  const deliveryContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`,
+    [client, branch],
+  );
+  const device = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status)
+     VALUES ($1,$2,$3,'pending_delivery') RETURNING id`,
+    [deliveryContract, client, branch],
+  );
+  const warehousePossession = await id(
+    `INSERT INTO device_possession_log(device_id, holder_type, reason)
+     VALUES ($1,'warehouse','sale_delivery') RETURNING id`, [device],
+  );
+  const deliveryVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status)
+     VALUES ('service','service',$1,$2,'in_progress') RETURNING id`, [branch, client],
+  );
+  const deliveryTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, contract_id, device_id, delivery_address)
+     VALUES ($1,$2,'device_delivery','delivery','in_execution',$3,$4,'Test address') RETURNING id`,
+    [client, branch, deliveryContract, device],
+  );
+  const deliveryAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_delivery','service','in_progress') RETURNING id`, [deliveryVisit, deliveryTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  await db.query('SAVEPOINT stale_delivery');
+  await db.query("UPDATE installed_devices SET status = 'active' WHERE id = $1", [device]);
+  await expectConflict(() => applyDeviceDeliveryResult(deliveryAttempt, {
+    final_decision: 'refused_delivery',
+    delivery_address: 'Test address',
+  }, user, db), /حالة الجهاز/);
+  const { rows: [unchanged] } = await db.query('SELECT status FROM installed_devices WHERE id = $1', [device]);
+  assert.equal(unchanged.status, 'active');
+  await db.query('ROLLBACK TO SAVEPOINT stale_delivery');
+  const delivery = () => applyDeviceDeliveryResult(deliveryAttempt, {
+    final_decision: 'delivered_successfully',
+    actual_delivery_date: '2026-11-29',
+    delivery_address: 'Test address',
+    after_delivery_action: 'create_installation_task',
+    installation_address_same_as_delivery: true,
+    installation_required_date: '2026-12-01',
+    customer_acknowledged: true,
+  }, user, db);
+  const delivered = await delivery();
+  const { rows: [{ payload }] } = await db.query(
+    "SELECT payload FROM task_result_effects WHERE visit_task_result_id = $1 AND effect_type = 'device_delivery'",
+    [delivered.visitTaskResultId],
+  );
+  assert.equal(payload.device.before.status, 'pending_delivery');
+  assert.equal(payload.device.after.status, 'delivered');
+  assert.equal(payload.device.after.delivery_date, '2026-11-29');
+  assert.equal(payload.openTask.before.status, 'in_execution');
+  assert.equal(payload.openTask.after.status, 'completed');
+  assert.equal(Number(payload.possession.closed[0].id), warehousePossession);
+  assert.ok(payload.possession.createdId);
+  assert.ok(delivered.createdInstallationTaskId);
+  assert.equal(payload.createdInstallationTaskId, delivered.createdInstallationTaskId);
+  // DEC-027 §3: delivery keeps its legacy re-save until its revert ships.
+  // A second save is an edit of the same result row, never a second result.
+  const edited = await applyDeviceDeliveryResult(deliveryAttempt, {
+    final_decision: 'refused_delivery',
+    delivery_address: 'Test address',
+  }, user, db);
+  assert.equal(edited.visitTaskResultId, delivered.visitTaskResultId);
+  const { rows: [{ results }] } = await db.query(
+    'SELECT count(*)::int AS results FROM visit_task_results WHERE visit_task_id = $1', [deliveryAttempt],
+  );
+  assert.equal(results, 1);
+  console.log('PostgreSQL: delivery journal, possession, installation task and legacy re-save passed');
+  await db.query('ROLLBACK');
+  await verifyOfficeCollectionHttp(db);
+} finally {
+  try {
+    await db.query('ROLLBACK');
+  } finally {
+    db.release();
+    await pool.end();
+    await appPool.end();
+  }
+}

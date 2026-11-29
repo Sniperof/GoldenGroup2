@@ -7,6 +7,7 @@ import type { AuthContext, AuthUser } from '@golden-crm/shared';
 import { lockPlanningScheduleMutation } from '../services/planningTaskCuration.js';
 import { mergeScheduledTeams } from '../services/scheduleSlotMerge.js';
 import { isPastPlanningDay, PAST_DAY_LOCKED_RESPONSE } from '../services/planningPastDayLock.js';
+import { loadOfficeCollectionPlanningNotices } from '../services/officeCollectionPlanningNotices.js';
 import {
   loadResolvedTeams,
   loadScheduledTeams,
@@ -226,6 +227,12 @@ router.get('/:date', requirePermission('planning.manage'), async (req, res) => {
   const date = String(req.params.date);
   const teams = await loadResolvedTeams(pool, date);
   res.json(await scopeScheduleForViewer(authContext, date, teams));
+});
+
+router.get('/:date/office-collection-notices', requirePermission('planning.manage'), async (req, res) => {
+  const authContext = await getOrBuildAuthContext(req as Request & { user: AuthUser });
+  const notices = await loadOfficeCollectionPlanningNotices(pool, authContext, String(req.params.date));
+  res.json(notices);
 });
 
 /**

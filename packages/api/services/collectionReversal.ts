@@ -13,12 +13,13 @@
 //   * the collection task becomes collectable again (same visit when it is
 //     still open, else back to the waiting queue); an unstarted follow-up task
 //     created by the result is cancelled; the result is stamped reversed.
-// Contract and maintenance installments only (golden warranty out of scope).
+// Office results also support golden warranty installments with result-linked payments.
 // A result can be reversed once; after a new result is recorded on the task,
 // that new result can be reversed on its own.
 // ============================================================
 
 import type { PoolClient } from 'pg';
+import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
 
 export class CollectionReversalError extends Error {
   status: number;
@@ -31,7 +32,7 @@ export class CollectionReversalError extends Error {
 
 export interface CollectionReversalResult {
   visitTaskResultId: number;
-  kind: 'contract' | 'maintenance';
+  kind: CollectionReversalKind;
   installmentId: number;
   reversedEntryIds: number[];
   refundEntryIds: number[];
@@ -40,12 +41,50 @@ export interface CollectionReversalResult {
   openTaskStatus: string;
 }
 
-/** Loads the target (task → latest paid, not-yet-reversed result) and its branch for authorization. */
+type CollectionReversalKind = 'contract' | 'maintenance' | 'warranty';
+
+const collectionTables = {
+  contract: {
+    installment: 'contract_installments', payment: 'contract_payment_entries', taskColumn: 'installment_id',
+    movementSource: 'contract_payment',
+  },
+  maintenance: {
+    installment: 'emergency_installments', payment: 'emergency_payment_entries', taskColumn: 'maintenance_installment_id',
+    movementSource: 'maintenance_installment_payment',
+  },
+  warranty: {
+    installment: 'device_warranty_installments', payment: 'device_warranty_payments', taskColumn: 'warranty_installment_id',
+    movementSource: 'golden_warranty_payment',
+  },
+} as const;
+
+interface RecordedCollectionEffects {
+  installment: { kind: CollectionReversalKind; id: number; remainingAfter: number };
+  payments: { entryId: number; movementId: number | null; fxDifferenceId?: number }[];
+  createdFollowupTaskId: number | null;
+  openTask: { id: number; before: CollectionTaskState; after: CollectionTaskState };
+  visitTask: { id: number; after: string } | null;
+  detachedBooking?: { visitId: string; visitTaskId: string; visitCancelled: boolean } | null;
+}
+
+interface CollectionTaskState {
+  status: string;
+  last_waiting_status: string | null;
+  cancellation_reason: string | null;
+}
+
+interface OfficeReversalContext {
+  resultId: number;
+  authorizeBranch: (branchId: number) => boolean;
+}
+
+/** Loads the most recent result and the task's branch for authorization. */
 export async function loadReversalTarget(db: PoolClient | { query: PoolClient['query'] }, openTaskId: number) {
   const { rows } = await db.query(
     `SELECT ot.id AS open_task_id, ot.branch_id, ot.client_id, ot.task_type, ot.status AS open_task_status,
             ot.installment_id, ot.maintenance_installment_id, ot.warranty_installment_id,
-            vt.id AS visit_task_id, vt.field_visit_id, fv.status AS visit_status,
+            ot.last_waiting_status, ot.cancellation_reason,
+            vt.id AS visit_task_id, vt.field_visit_id, fv.status AS visit_status, vt.status AS attempt_status,
             vtr.id AS visit_task_result_id, vtr.final_decision,
             s.id AS side_id, s.paid_amount_syp, s.payment_entry_id, s.reversed_at,
             s.created_followup_task_id
@@ -62,25 +101,69 @@ export async function loadReversalTarget(db: PoolClient | { query: PoolClient['q
   return rows[0] ?? null;
 }
 
-export async function reverseInstallmentCollection(
+export function reverseInstallmentCollection(
   db: PoolClient,
   openTaskId: number,
   reason: string,
   userId: number,
 ): Promise<CollectionReversalResult> {
+  return reverseCollection(db, openTaskId, reason, userId);
+}
+
+export function reverseOfficeInstallmentCollection(
+  db: PoolClient,
+  openTaskId: number,
+  context: OfficeReversalContext,
+  reason: string,
+  userId: number,
+): Promise<CollectionReversalResult> {
+  return reverseCollection(db, openTaskId, reason, userId, context);
+}
+
+async function reverseCollection(
+  db: PoolClient,
+  openTaskId: number,
+  reason: string,
+  userId: number,
+  office?: OfficeReversalContext,
+): Promise<CollectionReversalResult> {
   const why = (reason ?? '').trim();
   if (!why) throw new CollectionReversalError('سبب عكس التحصيل مطلوب');
 
-  const t = await loadReversalTarget(db, openTaskId);
+  // Serialize with recording and read the target after taking the lock.
+  await db.query('SELECT id FROM open_tasks WHERE id = $1 FOR UPDATE', [openTaskId]);
+  const windowHours = office ? await getTaskResultEditWindowHours() : 0;
+  const t = office ? (await db.query(
+    `SELECT ot.branch_id, ot.client_id, c.branch_id AS client_branch_id, ot.status AS open_task_status,
+            ot.last_waiting_status, ot.cancellation_reason,
+            ot.installment_id, ot.maintenance_installment_id, ot.warranty_installment_id,
+            r.id AS visit_task_result_id, r.reverted_at AS result_reverted_at,
+            r.created_at <= clock_timestamp() - make_interval(hours => $3::int) AS correction_expired,
+            s.id AS side_id, s.paid_amount_syp, s.reversed_at, s.created_followup_task_id
+       FROM open_tasks ot
+       JOIN clients c ON c.id = ot.client_id
+       JOIN visit_task_results r ON r.open_task_id = ot.id
+       JOIN visit_task_installment_collection_results s ON s.visit_task_result_id = r.id
+      WHERE ot.id = $1 AND r.id = $2 AND ot.task_type = 'installment_collection'
+        AND r.execution_channel = 'office'
+      FOR SHARE OF c`, [openTaskId, office.resultId, windowHours],
+  )).rows[0] : await loadReversalTarget(db, openTaskId);
   if (!t) throw new CollectionReversalError('لا توجد نتيجة تحصيل مسجَّلة على هذه المهمة', 404);
-  if (t.warranty_installment_id) {
+  if (office && (!t.branch_id || Number(t.branch_id) !== Number(t.client_branch_id)
+      || !office.authorizeBranch(Number(t.branch_id)))) {
+    throw new CollectionReversalError('ليست لديك صلاحية عكس تحصيل المكتب في هذا الفرع', 403);
+  }
+  if (t.warranty_installment_id && !office) {
     throw new CollectionReversalError('عكس التحصيل غير متاح لأقساط الكفالة الذهبية');
   }
   if (t.paid_amount_syp == null) {
     throw new CollectionReversalError('النتيجة المسجَّلة لا تتضمن دفعة لعكسها');
   }
-  if (t.reversed_at) {
+  if (t.reversed_at || t.result_reverted_at) {
     throw new CollectionReversalError('تم عكس هذا التحصيل سابقاً — لا يمكن عكسه مرتين', 409);
+  }
+  if (office && t.correction_expired) {
+    throw new CollectionReversalError('انتهت مهلة تصحيح نتيجة المكتب', 409);
   }
   // Lock the result row: two reversals cannot race.
   await db.query('SELECT id FROM visit_task_installment_collection_results WHERE id = $1 FOR UPDATE', [t.side_id]);
@@ -91,18 +174,97 @@ export async function reverseInstallmentCollection(
     throw new CollectionReversalError('تم عكس هذا التحصيل سابقاً — لا يمكن عكسه مرتين', 409);
   }
 
-  const kind: 'contract' | 'maintenance' = t.installment_id ? 'contract' : 'maintenance';
-  const installmentId = Number(kind === 'contract' ? t.installment_id : t.maintenance_installment_id);
+  const kind: CollectionReversalKind = t.installment_id ? 'contract' : t.maintenance_installment_id ? 'maintenance' : 'warranty';
+  const { installment: installmentTable, payment: table, taskColumn, movementSource } = collectionTables[kind];
+  const installmentId = Number(t[taskColumn]);
   const vtrId = Number(t.visit_task_result_id);
-  const table = kind === 'contract' ? 'contract_payment_entries' : 'emergency_payment_entries';
-  const tsCol = kind === 'contract' ? 'received_at' : 'created_at';
-  const movementSource = kind === 'contract' ? 'contract_payment' : 'maintenance_installment_payment';
+  const tsCol = kind === 'maintenance' ? 'created_at' : 'received_at';
+
+  const { rows: [journal] } = await db.query<{ id: string; payload: RecordedCollectionEffects }>(
+    `SELECT id, payload FROM task_result_effects
+      WHERE visit_task_result_id = $1 AND effect_type = 'installment_collection'
+      ORDER BY id DESC LIMIT 1`,
+    [vtrId],
+  );
+  const effects = journal?.payload;
+  const before = effects?.openTask.before;
+  const allowedBefore = effects?.detachedBooking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
+  if (office && (!effects || effects.visitTask !== null || !before || !allowedBefore.includes(before.status))) {
+    throw new CollectionReversalError('لا يوجد سجل آثار مكتمل لعكس نتيجة المكتب', 409);
+  }
+  const paymentIds = effects?.payments.map(payment => payment.entryId) ?? null;
+  if (effects) {
+    if (effects.installment.kind !== kind || effects.installment.id !== installmentId
+        || effects.openTask.id !== openTaskId
+        || (!office && (effects.visitTask?.id !== Number(t.visit_task_id) || effects.visitTask.after !== t.attempt_status))
+        || effects.createdFollowupTaskId !== (t.created_followup_task_id == null ? null : Number(t.created_followup_task_id))
+        || effects.openTask.after.status !== t.open_task_status
+        || effects.openTask.after.last_waiting_status !== t.last_waiting_status
+        || effects.openTask.after.cancellation_reason !== t.cancellation_reason
+        || !paymentIds?.length || new Set(paymentIds).size !== paymentIds.length) {
+      throw new CollectionReversalError('تغيّرت المهمة أو آثار التحصيل منذ تسجيل النتيجة', 409);
+    }
+    const { rows: [laterAttempt] } = office ? await db.query(
+      `SELECT vt.field_visit_id FROM visit_tasks vt
+         JOIN field_visits fv ON fv.id = vt.field_visit_id
+        WHERE vt.source_open_task_id = $1 AND vt.status <> 'cancelled'
+          AND (fv.status IN ('scheduled', 'in_progress', 'ended') OR vt.created_at >=
+            (SELECT created_at FROM visit_task_results WHERE id = $2))
+          AND fv.status <> 'cancelled'
+        ORDER BY vt.id LIMIT 1`, [openTaskId, vtrId],
+    ) : await db.query(
+      `SELECT field_visit_id FROM visit_tasks
+        WHERE source_open_task_id = $1 AND id > $2 AND status <> 'cancelled'
+        ORDER BY id LIMIT 1`,
+      [openTaskId, t.visit_task_id],
+    );
+    if (laterAttempt) {
+      throw new CollectionReversalError(`لا يمكن العكس لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`, 409);
+    }
+    if (effects.createdFollowupTaskId != null) {
+      const followupId = effects.createdFollowupTaskId;
+      const { rows: [followup] } = await db.query(
+        'SELECT status, source_context_type, source_context_id FROM open_tasks WHERE id = $1 FOR UPDATE',
+        [followupId],
+      );
+      const { rowCount: attempts } = await db.query(
+        'SELECT 1 FROM visit_tasks WHERE source_open_task_id = $1 LIMIT 1', [followupId],
+      );
+      if (!followup || followup.status !== 'open' || followup.source_context_type !== 'collection_result'
+          || Number(followup.source_context_id) !== vtrId || attempts) {
+        throw new CollectionReversalError(`لا يمكن العكس لأن مهمة المتابعة #${followupId} تغيّرت أو دخلت زيارة`, 409);
+      }
+    }
+  }
 
   // Lock the installment row (balance is recomputed below).
-  await db.query(
-    `SELECT id FROM ${kind === 'contract' ? 'contract_installments' : 'emergency_installments'} WHERE id = $1 FOR UPDATE`,
+  const { rows: [installment] } = await db.query(
+    `SELECT remaining_balance FROM ${installmentTable} WHERE id = $1 FOR UPDATE`,
     [installmentId],
   );
+  if (effects) {
+    const { rowCount: laterPayments } = await db.query(
+      `SELECT 1 FROM ${table} WHERE installment_id = $1 AND id > $2 LIMIT 1`,
+      [installmentId, Math.max(...paymentIds!)],
+    );
+    if (!installment || Number(installment.remaining_balance) !== effects.installment.remainingAfter || laterPayments) {
+      throw new CollectionReversalError('تغيّر رصيد القسط أو سُجّلت عليه حركة لاحقة', 409);
+    }
+    const { rows: [laterResult] } = await db.query(
+      `SELECT other.visit_task_result_id
+         FROM visit_task_installment_collection_results other
+         JOIN visit_task_results newer ON newer.id = other.visit_task_result_id
+         JOIN visit_task_results original ON original.id = $2
+        WHERE other.${taskColumn} = $1 AND other.reversed_at IS NULL
+          AND newer.reverted_at IS NULL
+          AND (newer.closed_at, newer.id) > (original.closed_at, original.id)
+        LIMIT 1`,
+      [installmentId, vtrId],
+    );
+    if (laterResult) {
+      throw new CollectionReversalError(`سُجّلت نتيجة لاحقة #${laterResult.visit_task_result_id} على القسط نفسه`, 409);
+    }
+  }
 
   // Owner decision (2026-11-14): no reversal on a cancelled contract — the
   // cancellation already wrote off the remainder, so a reversal would leave a
@@ -121,6 +283,20 @@ export async function reverseInstallmentCollection(
       throw new CollectionReversalError('لا يمكن عكس تحصيل على عقد ملغى. راجع الإدارة لمعالجة التصحيح.', 409);
     }
     if (contractStatus === 'completed') reopenContractId = Number(cRows[0].id);
+  } else if (kind === 'warranty') {
+    const { rows: [warranty] } = await db.query(
+      `SELECT w.status, d.customer_id, d.branch_id
+         FROM device_warranty_installments i
+         JOIN device_warranties w ON w.id = i.warranty_id
+         JOIN installed_devices d ON d.id = w.device_id
+        WHERE i.id = $1 AND i.confirmed AND w.warranty_type = 'golden'
+        FOR SHARE OF w, d`, [installmentId],
+    );
+    if (!warranty || !['active', 'expired'].includes(warranty.status)
+        || Number(warranty.customer_id) !== Number(t.client_id)
+        || Number(warranty.branch_id) !== Number(t.branch_id)) {
+      throw new CollectionReversalError('تغيّرت حالة الكفالة أو حيازة الجهاز منذ التحصيل', 409);
+    }
   }
 
   // Entries of the result: linked by visit_task_result_id (migr 496); older
@@ -128,11 +304,15 @@ export async function reverseInstallmentCollection(
   let { rows: entries } = await db.query(
     `SELECT * FROM ${table}
       WHERE visit_task_result_id = $1 AND entry_type = 'collection' AND installment_id = $2
+        AND ($3::bigint[] IS NULL OR id = ANY($3::bigint[]))
         AND NOT EXISTS (SELECT 1 FROM ${table} r WHERE r.reverses_entry_id = ${table}.id)
       ORDER BY id`,
-    [vtrId, installmentId],
+    [vtrId, installmentId, paymentIds],
   );
-  if (entries.length === 0 && t.payment_entry_id) {
+  if (paymentIds && entries.length !== paymentIds.length) {
+    throw new CollectionReversalError('بعض الدفعات المسجّلة في سجل الآثار مفقودة أو معكوسة', 409);
+  }
+  if (!effects && entries.length === 0 && t.payment_entry_id) {
     ({ rows: entries } = await db.query(
       `SELECT e.* FROM ${table} e
         JOIN ${table} first ON first.id = $1
@@ -148,7 +328,9 @@ export async function reverseInstallmentCollection(
   const note = `عكس التحصيل — السبب: ${why}`;
   const refundIds: number[] = [];
   const fxIds: number[] = [];
-  for (const e of entries) {
+  const movementIds: string[] = [];
+  for (const e of effects ? entries.reverse() : entries) {
+    const payment = effects?.payments.find(item => item.entryId === Number(e.id));
     // 1) mirror refund entry
     let refundId: number;
     if (kind === 'contract') {
@@ -166,7 +348,7 @@ export async function reverseInstallmentCollection(
          vtrId, e.id],
       );
       refundId = Number(rows[0].id);
-    } else {
+    } else if (kind === 'maintenance') {
       const { rows } = await db.query(
         `INSERT INTO emergency_payment_entries
            (costs_id, method, amount_value, currency, exchange_rate, amount_syp, transfer_company_id,
@@ -179,37 +361,63 @@ export async function reverseInstallmentCollection(
          e.collected_syp, e.usd_settled, e.day_rate, e.ref_rate, e.ref_usd, vtrId, e.id, note],
       );
       refundId = Number(rows[0].id);
+    } else {
+      const { rows: [refund] } = await db.query(
+        `INSERT INTO device_warranty_payments (
+           warranty_id, method, currency, amount_value, exchange_rate, amount_syp,
+           reference_number, barter_name, barter_value_syp, transfer_company_id,
+           received_by_employee_id, notes, entry_type, installment_id, visit_task_result_id, reverses_entry_id
+         )
+         SELECT warranty_id, method, currency, amount_value, exchange_rate, amount_syp,
+                reference_number, barter_name, barter_value_syp, transfer_company_id,
+                $2, $3, 'refund', installment_id, visit_task_result_id, id
+           FROM device_warranty_payments WHERE id = $1
+         RETURNING id`, [e.id, userId, note],
+      );
+      refundId = Number(refund.id);
     }
     refundIds.push(refundId);
 
     // 2) opposite ledger movement (only when the payment reached the ledger)
-    const { rows: mv } = await db.query(
+    const { rows: mv } = payment?.movementId === null ? { rows: [] } : await db.query(
       `SELECT * FROM financial_movements
         WHERE source_type = $1 AND source_ref_id = $2 AND kind = 'payment'
+          AND ($3::bigint IS NULL OR id = $3)
         ORDER BY id LIMIT 1`,
-      [movementSource, Number(e.id)],
+      [movementSource, Number(e.id), payment?.movementId ?? null],
     );
     const original = mv[0];
+    if (payment?.movementId != null && !original) {
+      throw new CollectionReversalError('قيد الدفعة المسجّل في سجل الآثار غير موجود', 409);
+    }
     if (original) {
-      await db.query(
+      const { rows: [movement] } = await db.query<{ id: string }>(
         `INSERT INTO financial_movements (
            client_id, occurred_at, kind, amount_syp, currency, amount_original, exchange_rate,
            source_type, source_id, source_ref_id, contract_id, description, reference_no,
            occurred_branch_id, recorded_by, reverses_id, notes
-         ) VALUES ($1, NOW(), 'refund', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+         ) VALUES ($1, NOW(), 'refund', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         RETURNING id`,
         [original.client_id, original.amount_syp, original.currency, original.amount_original,
          original.exchange_rate, movementSource, original.source_id, refundId, original.contract_id,
          `عكس دفعة: ${original.description} — السبب: ${why}`, original.reference_no,
          original.occurred_branch_id, userId, original.id, why],
       );
+      movementIds.push(movement.id);
     }
 
-    // 3) opposite FX-ledger row(s)
+    // 3) opposite FX-ledger row(s). Warranty installments are denominated in SYP.
+    if (kind === 'warranty') continue;
     const fxCol = kind === 'contract' ? 'payment_entry_id' : 'maintenance_payment_entry_id';
-    const { rows: fxRows } = await db.query(
-      `SELECT * FROM branch_fx_differences WHERE ${fxCol} = $1 AND reverses_id IS NULL ORDER BY id`,
-      [Number(e.id)],
+    const { rows: fxRows } = payment && payment.fxDifferenceId == null ? { rows: [] } : await db.query(
+      `SELECT * FROM branch_fx_differences
+        WHERE ${fxCol} = $1 AND reverses_id IS NULL AND ($2::bigint IS NULL OR id = $2)
+        ORDER BY id`,
+      [Number(e.id), payment?.fxDifferenceId ?? null],
     );
+    if (payment?.fxDifferenceId != null && fxRows.length !== 1) {
+      throw new CollectionReversalError('قيد فرق الصرف المسجّل في سجل الآثار غير موجود', 409);
+    }
     for (const f of fxRows) {
       const { rows: ins } = await db.query(
         `INSERT INTO branch_fx_differences
@@ -241,8 +449,10 @@ export async function reverseInstallmentCollection(
         [reopenContractId],
       );
     }
-  } else {
+  } else if (kind === 'maintenance') {
     await db.query('SELECT recompute_maintenance_installment_balance($1)', [installmentId]);
+  } else {
+    await db.query('SELECT recompute_warranty_installment_balance($1)', [installmentId]);
   }
 
   // 5) follow-up task created by the reversed result: cancel it if not started
@@ -268,16 +478,28 @@ export async function reverseInstallmentCollection(
   }
 
   // 6) the collection task is collectable again
-  const sameVisit = ['in_progress', 'ended', 'completed'].includes(String(t.visit_status));
-  const newOpenStatus = sameVisit ? 'in_execution' : 'open';
-  await db.query(
-    `UPDATE open_tasks SET status = $2, updated_at = NOW() WHERE id = $1`,
-    [openTaskId, newOpenStatus],
-  );
-  await db.query(
-    `UPDATE visit_tasks SET status = $2, updated_at = NOW() WHERE id = $1`,
-    [Number(t.visit_task_id), sameVisit ? 'in_progress' : 'cancelled'],
-  );
+  const sameVisit = !office && ['in_progress', 'ended', 'completed'].includes(String(t.visit_status));
+  const previousTask = office ? effects!.openTask.before : null;
+  // A detached appointment may have released its slot for another booking.
+  const newOpenStatus = office && effects?.detachedBooking
+    ? (previousTask?.last_waiting_status === 'needs_follow_up' ? 'needs_follow_up' : 'open')
+    : previousTask?.status ?? (sameVisit ? 'in_execution' : 'open');
+  if (previousTask) {
+    await db.query(
+      `UPDATE open_tasks SET status = $2, last_waiting_status = $3, cancellation_reason = $4, updated_at = NOW()
+        WHERE id = $1`,
+      [openTaskId, newOpenStatus, previousTask.last_waiting_status, previousTask.cancellation_reason],
+    );
+  } else {
+    await db.query(
+      `UPDATE open_tasks SET status = $2, updated_at = NOW() WHERE id = $1`,
+      [openTaskId, newOpenStatus],
+    );
+    await db.query(
+      `UPDATE visit_tasks SET status = $2, updated_at = NOW() WHERE id = $1`,
+      [Number(t.visit_task_id), sameVisit ? 'in_progress' : 'cancelled'],
+    );
+  }
   await db.query(
     `UPDATE visit_task_installment_collection_results
         SET reversed_at = NOW(), reversed_by = $2, reversal_reason = $3, updated_at = NOW()
@@ -289,6 +511,21 @@ export async function reverseInstallmentCollection(
      VALUES ($1, 'status_change', $2, $3, $4, $5, $6, NOW())`,
     [openTaskId, userId, String(t.open_task_status ?? ''), newOpenStatus, `collection_reversed: ${why}`, vtrId],
   );
+  if (journal) {
+    const { rows: [operation] } = await db.query<{ id: string }>(
+      `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+       VALUES ($1, 'installment_collection_reversal', $2::jsonb) RETURNING id`,
+      [vtrId, JSON.stringify({ applicationEffectId: journal.id, reason: why, userId, refundIds, movementIds, fxIds, cancelledFollowup })],
+    );
+    if (office) {
+      await db.query(
+        `UPDATE visit_task_results
+            SET reverted_at = clock_timestamp(), reverted_by = $2, revert_reason = $3, revert_operation_id = $4
+          WHERE id = $1`,
+        [vtrId, userId, why, operation.id],
+      );
+    }
+  }
 
   return {
     visitTaskResultId: vtrId,

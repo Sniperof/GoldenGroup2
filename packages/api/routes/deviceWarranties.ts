@@ -487,7 +487,7 @@ router.post('/:id/payments', requirePermission('contracts.edit'), async (req, re
 router.delete('/payments/:paymentId', requirePermission('contracts.edit'), async (req, res) => {
   const authContext = req.authContext!;
   const { rows: pRows } = await pool.query(
-    `SELECT p.id, d.branch_id AS "branchId"
+    `SELECT p.id, p.visit_task_result_id, d.branch_id AS "branchId"
        FROM device_warranty_payments p
        JOIN device_warranties w ON w.id = p.warranty_id
        JOIN installed_devices d ON d.id = w.device_id
@@ -497,6 +497,9 @@ router.delete('/payments/:paymentId', requirePermission('contracts.edit'), async
   if (!pRows[0]) return res.status(404).json({ error: 'الدفعة غير موجودة' });
   if (!authorize(authContext, { permission: 'contracts.edit', branchId: pRows[0].branchId }).allowed) {
     return res.status(403).json({ error: 'غير مسموح' });
+  }
+  if (pRows[0].visit_task_result_id != null) {
+    return res.status(409).json({ error: 'هذه الدفعة مرتبطة بنتيجة مهمة. استخدم عكس التحصيل من المهمة.' });
   }
   const client = await pool.connect();
   try {

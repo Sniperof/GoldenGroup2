@@ -512,7 +512,20 @@ router.post('/:id/start', requirePermission('field_visits.edit'), async (req, re
 
     const now = new Date();
 
-    await pool.query(
+    const startDb = await pool.connect();
+    try {
+      await startDb.query('BEGIN');
+      // Serialize start with removing a scheduled task during office collection.
+      const started = await startDb.query(
+        `UPDATE field_visits SET status = 'in_progress', updated_at = NOW()
+          WHERE id = $1 AND status = 'scheduled' RETURNING id`,
+        [visitId],
+      );
+      if (!started.rowCount) {
+        await startDb.query('ROLLBACK');
+        return res.status(409).json({ error: 'تغيّرت حالة الزيارة ولم تعد مجدولة.' });
+      }
+      await startDb.query(
       `INSERT INTO visit_geo_logs (visit_id, actual_start_time, actual_start_lat, actual_start_lng,
          actual_start_accuracy, location_missing, location_missing_reason, started_by, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
@@ -537,12 +550,7 @@ router.post('/:id/start', requirePermission('field_visits.edit'), async (req, re
       ],
     );
 
-    await pool.query(
-      `UPDATE field_visits SET status = 'in_progress', updated_at = NOW()
-       WHERE id = $1 AND status = 'scheduled'`,
-      [visitId],
-    );
-    await pool.query(
+    await startDb.query(
       `UPDATE visit_scheduled_alerts SET resolved_at = NOW()
         WHERE visit_id = $1 AND resolved_at IS NULL`,
       [visitId],
@@ -550,15 +558,22 @@ router.post('/:id/start', requirePermission('field_visits.edit'), async (req, re
 
     // Propagate to linked open_tasks: scheduled → in_execution so the
     // group page derives the correct phase (execution, not planning).
-    await pool.query(
+    await startDb.query(
       `UPDATE open_tasks SET status = 'in_execution', updated_at = NOW()
          WHERE id IN (
            SELECT source_open_task_id FROM visit_tasks
-            WHERE field_visit_id = $1 AND source_open_task_id IS NOT NULL
+            WHERE field_visit_id = $1 AND status = 'pending' AND source_open_task_id IS NOT NULL
          )
            AND status IN ('scheduled', 'waiting_execution')`,
       [visitId],
     );
+      await startDb.query('COMMIT');
+    } catch (error) {
+      await startDb.query('ROLLBACK');
+      throw error;
+    } finally {
+      startDb.release();
+    }
 
     // Auto-create visit_source if not yet present
     const src = await resolveVisitSource(visitId);
@@ -2590,7 +2605,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, re
               ) AS "hasGoldenWarrantyLink"
          FROM open_tasks ot
         WHERE ot.id = $1
-        LIMIT 1`,
+        LIMIT 1 FOR UPDATE OF ot`,
       [openTaskId],
     );
     if (existingRows.length === 0) {

@@ -259,6 +259,10 @@ export function buildSupervisorWorkQuery(
                                  THEN -payment.amount_syp ELSE payment.amount_syp END), 0)::numeric AS collected
           FROM device_warranty_payments payment
          WHERE payment.received_by_employee_id = row.id
+           AND NOT EXISTS (
+             SELECT 1 FROM visit_task_results r
+              WHERE r.id = payment.visit_task_result_id AND r.execution_channel = 'office'
+           )
            AND payment.received_at >= ${fromStampSql}
            AND payment.received_at < ${toStampSql}
       ) warranty_money ON TRUE
