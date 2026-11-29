@@ -24,6 +24,7 @@ const EVENT_TYPE_LABELS: Record<string, string> = {
   lifecycle_skip: 'تخطّي مرحلة',
   result_recorded: 'تسجيل النتيجة',
   result_edited: 'تعديل النتيجة',
+  result_reverted: 'تراجع عن النتيجة',
 };
 
 /** Who did it, when no user is attached to the row. */
@@ -37,6 +38,9 @@ const CONTEXT_LABELS: Record<string, string> = {
   visit_result: 'من نتيجة الزيارة',
   result_edit: 'من تعديل نتيجة الزيارة',
   visit_team_change: 'من تغيير فريق الزيارة',
+  office_result: 'من تسجيل المكتب',
+  customer_self_result: 'من تأكيد الزبون نفسه',
+  result_revert: 'من عملية تراجع',
 };
 
 const FINAL_DECISION_LABELS: Record<string, string> = {
@@ -72,6 +76,7 @@ const EVENT_TYPE_COLORS: Record<string, string> = {
   lifecycle_skip: 'bg-slate-100 text-slate-600',
   result_recorded: 'bg-teal-100 text-teal-700',
   result_edited: 'bg-orange-100 text-orange-700',
+  result_reverted: 'bg-rose-100 text-rose-700',
   status_change: 'bg-blue-100 text-blue-700',
   note_added: 'bg-slate-100 text-slate-600',
   needs_follow_up: 'bg-amber-100 text-amber-700',
@@ -234,6 +239,7 @@ export default function TaskCommunicationOnlyTab({ task, calls, activity, onSubm
                     {entry.eventType === 'rescheduled' && <CalendarClock className="w-3.5 h-3.5 text-amber-500" />}
                     {entry.eventType === 'result_recorded' && <ClipboardCheck className="w-3.5 h-3.5 text-teal-500" />}
                     {entry.eventType === 'result_edited' && <PencilLine className="w-3.5 h-3.5 text-orange-500" />}
+                    {entry.eventType === 'result_reverted' && <RotateCcw className="w-3.5 h-3.5 text-rose-500" />}
                   </div>
                   <div className="w-px flex-1 bg-slate-100 mt-1" />
                 </div>
@@ -294,6 +300,12 @@ export default function TaskCommunicationOnlyTab({ task, calls, activity, onSubm
                       {' → '}
                       <span className="font-bold">{decisionLabel(entry.newValue) ?? '—'}</span>
                     </p>
+                  )}
+                  {entry.eventType === 'result_reverted' && (
+                    <div className="text-xs text-slate-700 space-y-0.5">
+                      <p>النتيجة الملغاة: <span className="font-bold line-through text-slate-500">{decisionLabel(entry.oldValue) ?? '—'}</span></p>
+                      {entry.newValue && <p className="text-slate-600">{entry.newValue}</p>}
+                    </div>
                   )}
                   {entry.eventType === 'note_added' && entry.newValue && (
                     <p className="text-sm text-slate-700 whitespace-pre-wrap bg-slate-50 rounded-lg p-2 border border-slate-100 mt-1">{entry.newValue}</p>

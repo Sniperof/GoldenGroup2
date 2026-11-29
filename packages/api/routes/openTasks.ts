@@ -225,6 +225,35 @@ const GIFT_DELIVERY_INFO_LATERAL = `
   ) gift_info ON true
 `;
 
+// DEC-027 D3: attempts come from every channel. A visit attempt is a
+// visit_task; an office / customer-self attempt is its result row itself.
+// Reverted results stay attempts in the count but are never the last result.
+const TASK_LAST_ATTEMPT_LATERAL = `
+  LEFT JOIN LATERAL (
+    SELECT * FROM (
+      SELECT fv.id AS visit_id, vt.id AS visit_task_id, fv.scheduled_date, fv.scheduled_time,
+             vtr.final_decision, vtr.closed_at, vtr.execution_channel::text AS channel
+        FROM visit_tasks vt
+        JOIN field_visits fv ON fv.id = vt.field_visit_id
+        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       WHERE vt.source_open_task_id = ot.id AND vtr.reverted_at IS NULL
+      UNION ALL
+      SELECT NULL::bigint, NULL::bigint, r.closed_at::date, to_char(r.closed_at, 'HH24:MI')::varchar,
+             r.final_decision, r.closed_at, r.execution_channel::text
+        FROM visit_task_results r
+       WHERE r.open_task_id = ot.id AND r.execution_channel <> 'field_visit' AND r.reverted_at IS NULL
+    ) attempt
+    ORDER BY attempt.closed_at DESC NULLS LAST, attempt.visit_task_id DESC NULLS FIRST
+    LIMIT 1
+  ) last_attempt ON true`;
+
+const TASK_ATTEMPTS_COUNT_LATERAL = `
+  LEFT JOIN LATERAL (
+    SELECT ((SELECT COUNT(*) FROM visit_tasks vt WHERE vt.source_open_task_id = ot.id)
+          + (SELECT COUNT(*) FROM visit_task_results r
+              WHERE r.open_task_id = ot.id AND r.execution_channel <> 'field_visit'))::int AS count
+  ) attempts_agg ON true`;
+
 const OPEN_TASK_SELECT = `
   SELECT
     ot.*, 
@@ -274,7 +303,8 @@ const OPEN_TASK_SELECT = `
       'visitTaskId',   active_visit.visit_task_id
     ) END AS "activeVisit",
     -- Last completed attempt (final_decision recorded). Null if no attempts have results yet.
-    CASE WHEN last_attempt.visit_task_id IS NOT NULL THEN json_build_object(
+    CASE WHEN last_attempt.final_decision IS NOT NULL THEN json_build_object(
+      'channel',       last_attempt.channel,
       'visitId',       last_attempt.visit_id,
       'visitTaskId',   last_attempt.visit_task_id,
       'scheduledDate', last_attempt.scheduled_date,
@@ -332,21 +362,7 @@ const OPEN_TASK_SELECT = `
     LIMIT 1
   ) active_visit ON true
   -- Last attempt: most recent recorded result across all attempts for this open_task.
-  LEFT JOIN LATERAL (
-    SELECT
-      fv.id           AS visit_id,
-      vt.id           AS visit_task_id,
-      fv.scheduled_date,
-      fv.scheduled_time,
-      vtr.final_decision,
-      vtr.closed_at
-    FROM visit_tasks vt
-    JOIN field_visits fv ON fv.id = vt.field_visit_id
-    JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-    WHERE vt.source_open_task_id = ot.id
-    ORDER BY vtr.closed_at DESC NULLS LAST, vt.id DESC
-    LIMIT 1
-  ) last_attempt ON true
+  ${TASK_LAST_ATTEMPT_LATERAL}
   LEFT JOIN LATERAL (
     SELECT tal.created_at AS completed_at
     FROM task_activity_log tal
@@ -356,11 +372,7 @@ const OPEN_TASK_SELECT = `
     ORDER BY tal.created_at ASC, tal.id ASC
     LIMIT 1
   ) completed_activity ON true
-  LEFT JOIN LATERAL (
-    SELECT COUNT(*)::int AS count
-    FROM visit_tasks vt
-    WHERE vt.source_open_task_id = ot.id
-  ) attempts_agg ON true
+  ${TASK_ATTEMPTS_COUNT_LATERAL}
   ${buildCustomerOwnershipSql({ clientAlias: 'c', branchNameExpression: 'cb.name' })}
 `;
 
@@ -2467,7 +2479,8 @@ router.get('/client/:clientId', requirePermission('clients.visits.view', 'open_t
          'scheduledTime', active_visit.scheduled_time,
          'visitTaskId',   active_visit.visit_task_id
        ) END AS "activeVisit",
-       CASE WHEN last_attempt.visit_task_id IS NOT NULL THEN json_build_object(
+       CASE WHEN last_attempt.final_decision IS NOT NULL THEN json_build_object(
+      'channel',       last_attempt.channel,
          'visitId',       last_attempt.visit_id,
          'visitTaskId',   last_attempt.visit_task_id,
          'scheduledDate', last_attempt.scheduled_date,
@@ -2536,26 +2549,8 @@ router.get('/client/:clientId', requirePermission('clients.visits.view', 'open_t
        ORDER BY fv.scheduled_date ASC, fv.scheduled_time ASC, vt.id ASC
        LIMIT 1
      ) active_visit ON true
-     LEFT JOIN LATERAL (
-       SELECT
-         fv.id           AS visit_id,
-         vt.id           AS visit_task_id,
-         fv.scheduled_date,
-         fv.scheduled_time,
-         vtr.final_decision,
-         vtr.closed_at
-       FROM visit_tasks vt
-       JOIN field_visits fv ON fv.id = vt.field_visit_id
-       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-       WHERE vt.source_open_task_id = ot.id
-       ORDER BY vtr.closed_at DESC NULLS LAST, vt.id DESC
-       LIMIT 1
-     ) last_attempt ON true
-     LEFT JOIN LATERAL (
-       SELECT COUNT(*)::int AS count
-       FROM visit_tasks vt
-       WHERE vt.source_open_task_id = ot.id
-     ) attempts_agg ON true
+     ${TASK_LAST_ATTEMPT_LATERAL}
+     ${TASK_ATTEMPTS_COUNT_LATERAL}
      ${whereClause}
      ORDER BY ot.created_at DESC`,
     params,
@@ -2810,15 +2805,7 @@ function buildTaskRowsSelectFrom(hasDeliveryAddressColumn: boolean): string {
         ORDER BY fv.scheduled_date ASC, fv.scheduled_time ASC, vt.id ASC
         LIMIT 1
       ) active_visit_fv ON true
-      LEFT JOIN LATERAL (
-        SELECT vtr.final_decision, fv.scheduled_date, fv.scheduled_time, vtr.closed_at
-        FROM visit_tasks vt
-        JOIN field_visits fv ON fv.id = vt.field_visit_id
-        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-        WHERE vt.source_open_task_id = ot.id
-        ORDER BY vtr.closed_at DESC NULLS LAST, vt.id DESC
-        LIMIT 1
-      ) last_attempt ON true
+      ${TASK_LAST_ATTEMPT_LATERAL}
       LEFT JOIN LATERAL (
         SELECT tal.created_at AS completed_at
         FROM task_activity_log tal
@@ -2828,11 +2815,7 @@ function buildTaskRowsSelectFrom(hasDeliveryAddressColumn: boolean): string {
         ORDER BY tal.created_at ASC, tal.id ASC
         LIMIT 1
       ) completed_activity ON true
-      LEFT JOIN LATERAL (
-        SELECT COUNT(*)::int AS count
-        FROM visit_tasks vt
-        WHERE vt.source_open_task_id = ot.id
-      ) attempts_agg ON true`;
+      ${TASK_ATTEMPTS_COUNT_LATERAL}`;
 }
 
 async function listTaskGroupRows(req: any, res: any, taskTypes: string[], emptyLabel: string, permission: string) {
@@ -5355,27 +5338,46 @@ router.get('/:id/attempts', requirePermission('open_tasks.view'), async (req, re
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذه المهمة' });
     }
 
+    // DEC-027 D3: visit attempts and office / customer-self results, in time order.
     const { rows } = await pool.query(
-      `SELECT
-         vt.id           AS "visitTaskId",
-         vt.status       AS "taskStatus",
-         vt.sequence_no  AS "sequenceNo",
-         vt.created_at   AS "createdAt",
-         fv.id           AS "visitId",
-         fv.scheduled_date AS "scheduledDate",
-         fv.scheduled_time AS "scheduledTime",
-         fv.status       AS "visitStatus",
-         ttc.arabic_label AS "arabicLabel",
-         vtr.final_decision AS "finalDecision",
-         vtr.reason_code    AS "reasonCode",
-         vtr.closing_notes  AS "closingNotes",
-         vtr.closed_at      AS "closedAt"
-       FROM visit_tasks vt
-       JOIN field_visits fv ON fv.id = vt.field_visit_id
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-       LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
-       WHERE vt.source_open_task_id = $1
-       ORDER BY fv.scheduled_date ASC NULLS LAST, vt.created_at ASC`,
+      `SELECT * FROM (
+         SELECT
+           'field_visit'      AS "channel",
+           NULL::bigint       AS "resultId",
+           vt.id              AS "visitTaskId",
+           vt.status          AS "taskStatus",
+           vt.sequence_no     AS "sequenceNo",
+           vt.created_at      AS "createdAt",
+           fv.id              AS "visitId",
+           fv.scheduled_date  AS "scheduledDate",
+           fv.scheduled_time  AS "scheduledTime",
+           fv.status          AS "visitStatus",
+           ttc.arabic_label   AS "arabicLabel",
+           vtr.final_decision AS "finalDecision",
+           vtr.reason_code    AS "reasonCode",
+           vtr.closing_notes  AS "closingNotes",
+           vtr.closed_at      AS "closedAt",
+           vtr.reverted_at    AS "revertedAt",
+           NULL::text         AS "recordedBy",
+           COALESCE(fv.scheduled_date::timestamptz, vt.created_at) AS sort_at
+         FROM visit_tasks vt
+         JOIN field_visits fv ON fv.id = vt.field_visit_id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
+         WHERE vt.source_open_task_id = $1
+         UNION ALL
+         SELECT
+           r.execution_channel::text, r.id, NULL, 'completed', NULL, r.created_at,
+           NULL, r.closed_at::date, to_char(r.closed_at, 'HH24:MI')::varchar, NULL,
+           ttc.arabic_label, r.final_decision, r.reason_code, r.closing_notes, r.closed_at,
+           r.reverted_at, u.name, r.closed_at
+         FROM visit_task_results r
+         JOIN open_tasks ot ON ot.id = r.open_task_id
+         LEFT JOIN task_type_config ttc ON ttc.task_type = ot.task_type
+         LEFT JOIN hr_users u ON u.id = r.closed_by
+         WHERE r.open_task_id = $1 AND r.execution_channel <> 'field_visit'
+       ) attempt
+       ORDER BY sort_at ASC NULLS LAST, "createdAt" ASC`,
       [id],
     );
 

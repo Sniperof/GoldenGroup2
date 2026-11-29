@@ -245,20 +245,24 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
         {attempts.length > 0 ? (
           <div className="space-y-2.5">
             <p className="text-xs text-slate-400 mb-1">
-              كل سطر هو محاولة تنفيذ لهذه المهمة الأم داخل زيارة مستقلة. النتيجة هنا تخص المحاولة، ثم تنعكس آخر نتيجة فعالة على حالة المهمة.
+              كل سطر هو محاولة تنفيذ لهذه المهمة الأم: زيارة مستقلة، أو نتيجة سُجّلت من المكتب. النتيجة هنا تخص المحاولة، ثم تنعكس آخر نتيجة فعالة على حالة المهمة.
             </p>
             {attempts.map((at: any, idx: number) => {
-              const vs = VISIT_STATUS_LABELS[at.visitStatus] ?? { label: at.visitStatus, cls: 'bg-slate-100 text-slate-600' };
+              // DEC-027: an office / customer-self result is its own attempt, with no visit.
+              const office = Boolean(at.channel && at.channel !== 'field_visit');
+              const reverted = Boolean(at.revertedAt);
+              const vs = office
+                ? (reverted
+                    ? { label: 'تم التراجع عنها', cls: 'bg-slate-100 text-slate-600' }
+                    : { label: at.channel === 'office' ? 'من المكتب' : 'من الزبون نفسه', cls: 'bg-emerald-50 text-emerald-700' })
+                : VISIT_STATUS_LABELS[at.visitStatus] ?? { label: at.visitStatus, cls: 'bg-slate-100 text-slate-600' };
               const decision = at.finalDecision
                 ? taskDecisionLabel(at.finalDecision, task.taskType ?? task.task_type)
                 : null;
-              return (
-                <Link
-                  key={at.visitTaskId ?? `${at.visitId}-${idx}`}
-                  to={`/field-visits/${at.visitId}`}
-                  className="flex items-center gap-3 rounded-xl bg-white border border-slate-100 hover:border-indigo-200 hover:bg-indigo-50/30 p-3 shadow-sm transition-colors group"
-                >
-                  <div className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 text-xs font-black">
+              const rowClass = `flex items-center gap-3 rounded-xl bg-white border border-slate-100 p-3 shadow-sm transition-colors group${office ? '' : ' hover:border-indigo-200 hover:bg-indigo-50/30'}${reverted ? ' opacity-70' : ''}`;
+              const content = (
+                <>
+                  <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-xs font-black ${office ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-600'}`}>
                     {idx + 1}
                   </div>
                   <div className="flex-1 min-w-0">
@@ -275,7 +279,7 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
                         </span>
                       )}
                       {decision ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold">
+                        <span className={`inline-flex items-center gap-1 font-semibold ${reverted ? 'text-slate-500 line-through' : 'text-emerald-600'}`}>
                           <CheckCircle2 className="w-3 h-3" /> نتيجة المحاولة: {decision}
                         </span>
                       ) : (
@@ -284,9 +288,17 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
                         </span>
                       )}
                     </div>
+                    {office && at.recordedBy && <p className="text-xs text-slate-500 mt-1">سجّلها: {at.recordedBy}</p>}
                     {at.closingNotes && <p className="text-xs text-slate-400 mt-1 truncate">{at.closingNotes}</p>}
                   </div>
-                  <ChevronLeft className="w-4 h-4 text-slate-300 group-hover:text-indigo-400 shrink-0" />
+                  {!office && <ChevronLeft className="w-4 h-4 text-slate-300 group-hover:text-indigo-400 shrink-0" />}
+                </>
+              );
+              return office ? (
+                <div key={`result-${at.resultId}`} className={rowClass}>{content}</div>
+              ) : (
+                <Link key={at.visitTaskId ?? `${at.visitId}-${idx}`} to={`/field-visits/${at.visitId}`} className={rowClass}>
+                  {content}
                 </Link>
               );
             })}

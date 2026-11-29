@@ -46,6 +46,11 @@ function fixture(dependency?: 'followup' | 'payment' | 'later-result' | 'already
         return { rows: [{ id: 30 }] };
       }
       if (sql.startsWith('SELECT recompute_installment_balance')) return { rows: [] };
+      if (sql.startsWith("SELECT set_config('app.change_context'")) {
+        writes.push({ sql, params });
+        return { rows: [] };
+      }
+      if (sql.startsWith('SELECT final_decision FROM visit_task_results')) return { rows: [{ final_decision: 'paid_full' }] };
       if (/^(INSERT|UPDATE)/.test(sql)) {
         writes.push({ sql, params });
         return { rows: [{ id: '100' }] };
@@ -72,4 +77,16 @@ test('collection reversal uses the recorded payment, ledger and FX links and app
   assert.equal(writes.filter(write => write.sql.includes('INSERT INTO branch_fx_differences')).length, 1);
   const audit = writes.find(write => write.sql.includes('installment_collection_reversal'));
   assert.equal(JSON.parse(String(audit?.params[1])).applicationEffectId, '15');
+  // DEC-023 D11: one numbered operation; its number, context and reason reach the task log.
+  const context = writes.find(write => write.sql.includes("set_config('app.change_context', 'result_revert'"));
+  assert.deepEqual(context?.params, ['100', 'تصحيح']);
+  const reverted = writes.find(write => write.sql.includes("'result_reverted'"));
+  assert.ok(reverted, 'a result_reverted event is written');
+  assert.equal(reverted.params[2], 'paid_full');
+  assert.equal(reverted.params[4], 'تصحيح');
+  assert.equal(reverted.params[5], 100);
+  const statusChange = writes.find(write => write.sql.includes("'status_change'") && write.sql.includes("'result_revert'"));
+  assert.equal(statusChange?.params[5], 100);
+  // The audit row precedes every task-log write so they can carry its number.
+  assert.ok(writes.indexOf(audit!) < writes.indexOf(reverted));
 });

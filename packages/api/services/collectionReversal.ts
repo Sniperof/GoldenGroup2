@@ -467,14 +467,37 @@ async function reverseCollection(
         RETURNING id`,
       [Number(t.created_followup_task_id)],
     );
-    if (fu[0]) {
-      cancelledFollowup = Number(fu[0].id);
-      await db.query(
-        `INSERT INTO task_activity_log (task_id, event_type, performed_by, old_value, new_value, reason, created_at)
-         VALUES ($1, 'status_change', $2, NULL, 'cancelled', 'collection_reversed', NOW())`,
-        [cancelledFollowup, userId],
-      );
-    }
+    if (fu[0]) cancelledFollowup = Number(fu[0].id);
+  }
+
+  // DEC-023 D11: the reversal is one numbered operation. Record it before the
+  // task-log writes so every row this reversal causes carries its number, its
+  // context and its reason (the activity triggers read them from app.*).
+  let operationId: number | null = null;
+  if (journal) {
+    const { rows: [operation] } = await db.query<{ id: string }>(
+      `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+       VALUES ($1, 'installment_collection_reversal', $2::jsonb) RETURNING id`,
+      [vtrId, JSON.stringify({ applicationEffectId: journal.id, reason: why, userId, refundIds, movementIds, fxIds, cancelledFollowup })],
+    );
+    operationId = Number(operation.id);
+  }
+  const logReference = operationId ?? vtrId;
+  await db.query(
+    `SELECT set_config('app.change_context', 'result_revert', true),
+            set_config('app.reference_id', $1, true),
+            set_config('app.change_reason', $2, true)`,
+    [String(logReference), why],
+  );
+  const operationLabel = operationId != null ? `عملية تراجع #${operationId}` : `نتيجة #${vtrId}`;
+  if (cancelledFollowup != null) {
+    await db.query(
+      `INSERT INTO task_activity_log (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, context, created_at)
+       VALUES ($1, 'status_change', $2, NULL, 'cancelled', $3, $4, 'result_revert', NOW())`,
+      [cancelledFollowup, userId,
+       `أُلغيت لأن نتيجة التحصيل التي أنشأتها أُلغيت على المهمة #${openTaskId}، ${operationLabel}. السبب: ${why}`,
+       logReference],
+    );
   }
 
   // 6) the collection task is collectable again
@@ -507,24 +530,32 @@ async function reverseCollection(
     [t.side_id, userId, why],
   );
   await db.query(
-    `INSERT INTO task_activity_log (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, created_at)
-     VALUES ($1, 'status_change', $2, $3, $4, $5, $6, NOW())`,
-    [openTaskId, userId, String(t.open_task_status ?? ''), newOpenStatus, `collection_reversed: ${why}`, vtrId],
+    `INSERT INTO task_activity_log (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, context, created_at)
+     VALUES ($1, 'status_change', $2, $3, $4, $5, $6, 'result_revert', NOW())`,
+    [openTaskId, userId, String(t.open_task_status ?? ''), newOpenStatus, why, logReference],
   );
-  if (journal) {
-    const { rows: [operation] } = await db.query<{ id: string }>(
-      `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
-       VALUES ($1, 'installment_collection_reversal', $2::jsonb) RETURNING id`,
-      [vtrId, JSON.stringify({ applicationEffectId: journal.id, reason: why, userId, refundIds, movementIds, fxIds, cancelledFollowup })],
+  // The reverted result itself, with what it undid (DEC-023 D11 table row 1 and 4).
+  const { rows: [reverted] } = await db.query<{ final_decision: string | null }>(
+    'SELECT final_decision FROM visit_task_results WHERE id = $1', [vtrId],
+  );
+  const undone = [
+    `${operationLabel}`,
+    `عكس ${refundIds.length} دفعة بحركة معاكسة`,
+    `رصيد القسط يعود ${Number(t.paid_amount_syp).toLocaleString('en-US')} ل.س`,
+    cancelledFollowup != null ? `إلغاء مهمة المتابعة #${cancelledFollowup}` : null,
+  ].filter(Boolean).join(' · ');
+  await db.query(
+    `INSERT INTO task_activity_log (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, context, created_at)
+     VALUES ($1, 'result_reverted', $2, $3, $4, $5, $6, 'result_revert', NOW())`,
+    [openTaskId, userId, reverted?.final_decision ?? null, undone, why, logReference],
+  );
+  if (office && operationId != null) {
+    await db.query(
+      `UPDATE visit_task_results
+          SET reverted_at = clock_timestamp(), reverted_by = $2, revert_reason = $3, revert_operation_id = $4
+        WHERE id = $1`,
+      [vtrId, userId, why, operationId],
     );
-    if (office) {
-      await db.query(
-        `UPDATE visit_task_results
-            SET reverted_at = clock_timestamp(), reverted_by = $2, revert_reason = $3, revert_operation_id = $4
-          WHERE id = $1`,
-        [vtrId, userId, why, operation.id],
-      );
-    }
   }
 
   return {
