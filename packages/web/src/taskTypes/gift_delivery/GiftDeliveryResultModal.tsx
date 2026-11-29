@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, CircleCheck, CircleX, Gift, Loader2, X } from '../../components/ui/icons';
+import { CalendarClock, CircleCheck, CircleX, Gift, Loader2, Store, X } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import type { TaskResultModalProps } from '../../components/tasks/types';
 import DateField from '../../components/ui/DateField';
@@ -7,7 +7,12 @@ import Checkbox from '../../components/ui/Checkbox';
 
 type Mode = 'delivered_successfully' | 'refused_gift' | 'rescheduled';
 
-export default function GiftDeliveryResultModal({ visitId, taskId, task, onClose, onSaved }: TaskResultModalProps) {
+// DEC-027 D10: with no visit the same window records a gift delivery from the
+// office — successful delivery only, the beneficiary's acknowledgement required.
+export default function GiftDeliveryResultModal({ visitId, taskId, task, onClose, onSaved, confirmedVisitId = null }:
+  Omit<TaskResultModalProps, 'visitId'> & { visitId: number | null; confirmedVisitId?: number | null }) {
+  const office = visitId == null;
+  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
   const [mode, setMode] = useState<Mode>('delivered_successfully');
   const [acknowledged, setAcknowledged] = useState(false);
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);
@@ -32,11 +37,12 @@ export default function GiftDeliveryResultModal({ visitId, taskId, task, onClose
 
   const giftLabel = task?.giftName ?? task?.gift_name ?? task?.reason ?? 'الهدية المعتمدة';
 
-  const chooser: Array<{ key: Mode; label: string; Icon: any; cls: string }> = [
+  const allChoices: Array<{ key: Mode; label: string; Icon: any; cls: string }> = [
     { key: 'delivered_successfully', label: 'تم التسليم', Icon: CircleCheck, cls: 'border-emerald-300 bg-emerald-50 text-emerald-800' },
     { key: 'refused_gift', label: 'رفض الهدية', Icon: CircleX, cls: 'border-rose-300 bg-rose-50 text-rose-800' },
     { key: 'rescheduled', label: 'إعادة جدولة', Icon: CalendarClock, cls: 'border-amber-300 bg-amber-50 text-amber-800' },
   ];
+  const chooser = office ? allChoices.filter(choice => choice.key === 'delivered_successfully') : allChoices;
 
   async function submit() {
     setError('');
@@ -65,7 +71,8 @@ export default function GiftDeliveryResultModal({ visitId, taskId, task, onClose
 
     setSaving(true);
     try {
-      await api.fieldVisits.recordTaskResult(visitId, taskId, body);
+      if (office) await api.openTasks.recordOfficeGiftDelivery(taskId, { ...body, submissionKey, confirmedVisitId });
+      else await api.fieldVisits.recordTaskResult(visitId, taskId, body);
       onSaved();
     } catch (e: any) {
       setError(e?.message ?? 'فشل تسجيل نتيجة تسليم الهدية');
@@ -80,7 +87,7 @@ export default function GiftDeliveryResultModal({ visitId, taskId, task, onClose
         <div className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-5 py-4">
           <div className="flex items-center gap-2">
             <Gift className="h-5 w-5 text-rose-600" />
-            <h2 className="text-base font-black text-rose-900">نتيجة تسليم الهدية</h2>
+            <h2 className="text-base font-black text-rose-900">{office ? 'تسليم الهدية من المكتب' : 'نتيجة تسليم الهدية'}</h2>
           </div>
           <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-slate-700">
             <X className="h-5 w-5" />
@@ -94,7 +101,14 @@ export default function GiftDeliveryResultModal({ visitId, taskId, task, onClose
             {giftLabel} — لا يوجد تسليم جزئي؛ النجاح يعني تسليم كامل الكمية المعتمدة.
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          {office && (
+            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800">
+              <Store className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>المستفيد يستلم الهدية في مكتب الفرع. يُسجَّل التسليم باسمك، ويمكن التراجع عنه خلال مهلة التصحيح.</span>
+            </div>
+          )}
+
+          <div className={`grid gap-2 ${office ? 'grid-cols-1' : 'grid-cols-3'}`}>
             {chooser.map(({ key, label, Icon, cls }) => (
               <button key={key} type="button" onClick={() => setMode(key)}
                 className={`rounded-lg border-2 p-3 text-center transition ${mode === key ? cls : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>

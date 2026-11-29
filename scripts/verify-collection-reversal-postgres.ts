@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import pg, { type PoolClient } from 'pg';
 import { DATABASE_URL } from '../packages/api/config/env.js';
 import appPool from '../packages/api/db.js';
-import { applyDeviceDeliveryResult, applyInstallmentCollectionResult, applyOfficeDeviceDeliveryResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { applyDeviceDeliveryResult, applyGiftDeliveryResult, applyInstallmentCollectionResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { reverseOfficeGiftDelivery } from '../packages/api/services/giftDeliveryReversal.js';
 import { reverseOfficeDeviceDelivery } from '../packages/api/services/deliveryReversal.js';
 import type { InstallmentCollectionResultBody } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../packages/api/services/collectionReversal.js';
@@ -651,6 +652,107 @@ try {
   );
   assert.equal(office_results, 2);
   console.log('PostgreSQL: HQ delivery record, detach, resend, revert blockers, revert and redo passed');
+
+  // ── DEC-027: gift delivery from the office and its revert ──────────────────
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query(`INSERT INTO task_type_config
+    (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+     contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+    VALUES ('gift_delivery', 'delivery', 'Test gift', 'short_window', 'due_date', 3, false, true, true, 5, 'client', 'service')
+    ON CONFLICT DO NOTHING`);
+  const giftDefinition = await id("INSERT INTO gift_definitions(name) VALUES ('Probe gift') RETURNING id");
+  const giftRecord = (status: string) => id(
+    `INSERT INTO gift_records(gift_definition_id, beneficiary_type, beneficiary_client_id, beneficiary_name_snapshot,
+       condition_label, promised_quantity, approved_quantity, status)
+     VALUES ($1,'contract_customer',$2,'Test','probe',1,1,$3) RETURNING id`, [giftDefinition, client, status],
+  );
+  const giftA = await giftRecord('delivery_task_created');
+  const giftB = await giftRecord('delivery_task_created');
+  const giftTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status)
+     VALUES ($1,$2,'gift_delivery','delivery','needs_follow_up') RETURNING id`, [client, branch],
+  );
+  await db.query(
+    'INSERT INTO gift_delivery_task_records(open_task_id, gift_record_id) VALUES ($1,$2), ($1,$3)',
+    [giftTask, giftA, giftB],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+
+  const giftContext = { openTaskId: giftTask, submissionKey: randomUUID(), authorizeBranch: (b: number) => b === branch };
+  const giftBody = { final_decision: 'delivered_successfully' as const, customer_acknowledged: true, notes: 'probe' };
+  await db.query('SAVEPOINT gift_refusals');
+  await assert.rejects(applyOfficeGiftDeliveryResult(giftContext, { ...giftBody, customer_acknowledged: false }, user, db), { status: 400 });
+  await assert.rejects(applyOfficeGiftDeliveryResult(giftContext, { ...giftBody, final_decision: 'refused_gift', refusal_reason_id: 1 }, user, db), { status: 400 });
+  await assert.rejects(applyOfficeGiftDeliveryResult({ ...giftContext, authorizeBranch: () => false }, giftBody, user, db), { status: 403 });
+  await db.query("UPDATE gift_records SET status = 'delivered' WHERE id = $1", [giftB]);
+  await expectConflict(() => applyOfficeGiftDeliveryResult(giftContext, giftBody, user, db), /لم تعد بانتظار التسليم/);
+  await db.query('ROLLBACK TO SAVEPOINT gift_refusals');
+
+  const gift = await applyOfficeGiftDeliveryResult(giftContext, giftBody, user, db);
+  assert.deepEqual(gift.giftRecordIds, [giftA, giftB]);
+  assert.equal((await applyOfficeGiftDeliveryResult(giftContext, giftBody, user, db)).visitTaskResultId, gift.visitTaskResultId);
+  const { rows: [giftState] } = await db.query(
+    `SELECT r.execution_channel, ot.status AS task_status,
+            (SELECT array_agg(status ORDER BY id) FROM gift_records WHERE id = ANY($2::int[])) AS statuses,
+            (SELECT count(*)::int FROM visit_task_gift_delivery_results WHERE visit_task_result_id = r.id) AS side_rows,
+            (SELECT count(*)::int FROM gift_record_events WHERE event_type = 'delivery_result_recorded'
+               AND metadata->>'visitTaskResultId' = r.id::text) AS events,
+            e.payload->'visitTask' AS visit_effect, e.payload->'openTask'->'before'->>'status' AS task_before
+       FROM visit_task_results r
+       JOIN open_tasks ot ON ot.id = r.open_task_id
+       JOIN task_result_effects e ON e.visit_task_result_id = r.id AND e.effect_type = 'gift_delivery'
+      WHERE r.id = $1`, [gift.visitTaskResultId, [giftA, giftB]],
+  );
+  assert.deepEqual(giftState, {
+    execution_channel: 'office', task_status: 'completed', statuses: ['delivered', 'delivered'],
+    side_rows: 2, events: 2, visit_effect: null, task_before: 'needs_follow_up',
+  });
+
+  const reverseGift = (reason = 'تصحيح') => reverseOfficeGiftDelivery(db, giftTask, {
+    resultId: gift.visitTaskResultId, authorizeBranch: (b: number) => b === branch,
+  }, reason, user);
+  await db.query('SAVEPOINT gift_later_event');
+  await db.query(
+    `INSERT INTO gift_record_events(gift_record_id, event_type, previous_status, new_status)
+     VALUES ($1, 'note_added', 'delivered', 'delivered')`, [giftB],
+  );
+  await expectConflict(() => reverseGift(), /حدث لاحق/);
+  await db.query('ROLLBACK TO SAVEPOINT gift_later_event');
+
+  const giftReverted = await reverseGift('سُلّمت للمستفيد الخطأ');
+  assert.equal(giftReverted.openTaskStatus, 'needs_follow_up');
+  const { rows: [giftAfter] } = await db.query(
+    `SELECT ot.status, r.reverted_at IS NOT NULL AS stamped,
+            (SELECT array_agg(status ORDER BY id) FROM gift_records WHERE id = ANY($2::int[])) AS statuses,
+            (SELECT count(*)::int FROM gift_record_events WHERE event_type = 'delivery_result_reverted'
+               AND metadata->>'visitTaskResultId' = r.id::text) AS revert_events
+       FROM visit_task_results r JOIN open_tasks ot ON ot.id = r.open_task_id WHERE r.id = $1`,
+    [gift.visitTaskResultId, [giftA, giftB]],
+  );
+  assert.deepEqual(giftAfter, {
+    status: 'needs_follow_up', stamped: true,
+    statuses: ['delivery_task_created', 'delivery_task_created'], revert_events: 2,
+  });
+  await expectConflict(() => reverseGift(), /سابقاً/);
+
+  // The visit path now writes the same journal (DEC-023 D2).
+  await db.query('SET LOCAL session_replication_role = replica');
+  const giftVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status)
+     VALUES ('service','service',$1,$2,'in_progress') RETURNING id`, [branch, client],
+  );
+  const giftAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'gift_delivery','service','in_progress') RETURNING id`, [giftVisit, giftTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const visitGift = await applyGiftDeliveryResult(giftAttempt, giftBody, user, db);
+  const { rows: [{ visit_journal }] } = await db.query(
+    `SELECT payload->'visitTask'->>'id' AS visit_journal FROM task_result_effects
+      WHERE visit_task_result_id = $1 AND effect_type = 'gift_delivery'`, [visitGift.visitTaskResultId],
+  );
+  assert.equal(Number(visit_journal), giftAttempt);
+  console.log('PostgreSQL: office gift delivery record, refusals, resend, revert blocker, revert and visit journal passed');
   await db.query('ROLLBACK');
   await verifyOfficeCollectionHttp(db);
 } finally {

@@ -1906,7 +1906,8 @@ export const INSERT_GIFT_DELIVERY_RESULT_EVENTS_SQL = `
 export async function insertGiftDeliveryResultEvents(
   db: Pick<PoolClient, 'query'>,
   input: {
-    visitTaskId: number;
+    /** Null for an office result (DEC-027). */
+    visitTaskId: number | null;
     visitTaskResultId: number;
     performedByUserId: number;
     newGiftStatus: string;
@@ -1931,37 +1932,136 @@ export async function insertGiftDeliveryResultEvents(
   );
 }
 
-export async function applyGiftDeliveryResult(
+export function applyGiftDeliveryResult(
   visitTaskId: number,
   body: GiftDeliveryResultBody,
   performedByUserId: number,
   externalDb?: PoolClient,
 ): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; giftRecordIds: number[]; visitCompleted: boolean }> {
+  return applyGiftResult({ channel: 'field_visit', visitTaskId }, body, performedByUserId, externalDb);
+}
+
+/**
+ * DEC-027: gift delivery from the office — the beneficiary collects the gifts
+ * at the branch. Successful delivery only, with the beneficiary's
+ * acknowledgement; every linked gift record must still await delivery.
+ */
+export function applyOfficeGiftDeliveryResult(
+  context: OfficeCollectionContext,
+  body: GiftDeliveryResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; giftRecordIds: number[]; visitCompleted: boolean }> {
+  return applyGiftResult({ ...context, channel: 'office' }, body, performedByUserId, externalDb);
+}
+
+async function applyGiftResult(
+  context: { channel: 'field_visit'; visitTaskId: number } | (OfficeCollectionContext & { channel: 'office' }),
+  body: GiftDeliveryResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; giftRecordIds: number[]; visitCompleted: boolean }> {
+  const office = context.channel === 'office' ? context : null;
+  const visitTaskId = context.channel === 'field_visit' ? context.visitTaskId : null;
   const useExternal = externalDb != null;
   const db = useExternal ? (externalDb as PoolClient) : await pool.connect();
   try {
     if (!useExternal) await db.query('BEGIN');
 
-    const { rows: vtRows } = await db.query(
-      `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
-              fv.status AS visit_status
-         FROM visit_tasks vt
-         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        WHERE vt.id = $1
-        LIMIT 1`,
-      [visitTaskId],
-    );
-    if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
-    const vt = vtRows[0];
-    if (vt.task_type !== 'gift_delivery') {
-      throw new ResultValidationError(`نوع المهمة "${vt.task_type}" غير مدعوم في نتيجة تسليم الهدية`);
+    let vt: any;
+    let scheduledBooking: Awaited<ReturnType<typeof loadOfficeCollectionBookings>>[number] | undefined;
+    if (office) {
+      // Visit start and cancellation take the visit row before its open tasks.
+      const lockedVisits = await loadOfficeCollectionBookings(db, office.openTaskId, true);
+      const { rows } = await db.query(
+        `SELECT ot.id AS source_open_task_id, ot.task_type, ot.status AS open_task_status,
+                ot.branch_id, c.branch_id AS client_branch_id
+           FROM open_tasks ot JOIN clients c ON c.id = ot.client_id
+          WHERE ot.id = $1 FOR UPDATE OF ot FOR SHARE OF c`,
+        [office.openTaskId],
+      );
+      if (rows.length === 0) throw new ResultValidationError('مهمة تسليم الهدية غير موجودة', 404);
+      vt = rows[0];
+      if (vt.task_type !== 'gift_delivery') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا المسار خاص بتسليم الهدية`);
+      }
+      const branchId = Number(vt.branch_id);
+      if (!isPositiveInteger(branchId) || branchId !== Number(vt.client_branch_id) || !office.authorizeBranch(branchId)) {
+        throw new ResultValidationError('تسليم الهدية من المكتب مسموح في فرع الزبون وللموظف المخوّل فقط', 403);
+      }
+      if (typeof office.submissionKey !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(office.submissionKey)) {
+        throw new ResultValidationError('مفتاح تسجيل التسليم غير صالح');
+      }
+      // A resent request returns the result it already recorded.
+      const { rows: [previous] } = await db.query(
+        `SELECT r.id, r.reverted_at,
+                ARRAY(SELECT s.gift_record_id FROM visit_task_gift_delivery_results s
+                       WHERE s.visit_task_result_id = r.id ORDER BY s.gift_record_id) AS gift_record_ids
+           FROM visit_task_results r
+          WHERE r.open_task_id = $1 AND r.submission_key = $2 AND r.execution_channel = 'office'`,
+        [office.openTaskId, office.submissionKey],
+      );
+      if (previous) {
+        if (previous.reverted_at) throw new ResultValidationError('سبق التراجع عن نتيجة هذا الطلب', 409);
+        if (!useExternal) await db.query('COMMIT');
+        return {
+          visitTaskResultId: Number(previous.id),
+          openTaskNewStatus: 'completed',
+          giftRecordIds: (previous.gift_record_ids ?? []).map(Number),
+          visitCompleted: false,
+        };
+      }
+      const bookings = await loadOfficeCollectionBookings(db, office.openTaskId, false);
+      const [booking] = bookings;
+      if (booking && (bookings.length !== 1 || booking.visit_status !== 'scheduled' || booking.task_status !== 'pending'
+          || Number(booking.branch_id) !== branchId || !lockedVisits.some(locked => locked.visit_id === booking.visit_id))) {
+        throw new ResultValidationError(`لا يمكن تسليم الهدية من المكتب لأن المهمة مرتبطة بالزيارة #${booking.visit_id}`, 409);
+      }
+      if (booking && office.confirmedVisitId !== undefined && Number(booking.visit_id) !== office.confirmedVisitId) {
+        throw new ResultValidationError('تغيّر حجز المهمة. حدّث الصفحة وأكّد فصل المهمة من الزيارة.', 409);
+      }
+      scheduledBooking = booking;
+      const allowed = booking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
+      if (!allowed.includes(vt.open_task_status)) {
+        throw new ResultValidationError('حالة مهمة تسليم الهدية الحالية لا تسمح بالتسليم من المكتب', 409);
+      }
+      if (body.final_decision !== 'delivered_successfully') {
+        throw new ResultValidationError('تسليم الهدية من المكتب يقبل التسليم الناجح فقط');
+      }
+    } else {
+      await db.query(
+        `SELECT ot.id FROM open_tasks ot
+           JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
+          WHERE vt.id = $1 FOR UPDATE OF ot`,
+        [visitTaskId],
+      );
+      const { rows: vtRows } = await db.query(
+        `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
+                fv.status AS visit_status
+           FROM visit_tasks vt
+           JOIN field_visits fv ON fv.id = vt.field_visit_id
+          WHERE vt.id = $1
+          LIMIT 1`,
+        [visitTaskId],
+      );
+      if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
+      vt = vtRows[0];
+      if (vt.task_type !== 'gift_delivery') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" غير مدعوم في نتيجة تسليم الهدية`);
+      }
+      if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
+        throw new ResultValidationError(`لا يمكن تسجيل النتيجة - الزيارة في حالة "${vt.visit_status}"`);
+      }
+      if (!vt.source_open_task_id) {
+        throw new ResultValidationError('مهمة تسليم الهدية يجب أن ترتبط بمهمة مفتوحة');
+      }
     }
-    if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
-      throw new ResultValidationError(`لا يمكن تسجيل النتيجة - الزيارة في حالة "${vt.visit_status}"`);
-    }
-    if (!vt.source_open_task_id) {
-      throw new ResultValidationError('مهمة تسليم الهدية يجب أن ترتبط بمهمة مفتوحة');
-    }
+    const readOpenTaskState = async () => (await db.query(
+      `SELECT status, last_waiting_status, cancellation_reason, expected_date::text
+         FROM open_tasks WHERE id = $1`,
+      [vt.source_open_task_id],
+    )).rows[0];
+    const taskBefore = await readOpenTaskState();
 
     const decision = body.final_decision;
     if (!['delivered_successfully', 'refused_gift', 'rescheduled'].includes(decision)) {
@@ -2003,11 +2103,19 @@ export async function applyGiftDeliveryResult(
     if (recordRows.length === 0) {
       throw new ResultValidationError('لا توجد سجلات هدايا نشطة مرتبطة بمهمة التسليم');
     }
+    if (office && recordRows.some((row: any) => row.status !== 'delivery_task_created')) {
+      throw new ResultValidationError('بعض هدايا المهمة لم تعد بانتظار التسليم — حدّث الصفحة', 409);
+    }
     const giftRecordIds = recordRows.map((row: any) => Number(row.id));
     const previousGiftStatuses = recordRows.map((row: any) => String(row.status));
     const closingNotes = optionalText(body.closing_notes) ?? optionalText(body.notes);
 
-    const { rows: vtrRows } = await db.query(
+    const { rows: vtrRows } = office ? await db.query(
+      `INSERT INTO visit_task_results
+         (open_task_id, execution_channel, submission_key, final_decision, reason_code, closing_notes, closed_by)
+       VALUES ($1, 'office', $2, $3, NULL, $4, $5) RETURNING id`,
+      [office.openTaskId, office.submissionKey, decision, closingNotes, performedByUserId],
+    ) : await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
@@ -2109,12 +2217,17 @@ export async function applyGiftDeliveryResult(
       previousGiftStatuses,
     });
 
-    await db.query(
-      `UPDATE visit_tasks
-          SET status = 'completed', updated_at = NOW()
-        WHERE id = $1`,
-      [visitTaskId],
-    );
+    let detachedBooking: Awaited<ReturnType<typeof detachOfficeBooking>> | null = null;
+    if (!office) {
+      await db.query(
+        `UPDATE visit_tasks
+            SET status = 'completed', updated_at = NOW()
+          WHERE id = $1`,
+        [visitTaskId],
+      );
+    } else if (scheduledBooking) {
+      detachedBooking = await detachOfficeBooking(db, scheduledBooking);
+    }
 
     if (openTaskNewStatus === 'needs_follow_up') {
       await db.query(
@@ -2147,7 +2260,18 @@ export async function applyGiftDeliveryResult(
       );
     }
 
-    const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
+    // DEC-023 D2: the effects journal the revert reads.
+    await db.query(
+      `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+       VALUES ($1, 'gift_delivery', $2::jsonb)`,
+      [visitTaskResultId, JSON.stringify({
+        giftRecords: giftRecordIds.map((id, i) => ({ id, before: previousGiftStatuses[i], after: newGiftStatus })),
+        openTask: { id: Number(vt.source_open_task_id), before: taskBefore, after: await readOpenTaskState() },
+        visitTask: office ? null : { id: visitTaskId, before: vt.status, after: 'completed' },
+        detachedBooking,
+      })],
+    );
+    const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, giftRecordIds, visitCompleted: completion.completed };
   } catch (err) {

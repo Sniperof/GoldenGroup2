@@ -1913,6 +1913,12 @@ export const api = {
       request<unknown>(`/open-tasks/${id}/office-collection`, { method: 'POST', body: JSON.stringify(data) }),
     recordOfficeDelivery: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-delivery`, { method: 'POST', body: JSON.stringify(data) }),
+    recordOfficeGiftDelivery: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-gift-delivery`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeGiftDelivery: (id: number, resultId: number, reason: string) =>
+      request<unknown>(`/open-tasks/${id}/office-gift-delivery/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      }),
     reverseOfficeDelivery: (id: number, resultId: number, reason: string) =>
       request<unknown>(`/open-tasks/${id}/office-delivery/${resultId}/reverse`, {
         method: 'POST', body: JSON.stringify({ reason }),

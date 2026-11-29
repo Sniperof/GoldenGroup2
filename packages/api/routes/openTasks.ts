@@ -16,7 +16,8 @@ import { requirePermission, getOrBuildAuthContext } from '../middleware/permissi
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
 import { CollectionReversalError, loadReversalTarget, reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../services/collectionReversal.js';
-import { applyOfficeDeviceDeliveryResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { GiftDeliveryReversalError, reverseOfficeGiftDelivery } from '../services/giftDeliveryReversal.js';
 import { canRecordOfficeCollection, canRecordOfficeTaskResult, canReverseOfficeCollection } from '../policies/officeCollectionPolicy.js';
 import { DeliveryReversalError, reverseOfficeDeviceDelivery } from '../services/deliveryReversal.js';
 import { getTaskResultEditWindowHours, isWithinEditWindow } from '../services/taskResultEditWindow.js';
@@ -3466,6 +3467,55 @@ router.post('/:id/office-delivery/:resultId/reverse', requirePermission('tasks.r
   }
 });
 
+// DEC-027: gift delivery from the office — the beneficiary collects at the branch.
+router.post('/:id/office-gift-delivery', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeGiftDeliveryResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office gift delivery failed', error);
+    return res.status(500).json({ error: 'فشل تسجيل تسليم الهدية من المكتب' });
+  }
+});
+
+router.post('/:id/office-gift-delivery/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
+    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  }
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const result = await reverseOfficeGiftDelivery(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof GiftDeliveryReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office gift delivery reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن تسليم الهدية' });
+  } finally {
+    db.release();
+  }
+});
+
 router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);
@@ -3695,6 +3745,40 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
           recordedBy: officeResult.recorded_by,
           reversedAt: officeResult.reverted_at,
           installationTaskId: officeResult.installation_task_id == null ? null : Number(officeResult.installation_task_id),
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027: gift delivery from the office.
+    if ((taskData as any).taskType === 'gift_delivery') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id,
+                           (SELECT count(*)::int FROM gift_delivery_task_records l
+                              JOIN gift_records gr ON gr.id = l.gift_record_id
+                             WHERE l.open_task_id = t.id AND l.is_active) AS gifts,
+                           (SELECT count(*)::int FROM gift_delivery_task_records l
+                              JOIN gift_records gr ON gr.id = l.gift_record_id
+                             WHERE l.open_task_id = t.id AND l.is_active AND gr.status = 'delivery_task_created') AS awaiting
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id
+                     WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeGift = {
+        canRecord: allowed && officeSubject.gifts > 0 && officeSubject.awaiting === officeSubject.gifts,
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
           canReverse: Boolean(allowed && !officeResult.reverted_at
             && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
         } : null,

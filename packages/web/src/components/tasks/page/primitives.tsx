@@ -96,7 +96,7 @@ export function SectionEmpty({ icon: Icon, title, description }: { icon: LucideI
 
 /** The latest office result of the task, whatever its type (DEC-027). */
 export function officeResultOf(task: any): any | null {
-  return task?.officeCollection?.result ?? task?.officeDelivery?.result ?? null;
+  return task?.officeCollection?.result ?? task?.officeDelivery?.result ?? task?.officeGift?.result ?? null;
 }
 
 /** Phone link + WhatsApp link for a number (§2.3 contacts). */

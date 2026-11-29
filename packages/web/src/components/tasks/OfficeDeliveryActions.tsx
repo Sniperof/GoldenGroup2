@@ -1,6 +1,7 @@
-// DEC-027: «تسليم من المقر» on the delivery task page — the header button
-// (D10) and, under an office result, its revert inside the edit window (§3.5).
-import { useState } from 'react';
+// DEC-027: office results on the task page — the header button (D10) and,
+// under an office result, its revert inside the edit window (§3.5).
+// Serves «تسليم من المقر» (device delivery) and gift delivery from the office.
+import { useState, type ComponentType } from 'react';
 import { RotateCcw, Store } from '../ui/icons';
 import { api } from '../../lib/api';
 import { confirmDialog } from '../../lib/dialogs';
@@ -8,14 +9,24 @@ import { useAuthStore } from '../../hooks/useAuthStore';
 import { formatDateTime } from './shared';
 import { Avatar } from './page/primitives';
 import DeviceDeliveryResultModal from '../../taskTypes/device_delivery/DeviceDeliveryResultModal';
+import GiftDeliveryResultModal from '../../taskTypes/gift_delivery/GiftDeliveryResultModal';
 
-export function OfficeDeliveryButton({ task }: { task: any }) {
+type OfficeModal = ComponentType<{
+  visitId: null;
+  taskId: number;
+  task: any;
+  confirmedVisitId: number | null;
+  onClose: () => void;
+  onSaved: () => void;
+}>;
+
+function OfficeRecordButton({ task, office, label, Modal }: { task: any; office: any; label: string; Modal: OfficeModal }) {
   const hasKey = useAuthStore(state => state.hasPermission('tasks.results.record_office') || state.user?.isSuperAdmin === true);
   const [open, setOpen] = useState<{ visitId: number | null } | null>(null);
   const visit = task.activeVisit;
   const visitId = visit?.status === 'scheduled' ? Number(visit.id) : null;
   // D5: a task booked on a not-started visit can be detached; any other visit state blocks.
-  const canRecord = hasKey && task.officeDelivery?.canRecord && (
+  const canRecord = hasKey && office?.canRecord && (
     visit ? visitId != null && ['scheduled', 'waiting_execution'].includes(task.status)
       : ['open', 'needs_follow_up'].includes(task.status)
   );
@@ -31,25 +42,25 @@ export function OfficeDeliveryButton({ task }: { task: any }) {
       {canRecord && (
         <button type="button" onClick={() => void start()}
           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white hover:bg-emerald-800">
-          <Store className="h-4 w-4" /> تسليم من المقر
+          <Store className="h-4 w-4" /> {label}
         </button>
       )}
       {open && (
-        <DeviceDeliveryResultModal
-          visitId={null}
-          taskId={Number(task.id)}
-          task={task}
-          confirmedVisitId={open.visitId}
-          onClose={() => setOpen(null)}
-          onSaved={() => window.location.reload()}
-        />
+        <Modal visitId={null} taskId={Number(task.id)} task={task} confirmedVisitId={open.visitId}
+          onClose={() => setOpen(null)} onSaved={() => window.location.reload()} />
       )}
     </>
   );
 }
 
-export function OfficeDeliveryResult({ task }: { task: any }) {
-  const result = task.officeDelivery?.result;
+function OfficeResultCard({ task, result, title, detail, confirmMessage, reverse }: {
+  task: any;
+  result: any;
+  title: string;
+  detail?: string | null;
+  confirmMessage: string;
+  reverse: (reason: string) => Promise<unknown>;
+}) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,17 +69,13 @@ export function OfficeDeliveryResult({ task }: { task: any }) {
 
   const submit = async () => {
     if (!reason.trim()) { setError('سبب التراجع مطلوب'); return; }
-    const installation = result.installationTaskId ? ` وتُلغى مهمة التركيب #${result.installationTaskId}` : '';
-    if (!await confirmDialog({
-      message: `تأكيد التراجع عن التسليم؟ يعود الجهاز بانتظار التسليم وتُلغى حيازة الزبون${installation}، ثم يمكن تسجيل النتيجة الصحيحة.`,
-      tone: 'danger',
-    })) return;
+    if (!await confirmDialog({ message: confirmMessage, tone: 'danger' })) return;
     setBusy(true); setError('');
     try {
-      await api.openTasks.reverseOfficeDelivery(Number(task.id), result.id, reason.trim());
+      await reverse(reason.trim());
       window.location.reload();
     } catch (e: any) {
-      setError(e?.message ?? 'فشل التراجع عن التسليم');
+      setError(e?.message ?? 'فشل التراجع');
     } finally { setBusy(false); }
   };
 
@@ -77,9 +84,9 @@ export function OfficeDeliveryResult({ task }: { task: any }) {
       <div className="flex flex-wrap items-center gap-4">
         <Avatar name={result.recordedBy ?? '؟'} tone="bg-emerald-100 text-emerald-700" />
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700"><Store className="h-3.5 w-3.5" /> تسليم من المقر</div>
+          <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700"><Store className="h-3.5 w-3.5" /> {title}</div>
           <div className="text-xs text-slate-500">{result.recordedBy ?? '—'} · {formatDateTime(result.recordedAt)}</div>
-          {result.installationTaskId && <div className="text-xs text-slate-500">أنشأ مهمة التركيب #{result.installationTaskId}</div>}
+          {detail && <div className="text-xs text-slate-500">{detail}</div>}
         </div>
         {result.canReverse && !open && (
           <button type="button" onClick={() => setOpen(true)}
@@ -107,5 +114,35 @@ export function OfficeDeliveryResult({ task }: { task: any }) {
         </div>
       )}
     </div>
+  );
+}
+
+// ── Device delivery («تسليم من المقر») ─────────────────────────────────────
+export function OfficeDeliveryButton({ task }: { task: any }) {
+  return <OfficeRecordButton task={task} office={task.officeDelivery} label="تسليم من المقر" Modal={DeviceDeliveryResultModal as OfficeModal} />;
+}
+
+export function OfficeDeliveryResult({ task }: { task: any }) {
+  const result = task.officeDelivery?.result;
+  const installation = result?.installationTaskId ? ` وتُلغى مهمة التركيب #${result.installationTaskId}` : '';
+  return (
+    <OfficeResultCard task={task} result={result} title="تسليم من المقر"
+      detail={result?.installationTaskId ? `أنشأ مهمة التركيب #${result.installationTaskId}` : null}
+      confirmMessage={`تأكيد التراجع عن التسليم؟ يعود الجهاز بانتظار التسليم وتُلغى حيازة الزبون${installation}، ثم يمكن تسجيل النتيجة الصحيحة.`}
+      reverse={reason => api.openTasks.reverseOfficeDelivery(Number(task.id), result.id, reason)} />
+  );
+}
+
+// ── Gift delivery from the office ──────────────────────────────────────────
+export function OfficeGiftButton({ task }: { task: any }) {
+  return <OfficeRecordButton task={task} office={task.officeGift} label="تسليم الهدية من المكتب" Modal={GiftDeliveryResultModal as OfficeModal} />;
+}
+
+export function OfficeGiftResult({ task }: { task: any }) {
+  const result = task.officeGift?.result;
+  return (
+    <OfficeResultCard task={task} result={result} title="تسليم الهدية من المكتب"
+      confirmMessage="تأكيد التراجع عن تسليم الهدية؟ تعود هدايا المهمة بانتظار التسليم، ثم يمكن تسجيل النتيجة الصحيحة."
+      reverse={reason => api.openTasks.reverseOfficeGiftDelivery(Number(task.id), result.id, reason)} />
   );
 }

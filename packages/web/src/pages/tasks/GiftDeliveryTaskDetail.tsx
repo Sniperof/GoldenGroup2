@@ -2,6 +2,7 @@ import { useParams } from 'react-router-dom';
 import { Gift } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import { Indicator } from '../../components/tasks/page/TaskOpsStrip';
+import { OfficeGiftButton, OfficeGiftResult } from '../../components/tasks/OfficeDeliveryActions';
 import type { TaskDetailData, TaskTypeExtension } from '../../components/tasks/types';
 
 type DisplayValue = string | number;
@@ -59,6 +60,9 @@ function GiftSection({ task }: { task: any }) {
 
 const giftExtension: TaskTypeExtension = {
   typeSections: [{ id: 'gift', title: 'تفاصيل الهدية', subtitle: 'ما يُسلَّم ولمن', render: (data) => <GiftSection task={data.task} /> }],
+  // DEC-027: gift delivery from the office.
+  headerActions: ({ task }: TaskDetailData) => task.officeGift ? <OfficeGiftButton task={task} /> : null,
+  resultActions: ({ task }: TaskDetailData) => task.officeGift ? <OfficeGiftResult task={task} /> : null,
   indicator: ({ task }: TaskDetailData) => (
     <Indicator icon={Gift} label="الهدية" tone="bg-rose-100 text-rose-700"
       main={String(firstPresent(task.giftName, task.gift_name) ?? '—')} sub={`الكمية: ${formatApprovedQuantity(task)}`} />
