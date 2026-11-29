@@ -1,55 +1,20 @@
+// «طلب الصيانة» — the maintenance task's own section (task-detail-page.md §2.3):
+// the complaint as a quote, the fault progress bar, the faults with their
+// states, and the attachments as buttons. Its fourth indicator is the service
+// deadline (SLA) with fault progress (§2.1).
+// Source: the service request the task came from; legacy tasks read their
+// emergency ticket instead.
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
-  Clock,
-  FileText,
-  Image as ImageIcon,
-  Loader2,
-  ListChecks,
-  Hash,
-  Video,
-  Zap,
-  Users,
-  UserRound,
-  Wrench,
-  Target,
+  AlertTriangle, Clock, Hash, Image as ImageIcon, Loader2, MessageSquare, Quote, Target, Video, Wrench,
 } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import type { TaskDetailData } from '../../components/tasks/types';
-import { Card, EmptyState } from '../../components/tasks/shared';
+import { Chip, SectionEmpty } from '../../components/tasks/page/primitives';
+import { Indicator } from '../../components/tasks/page/TaskOpsStrip';
+import { REQUEST_CHANNEL_LABELS } from '../../components/requests/RequestsListView';
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function Deadline({ createdAt, dueWithinHours }: { createdAt: string; dueWithinHours: number }) {
-  const deadline = new Date(new Date(createdAt).getTime() + dueWithinHours * 3_600_000);
-  const nowMs = Date.now();
-  const diffMs = deadline.getTime() - nowMs;
-  const expired = diffMs <= 0;
-  const diffH = Math.abs(Math.floor(diffMs / 3_600_000));
-  const diffMin = Math.abs(Math.floor((diffMs % 3_600_000) / 60_000));
-
-  const label = expired
-    ? `تجاوز الموعد بـ ${diffH} س ${diffMin} د`
-    : diffH < 1
-      ? `${diffMin} دقيقة متبقية`
-      : `${diffH} ساعة ${diffMin} د متبقية`;
-
-  return (
-    <div
-      className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold border ${
-        expired
-          ? 'bg-red-50 text-red-700 border-red-200'
-          : diffH < 4
-            ? 'bg-amber-50 text-amber-700 border-amber-200'
-            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-      }`}
-    >
-      <Clock className="h-4 w-4 shrink-0" />
-      {label}
-      <span className="mr-auto text-xs font-normal opacity-70">SLA: {dueWithinHours} ساعة</span>
-    </div>
-  );
-}
+const DEFAULT_SLA_HOURS = 48;
 
 const PRIORITY_META: Record<string, { label: string; cls: string }> = {
   Critical: { label: 'حرجة', cls: 'bg-red-50 text-red-700 border-red-200' },
@@ -58,411 +23,239 @@ const PRIORITY_META: Record<string, { label: string; cls: string }> = {
   Low: { label: 'منخفضة', cls: 'bg-slate-100 text-slate-500 border-slate-200' },
 };
 
-const PROBLEM_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
-  reported: { label: 'مُبلَّغ', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
-  confirmed: { label: 'مُؤكَّد', cls: 'bg-blue-50 text-blue-700 border-blue-200' },
-  resolved_at_intake: { label: 'حُلَّ في الاستلام', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  resolved: { label: 'حُلَّ', cls: 'bg-green-50 text-green-700 border-green-200' },
-  deferred: { label: 'مؤجَّل', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
-  unresolvable_field: { label: 'غير قابل ميدانياً', cls: 'bg-red-50 text-red-700 border-red-200' },
-  cancelled: { label: 'مُلغى', cls: 'bg-slate-200 text-slate-500 border-slate-300' },
+const PROBLEM_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
+  reported: { label: 'مُبلَّغ', cls: 'bg-slate-100 text-slate-700 border-slate-200', dot: 'bg-slate-400' },
+  confirmed: { label: 'مُؤكَّد', cls: 'bg-blue-50 text-blue-700 border-blue-200', dot: 'bg-blue-500' },
+  resolved_at_intake: { label: 'حُلَّ في الاستلام', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
+  resolved: { label: 'حُلَّ', cls: 'bg-green-50 text-green-700 border-green-200', dot: 'bg-green-500' },
+  deferred: { label: 'مؤجَّل', cls: 'bg-amber-50 text-amber-700 border-amber-200', dot: 'bg-amber-500' },
+  unresolvable_field: { label: 'غير قابل ميدانياً', cls: 'bg-red-50 text-red-700 border-red-200', dot: 'bg-red-500' },
+  cancelled: { label: 'مُلغى', cls: 'bg-slate-200 text-slate-500 border-slate-300', dot: 'bg-slate-300' },
 };
 
-// ── Team card (mirrors device_demo DeviceDemoOfferTab pattern) ────────────────
+interface MaintenanceRequest {
+  kind: 'service_request' | 'ticket';
+  refNumber: string | null;
+  channel: string | null;
+  priority: string | null;
+  createdAt: string | null;
+  slaHours: number;
+  complaint: string | null;
+  callNote: string | null;
+  problems: any[];
+  attachments: any[];
+}
 
-function TeamCard({ team }: { team: any }) {
-  if (!team) return null;
-  const roles = [
-    { key: 'supervisor', label: 'مشرف', icon: UserRound, bg: 'bg-indigo-50', text: 'text-indigo-500', badge: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-    { key: 'technician', label: 'فني',  icon: Wrench,    bg: 'bg-sky-50',     text: 'text-sky-500',    badge: 'bg-sky-50 text-sky-700 border-sky-200' },
-    { key: 'trainee',    label: 'متدرب', icon: Users,    bg: 'bg-amber-50',   text: 'text-amber-500', badge: 'bg-amber-50 text-amber-700 border-amber-200' },
-  ];
-  const present = roles.filter((r) => team[r.key]?.name);
-  if (present.length === 0) return null;
+// One load per task, shared by the section and the indicator.
+const cache = new Map<number, Promise<MaintenanceRequest | null>>();
 
+function loadRequest(task: any): Promise<MaintenanceRequest | null> {
+  const id = Number(task.id);
+  if (!cache.has(id)) {
+    const srId: number | null = task.sourceServiceRequestId ?? null;
+    const promise = srId
+      ? api.serviceRequests.get(srId).then((res: any) => {
+          const sr = res?.request;
+          if (!sr) return null;
+          const note = (res.auditLog ?? []).find((e: any) => e.eventType === 'internal_note_added' && e.note);
+          return {
+            kind: 'service_request' as const,
+            refNumber: sr.publicRefNumber ?? null,
+            channel: sr.channel ?? null,
+            priority: sr.priority ?? null,
+            createdAt: sr.createdAt ?? null,
+            slaHours: DEFAULT_SLA_HOURS,
+            complaint: sr.problemDescription ?? null,
+            callNote: note?.note ?? null,
+            problems: (res.problems ?? []).filter((p: any) => p.deletedAt == null),
+            attachments: Array.isArray(sr.attachments) ? sr.attachments : [],
+          };
+        }).catch(() => null)
+      : api.emergencyTickets.list({ openTaskId: id }).then((rows: any[]) => {
+          const t = rows?.[0];
+          if (!t) return null;
+          return {
+            kind: 'ticket' as const,
+            refNumber: null,
+            channel: null,
+            priority: t.priority ?? null,
+            createdAt: t.createdAt ?? null,
+            slaHours: t.dueWithinHours ?? DEFAULT_SLA_HOURS,
+            complaint: t.problemDescription ?? null,
+            callNote: t.callNotes ?? null,
+            problems: [],
+            attachments: Array.isArray(t.attachments) ? t.attachments : [],
+          };
+        }).catch(() => null);
+    cache.set(id, promise);
+    // A reload of the page must read fresh data.
+    promise.finally(() => setTimeout(() => cache.delete(id), 30_000));
+  }
+  return cache.get(id)!;
+}
+
+function useMaintenanceRequest(task: any) {
+  const [state, setState] = useState<{ loading: boolean; req: MaintenanceRequest | null }>({ loading: true, req: null });
+  useEffect(() => {
+    let alive = true;
+    loadRequest(task).then(req => { if (alive) setState({ loading: false, req }); });
+    return () => { alive = false; };
+  }, [task.id, task.sourceServiceRequestId]);
+  return state;
+}
+
+function progress(problems: any[]) {
+  const active = problems.filter(p => p.status !== 'cancelled');
+  const resolved = active.filter(p => p.status === 'resolved' || p.status === 'resolved_at_intake').length;
+  return {
+    total: active.length,
+    resolved,
+    deferred: active.filter(p => p.status === 'deferred').length,
+    unresolvable: active.filter(p => p.status === 'unresolvable_field').length,
+    pct: active.length ? Math.round((resolved / active.length) * 100) : 0,
+  };
+}
+
+function slaState(createdAt: string | null, hours: number, done: boolean) {
+  if (!createdAt) return null;
+  const diffMs = new Date(createdAt).getTime() + hours * 3_600_000 - Date.now();
+  const h = Math.floor(Math.abs(diffMs) / 3_600_000);
+  const m = Math.floor((Math.abs(diffMs) % 3_600_000) / 60_000);
+  if (done) return { label: 'أُنجزت', tone: 'text-emerald-700' };
+  if (diffMs <= 0) return { label: `تجاوزت المهلة بـ ${h >= 24 ? `${Math.floor(h / 24)} يوم` : `${h} س ${m} د`}`, tone: 'text-red-600' };
+  return { label: h < 1 ? `${m} دقيقة متبقية` : `${h} ساعة متبقية`, tone: h < 4 ? 'text-amber-600' : 'text-slate-800' };
+}
+
+const TERMINAL = new Set(['completed', 'closed', 'cancelled']);
+
+/** Fourth indicator for maintenance: service deadline (SLA) and fault progress. */
+export function MaintenanceIndicator({ task }: { task: any }) {
+  const { loading, req } = useMaintenanceRequest(task);
+  if (loading) return <Indicator icon={Clock} label="مهلة الخدمة" tone="bg-rose-100 text-rose-700" main="…" />;
+  if (!req) return <Indicator icon={Clock} label="مهلة الخدمة" tone="bg-slate-100 text-slate-500" main="لا طلب صيانة" mainTone="text-slate-400" />;
+  const sla = task.status === 'cancelled'
+    ? { label: 'المهمة ملغاة', tone: 'text-slate-500' }
+    : slaState(req.createdAt, req.slaHours, TERMINAL.has(task.status));
+  const p = progress(req.problems);
   return (
-    <Card title="الفريق المُكلَّف" icon={Users}>
-      <div className="grid gap-3 md:grid-cols-3">
-        {present.map((item) => (
-          <div key={item.key} className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${item.bg}`}>
-                <item.icon className={`w-4 h-4 ${item.text}`} />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-500">{item.label}</p>
-                <p className="text-sm font-semibold text-slate-800 truncate">{team[item.key].name}</p>
-              </div>
-            </div>
-            <span className={`text-xs font-bold px-2 py-0.5 rounded border ${item.badge}`}>{item.label}</span>
-          </div>
-        ))}
-      </div>
-    </Card>
+    <Indicator icon={Clock} label={`مهلة الخدمة · ${req.slaHours} ساعة`} tone="bg-rose-100 text-rose-700"
+      main={sla?.label ?? '—'} mainTone={sla?.tone}
+      sub={p.total ? `الأعطال: ${p.resolved} من ${p.total} محلولة` : 'لا أعطال مسجلة'} />
   );
 }
 
-// ── Goal indicator: resolved/total + progress bar ─────────────────────────────
-
-function GoalIndicator({ problems }: { problems: any[] }) {
-  const active = problems.filter((p) => p.status !== 'cancelled');
-  const total = active.length;
-  if (total === 0) return null;
-  const resolved = active.filter((p) => p.status === 'resolved' || p.status === 'resolved_at_intake').length;
-  const deferred = active.filter((p) => p.status === 'deferred').length;
-  const unresolvable = active.filter((p) => p.status === 'unresolvable_field').length;
-  const pct = Math.round((resolved / total) * 100);
-  const fullyDone = resolved === total;
-  const barColor = fullyDone ? 'bg-emerald-500' : pct >= 50 ? 'bg-sky-500' : 'bg-amber-500';
-
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-4">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <Target className="h-4 w-4 text-rose-500" />
-          <span className="text-sm font-bold text-slate-700">مؤشِّر إنجاز الأَعطال</span>
-        </div>
-        <span className={`text-xs font-black px-2.5 py-1 rounded-lg border ${
-          fullyDone ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-            : pct >= 50 ? 'bg-sky-50 text-sky-700 border-sky-200'
-            : 'bg-amber-50 text-amber-700 border-amber-200'
-        }`}>
-          {resolved} / {total} محلولة ({pct}%)
-        </span>
-      </div>
-      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-        <div className={`h-full ${barColor} transition-all`} style={{ width: `${pct}%` }} />
-      </div>
-      {(deferred > 0 || unresolvable > 0) && (
-        <div className="mt-2 flex gap-1.5 flex-wrap text-xs font-bold">
-          {deferred > 0 && (
-            <span className="rounded-full bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5">
-              مؤجَّلة: {deferred}
-            </span>
-          )}
-          {unresolvable > 0 && (
-            <span className="rounded-full bg-red-50 text-red-700 border border-red-200 px-2 py-0.5">
-              غير قابلة: {unresolvable}
-            </span>
-          )}
-        </div>
-      )}
-    </div>
-  );
+function isVideo(a: any) {
+  return a?.type === 'video' || /\.(mp4|mov|avi|webm)$/i.test(String(a?.url ?? a));
 }
-
-// ── Component ─────────────────────────────────────────────────────────────────
 
 export default function EmergencyDetailsTab({ data }: { data: TaskDetailData }) {
-  const { task } = data as { task: any };
-  const sourceSrId: number | null = task.sourceServiceRequestId ?? null;
-
-  const [loading, setLoading] = useState(true);
-  // New path — service_request payload
-  const [sr, setSr] = useState<any>(null);
-  const [problems, setProblems] = useState<any[]>([]);
-  // Legacy path — emergency_tickets
-  const [ticket, setTicket] = useState<any>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    (async () => {
-      if (sourceSrId) {
-        try {
-          const res = await api.serviceRequests.get(sourceSrId);
-          if (!cancelled) {
-            setSr(res.request);
-            setProblems((res.problems ?? []).filter((p: any) => p.deletedAt == null));
-          }
-        } catch {
-          if (!cancelled) {
-            setSr(null);
-            setProblems([]);
-          }
-        }
-      } else {
-        try {
-          const rows = await api.emergencyTickets.list({ openTaskId: task.id });
-          if (!cancelled) setTicket(rows?.[0] ?? null);
-        } catch {
-          if (!cancelled) setTicket(null);
-        }
-      }
-      if (!cancelled) setLoading(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [sourceSrId, task.id]);
+  const { task } = data;
+  const { loading, req } = useMaintenanceRequest(task);
 
   if (loading) {
-    return (
-      <div className="flex justify-center py-16">
-        <Loader2 className="h-6 w-6 animate-spin text-rose-500" />
-      </div>
-    );
+    return <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-rose-500" /></div>;
+  }
+  if (!req) {
+    return <SectionEmpty icon={AlertTriangle} title="لا يوجد طلب صيانة مرتبط بهذه المهمة" description="قد تكون المهمة أُنشئت يدوياً بدون طلب صيانة." />;
   }
 
-  // ── New path: service_request-backed task ───────────────────────────────────
-  if (sourceSrId && sr) {
-    const callNote = (data as any).auditLog?.find?.((e: any) => e.eventType === 'internal_note_added');
-    const attachments: any[] = Array.isArray(sr.attachments) ? sr.attachments : [];
-    const images = attachments.filter(
-      (a: any) => a.type === 'image' || (!a.type && !String(a.url ?? a).match(/\.(mp4|mov|avi|webm)/i)),
-    );
-    const videos = attachments.filter(
-      (a: any) => a.type === 'video' || String(a.url ?? a).match(/\.(mp4|mov|avi|webm)/i),
-    );
+  const p = progress(req.problems);
+  const priority = req.priority ? PRIORITY_META[req.priority] ?? PRIORITY_META.Normal : null;
+  const images = req.attachments.filter(a => !isVideo(a));
+  const videos = req.attachments.filter(isVideo);
+  const barColor = p.total && p.resolved === p.total ? 'bg-emerald-500' : p.pct >= 50 ? 'bg-sky-500' : 'bg-amber-500';
 
-    return (
-      <div className="space-y-5">
-        <Deadline createdAt={sr.createdAt} dueWithinHours={48} />
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {req.refNumber && <Chip icon={Hash} tone="bg-white text-slate-600 border-slate-200">{req.refNumber}</Chip>}
+        <Chip>القناة: {req.channel ? REQUEST_CHANNEL_LABELS[req.channel] ?? req.channel : '—'}</Chip>
+        {priority ? <Chip tone={priority.cls}>أولوية {priority.label}</Chip> : <Chip>الأولوية —</Chip>}
+      </div>
 
-        {/* #5 — Team card mirrors device_demo pattern */}
-        <TeamCard team={task.teamSnapshot} />
+      <figure className="flex gap-3 rounded-xl border border-rose-100 bg-rose-50/40 p-4">
+        <Quote className="h-6 w-6 shrink-0 text-rose-300" />
+        <div className="min-w-0">
+          <figcaption className="text-[11px] font-bold text-rose-500">شكوى الزبون</figcaption>
+          <blockquote className="mt-1 whitespace-pre-wrap text-sm font-semibold leading-relaxed text-slate-800">
+            {req.complaint || <span className="text-slate-300">—</span>}
+          </blockquote>
+        </div>
+      </figure>
 
-        {/* #6 — Goal indicator: resolved/total + progress bar */}
-        <GoalIndicator problems={problems} />
-
-        {/* Overview from the service_request */}
-        <Card title="تفاصيل الطلب" icon={Zap}>
-          <div className="divide-y divide-slate-100">
-            <div className="flex items-center justify-between py-2.5">
-              <span className="text-xs font-bold text-slate-400">رقم الطلب</span>
-              <span className="inline-flex items-center gap-1 text-xs font-mono text-slate-700">
-                <Hash className="h-3 w-3 text-slate-400" /> {sr.publicRefNumber}
-              </span>
-            </div>
-            <div className="flex items-center justify-between py-2.5">
-              <span className="text-xs font-bold text-slate-400">القناة</span>
-              <span className="text-sm font-medium text-slate-700">{sr.channel}</span>
-            </div>
-            <div className="flex items-center justify-between py-2.5">
-              <span className="text-xs font-bold text-slate-400">الأولوية</span>
-              {sr.priority ? (
-                <span
-                  className={`text-xs font-bold rounded-full border px-2.5 py-0.5 ${
-                    (PRIORITY_META[sr.priority] ?? PRIORITY_META.Normal).cls
-                  }`}
-                >
-                  {(PRIORITY_META[sr.priority] ?? PRIORITY_META.Normal).label}
-                </span>
-              ) : (
-                <span className="text-sm text-slate-300">—</span>
-              )}
-            </div>
+      {req.callNote && (
+        <div className="flex gap-3 rounded-xl border border-slate-100 bg-slate-50 p-3">
+          <MessageSquare className="h-4 w-4 shrink-0 text-slate-400" />
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold text-slate-400">ملاحظات المكالمة</div>
+            <p className="mt-0.5 whitespace-pre-wrap text-sm text-slate-600">{req.callNote}</p>
           </div>
-        </Card>
+        </div>
+      )}
 
-        {/* Problem description — from the service_request (immutable) */}
-        {sr.problemDescription && (
-          <Card title="وصف المشكلة" icon={FileText}>
-            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
-              {sr.problemDescription}
-            </p>
-          </Card>
-        )}
+      {req.kind === 'service_request' && (
+        <div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-700"><Target className="h-4 w-4 text-rose-500" /> إنجاز الأعطال</span>
+            <span className="text-xs font-black text-slate-600">{p.resolved} / {p.total} محلولة{p.total ? ` (${p.pct}%)` : ''}</span>
+          </div>
+          <div className="h-2.5 overflow-hidden rounded-full bg-slate-100">
+            <div className={`h-full ${barColor}`} style={{ width: `${p.pct}%` }} />
+          </div>
+          {(p.deferred > 0 || p.unresolvable > 0) && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {p.deferred > 0 && <Chip tone="bg-amber-50 text-amber-700 border-amber-200">مؤجَّلة: {p.deferred}</Chip>}
+              {p.unresolvable > 0 && <Chip tone="bg-red-50 text-red-700 border-red-200">غير قابلة: {p.unresolvable}</Chip>}
+            </div>
+          )}
 
-        {/* Call notes — first internal_note_added on the request */}
-        {callNote?.note && (
-          <Card title="ملاحظات المكالمة" icon={FileText}>
-            <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">{callNote.note}</p>
-          </Card>
-        )}
-
-        {/* Problems list (moved from service_request to this open_task) */}
-        <Card title={`لائحة الأعطال (${problems.length})`} icon={ListChecks}>
-          {problems.length === 0 ? (
-            <EmptyState
-              icon={AlertTriangle}
-              title="لا أعطال مُسجَّلة"
-              description="أُنشئ الطلب بدون أعطال — يُمكن إضافتها من شاشة طلب الصيانة."
-            />
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {problems.map((p: any) => {
-                const meta = PROBLEM_STATUS_LABELS[p.status] ?? PROBLEM_STATUS_LABELS.reported;
+          {req.problems.length > 0 ? (
+            <ul className="mt-4 space-y-2">
+              {req.problems.map((prob: any) => {
+                const meta = PROBLEM_STATUS[prob.status] ?? PROBLEM_STATUS.reported;
                 return (
-                  <li key={p.id} className="py-3 flex items-start justify-between gap-3">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <span className="text-xs text-slate-400">#{p.id}</span>
-                        <span className="text-sm font-bold text-slate-800">
-                          {p.problemTypeLabel ?? `نوع #${p.problemTypeId}`}
-                        </span>
-                        <span
-                          className={`text-xs font-bold rounded-full border px-2 py-0.5 ${meta.cls}`}
-                        >
-                          {meta.label}
-                        </span>
-                        {p.addedDuringPhase === 'field_discovery' && (
-                          <span className="text-xs font-bold rounded-full border px-2 py-0.5 bg-violet-50 text-violet-700 border-violet-200">
-                            مُكتشَف ميدانياً
-                          </span>
-                        )}
+                  <li key={prob.id} className={`flex items-start gap-3 rounded-xl border border-slate-100 p-3 ${prob.status === 'cancelled' ? 'opacity-60' : ''}`}>
+                    <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${meta.dot}`} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 text-sm font-bold text-slate-800"><Wrench className="h-3.5 w-3.5 text-slate-400" /> {prob.problemTypeLabel ?? `نوع #${prob.problemTypeId}`}</span>
+                        <Chip tone={meta.cls}>{meta.label}</Chip>
+                        {prob.addedDuringPhase === 'field_discovery' && <Chip tone="bg-violet-50 text-violet-700 border-violet-200">مُكتشَف ميدانياً</Chip>}
+                        <span className="mr-auto text-[11px] text-slate-400">#{prob.id}</span>
                       </div>
-                      {p.details && (
-                        <p className="text-sm text-slate-700 whitespace-pre-wrap">{p.details}</p>
-                      )}
+                      {prob.details && <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{prob.details}</p>}
+                      {prob.resolutionNotes && <p className="mt-1 text-xs text-emerald-700">الحل: {prob.resolutionNotes}</p>}
+                      {prob.noResolveReason && <p className="mt-1 text-xs text-rose-700">سبب عدم الحل: {prob.noResolveReason}</p>}
                     </div>
                   </li>
                 );
               })}
             </ul>
+          ) : (
+            <p className="mt-3 rounded-xl border border-dashed border-slate-200 p-3 text-sm font-bold text-slate-400">لا أعطال مسجلة — تُضاف من شاشة طلب الصيانة.</p>
           )}
-        </Card>
-
-        {/* Attachments */}
-        {(images.length > 0 || videos.length > 0) && (
-          <Card title="المرفقات" icon={ImageIcon}>
-            {images.length > 0 && (
-              <div className="mb-4">
-                <p className="text-xs font-bold text-slate-400 mb-2 flex items-center gap-1.5">
-                  <ImageIcon className="h-3 w-3" /> صور ({images.length})
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {images.map((img: any, i: number) => (
-                    <a
-                      key={i}
-                      href={img.url ?? img}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="aspect-square rounded-xl overflow-hidden border border-slate-200 hover:border-rose-300 transition-colors"
-                    >
-                      <img
-                        src={img.url ?? img}
-                        alt={img.name ?? `صورة ${i + 1}`}
-                        className="w-full h-full object-cover"
-                      />
-                    </a>
-                  ))}
-                </div>
-              </div>
-            )}
-            {videos.length > 0 && (
-              <div>
-                <p className="text-xs font-bold text-slate-400 mb-2 flex items-center gap-1.5">
-                  <Video className="h-3 w-3" /> فيديو ({videos.length})
-                </p>
-                <div className="space-y-2">
-                  {videos.map((vid: any, i: number) => (
-                    <video
-                      key={i}
-                      src={vid.url ?? vid}
-                      controls
-                      className="w-full rounded-xl border border-slate-200 max-h-48 bg-black"
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-          </Card>
-        )}
-      </div>
-    );
-  }
-
-  // ── Legacy path: emergency_tickets ──────────────────────────────────────────
-  if (!ticket) {
-    return (
-      <EmptyState
-        icon={AlertTriangle}
-        title="لا توجد بيانات طوارئ مرتبطة بهذه المهمة"
-        description="قد تكون المهمة أُنشئت يدوياً بدون طلب صيانة."
-      />
-    );
-  }
-
-  const images = (ticket.attachments ?? []).filter(
-    (a: any) => a.type === 'image' || (!a.type && !String(a.url ?? a).match(/\.(mp4|mov|avi|webm)/i)),
-  );
-  const videos = (ticket.attachments ?? []).filter(
-    (a: any) => a.type === 'video' || String(a.url ?? a).match(/\.(mp4|mov|avi|webm)/i),
-  );
-
-  return (
-    <div className="space-y-5">
-      <Deadline createdAt={ticket.createdAt} dueWithinHours={ticket.dueWithinHours ?? 48} />
-
-      <Card title="تفاصيل الطلب" icon={Zap}>
-        <div className="divide-y divide-slate-100">
-          <div className="flex items-center justify-between py-2.5">
-            <span className="text-xs font-bold text-slate-400">الأولوية</span>
-            {ticket.priority ? (
-              <span
-                className={`text-xs font-bold rounded-full border px-2.5 py-0.5 ${
-                  (PRIORITY_META[ticket.priority] ?? PRIORITY_META.Normal).cls
-                }`}
-              >
-                {(PRIORITY_META[ticket.priority] ?? PRIORITY_META.Normal).label}
-              </span>
-            ) : (
-              <span className="text-sm text-slate-300">—</span>
-            )}
-          </div>
         </div>
-      </Card>
-
-      {ticket.problemDescription && (
-        <Card title="وصف المشكلة" icon={FileText}>
-          <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
-            {ticket.problemDescription}
-          </p>
-        </Card>
       )}
 
-      {ticket.callNotes && (
-        <Card title="ملاحظات المكالمة" icon={FileText}>
-          <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">{ticket.callNotes}</p>
-        </Card>
-      )}
-
-      {(images.length > 0 || videos.length > 0) && (
-        <Card title="المرفقات" icon={ImageIcon}>
-          {images.length > 0 && (
-            <div className="mb-4">
-              <p className="text-xs font-bold text-slate-400 mb-2 flex items-center gap-1.5">
-                <ImageIcon className="h-3 w-3" /> صور ({images.length})
-              </p>
-              <div className="grid grid-cols-3 gap-2">
-                {images.map((img: any, i: number) => (
-                  <a
-                    key={i}
-                    href={img.url ?? img}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="aspect-square rounded-xl overflow-hidden border border-slate-200 hover:border-rose-300 transition-colors"
-                  >
-                    <img
-                      src={img.url ?? img}
-                      alt={img.name ?? `صورة ${i + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                  </a>
-                ))}
-              </div>
-            </div>
-          )}
-          {videos.length > 0 && (
-            <div>
-              <p className="text-xs font-bold text-slate-400 mb-2 flex items-center gap-1.5">
-                <Video className="h-3 w-3" /> فيديو ({videos.length})
-              </p>
-              <div className="space-y-2">
-                {videos.map((vid: any, i: number) => (
-                  <video
-                    key={i}
-                    src={vid.url ?? vid}
-                    controls
-                    className="w-full rounded-xl border border-slate-200 max-h-48 bg-black"
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-        </Card>
-      )}
+      <div>
+        <div className="mb-2 text-[11px] font-bold text-slate-400">المرفقات</div>
+        {images.length + videos.length > 0 ? (
+          <div className="flex flex-wrap gap-2">
+            {images.map((img: any, i: number) => (
+              <a key={`img-${i}`} href={img.url ?? img} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:border-sky-200 hover:text-sky-700">
+                <ImageIcon className="h-3.5 w-3.5" /> {img.name ?? `صورة ${i + 1}`}
+              </a>
+            ))}
+            {videos.map((vid: any, i: number) => (
+              <a key={`vid-${i}`} href={vid.url ?? vid} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:border-sky-200 hover:text-sky-700">
+                <Video className="h-3.5 w-3.5" /> {vid.name ?? `فيديو ${i + 1}`}
+              </a>
+            ))}
+          </div>
+        ) : <span className="text-slate-300">—</span>}
+      </div>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CalendarClock, CheckCircle2, Clock, Loader2, MapPin, PackageX, Truck } from '../../components/ui/icons';
+import { AlertCircle, CalendarClock, CheckCircle2, Clock, Loader2, MapPin, PackageX, Store, Truck } from '../../components/ui/icons';
 import Modal from '../../components/ui/Modal';
 import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
@@ -112,19 +112,27 @@ function AddressFields({
   );
 }
 
+// DEC-027 D10: the same window serves the HQ delivery («تسليم من المقر») when no
+// visit is given. The place, date and deliverer are the office's, so the
+// delivery address is hidden and only a successful delivery can be recorded.
 export default function DeviceDeliveryResultModal({
   visitId,
   taskId,
   task,
+  confirmedVisitId = null,
   onClose,
   onSaved,
 }: {
-  visitId: number;
+  visitId: number | null;
   taskId: number;
   task: any;
+  /** Office mode: the not-started visit the user agreed to detach the task from. */
+  confirmedVisitId?: number | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const office = visitId == null;
+  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
   const defaultAddress =
     task?.deliveryAddress ??
     task?.delivery_address ??
@@ -141,7 +149,7 @@ export default function DeviceDeliveryResultModal({
   const [deliveryCondition, setDeliveryCondition] = useState('perfect');
   const [customerAcknowledged, setCustomerAcknowledged] = useState(true);
   const [afterDeliveryAction, setAfterDeliveryAction] = useState<'none' | 'create_installation_task'>('none');
-  const [installationSameAddress, setInstallationSameAddress] = useState(true);
+  const [installationSameAddress, setInstallationSameAddress] = useState(!office);
   const [installationAddress, setInstallationAddress] = useState<AddressDraft>(() => makeAddress(currentDeviceGeoUnitId, defaultAddress));
   const [installationRequiredDate, setInstallationRequiredDate] = useState('');
   const [expectedDate, setExpectedDate] = useState('');
@@ -181,7 +189,8 @@ export default function DeviceDeliveryResultModal({
   const isDelivered = decision === 'delivered_successfully';
   const isRescheduled = decision === 'rescheduled';
   const isFailed = decision === 'delivery_failed';
-  const canUpdateDeviceAddress = isDelivered && isPostMaintenanceReturn;
+  const canUpdateDeviceAddress = isDelivered && isPostMaintenanceReturn && !office;
+  const decisionCards = office ? DECISION_CARDS.filter(card => card.value === 'delivered_successfully') : DECISION_CARDS;
   const activeGeoUnits = useMemo(() => geoUnits.filter((unit) => unit?.status !== 'inactive'), [geoUnits]);
 
   async function submit() {
@@ -194,7 +203,7 @@ export default function DeviceDeliveryResultModal({
     const installationAddressText = installationDraft.detailedAddress.trim();
     const installationAddressLabel = formatAddress(activeGeoUnits, installationDraft);
 
-    if (!deliveryGeoUnitId || !deliveryAddressText) {
+    if (!office && (!deliveryGeoUnitId || !deliveryAddressText)) {
       setError('عنوان التسليم الفعلي يتطلب منطقة وعنوانا تفصيليا');
       return;
     }
@@ -221,8 +230,30 @@ export default function DeviceDeliveryResultModal({
       return;
     }
 
+    const withInstallation = isDelivered && afterDeliveryAction === 'create_installation_task';
     setSaving(true);
     try {
+      if (office) {
+        await api.openTasks.recordOfficeDelivery(taskId, {
+          submissionKey,
+          confirmedVisitId,
+          final_decision: 'delivered_successfully',
+          delivery_condition: deliveryCondition,
+          customer_acknowledged: customerAcknowledged,
+          notes: notes.trim() || null,
+          closing_notes: notes.trim() || null,
+          after_delivery_action: afterDeliveryAction,
+          installation_address_same_as_delivery: withInstallation ? false : null,
+          installation_address: withInstallation ? installationAddressLabel : null,
+          installation_geo_unit_id: withInstallation ? Number(installationGeoUnitId) : null,
+          installation_address_text: withInstallation ? installationAddressText : null,
+          installation_lat: withInstallation ? installationDraft.mapPosition?.[0] ?? null : null,
+          installation_lng: withInstallation ? installationDraft.mapPosition?.[1] ?? null : null,
+          installation_required_date: withInstallation ? installationRequiredDate : null,
+        });
+        onSaved();
+        return;
+      }
       await api.fieldVisits.recordTaskResult(visitId, taskId, {
         final_decision: decision,
         delivery_address: deliveryAddressLabel,
@@ -276,7 +307,7 @@ export default function DeviceDeliveryResultModal({
       isOpen
       onClose={onClose}
       size="3xl"
-      title={<span className="flex items-center gap-2"><Truck className="h-5 w-5 text-sky-600" />تسجيل نتيجة تسليم الجهاز</span>}
+      title={<span className="flex items-center gap-2"><Truck className="h-5 w-5 text-sky-600" />{office ? 'تسليم الجهاز من المقر' : 'تسجيل نتيجة تسليم الجهاز'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">
@@ -297,8 +328,15 @@ export default function DeviceDeliveryResultModal({
             </div>
           )}
 
-          <div className="grid gap-3 md:grid-cols-3">
-            {DECISION_CARDS.map(({ value, title, desc, Icon, cls }) => {
+          {office && (
+            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800">
+              <Store className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>الزبون يستلم الجهاز في مقر الفرع. يُسجَّل التسليم باسمك وبتاريخ اليوم، ويمكن التراجع عنه خلال مهلة التصحيح.</span>
+            </div>
+          )}
+
+          <div className={`grid gap-3 ${office ? '' : 'md:grid-cols-3'}`}>
+            {decisionCards.map(({ value, title, desc, Icon, cls }) => {
               const selected = decision === value;
               return (
                 <button
@@ -317,13 +355,15 @@ export default function DeviceDeliveryResultModal({
             })}
           </div>
 
-          <AddressFields
-            title="عنوان التسليم الفعلي"
-            geoUnits={activeGeoUnits}
-            value={deliveryAddress}
-            onChange={setDeliveryAddress}
-            required
-          />
+          {!office && (
+            <AddressFields
+              title="عنوان التسليم الفعلي"
+              geoUnits={activeGeoUnits}
+              value={deliveryAddress}
+              onChange={setDeliveryAddress}
+              required
+            />
+          )}
 
           {isRescheduled && (
             <div className="grid gap-4 rounded-lg border border-amber-200 bg-amber-50/60 p-4 md:grid-cols-2">
@@ -405,9 +445,11 @@ export default function DeviceDeliveryResultModal({
                     <span className="text-xs font-bold text-slate-500">تاريخ التركيب المطلوب</span>
                     <DateField value={installationRequiredDate} onChange={setInstallationRequiredDate} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
                   </label>
-                  <Checkbox checked={installationSameAddress} onCheckedChange={setInstallationSameAddress} className="text-sm font-semibold text-slate-700">
-                    عنوان التركيب هو عنوان التسليم
-                  </Checkbox>
+                  {!office && (
+                    <Checkbox checked={installationSameAddress} onCheckedChange={setInstallationSameAddress} className="text-sm font-semibold text-slate-700">
+                      عنوان التركيب هو عنوان التسليم
+                    </Checkbox>
+                  )}
                   {!installationSameAddress && (
                     <AddressFields
                       title="عنوان التركيب"

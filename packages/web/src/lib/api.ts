@@ -1911,6 +1911,12 @@ export const api = {
       ),
     recordOfficeCollection: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-collection`, { method: 'POST', body: JSON.stringify(data) }),
+    recordOfficeDelivery: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-delivery`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeDelivery: (id: number, resultId: number, reason: string) =>
+      request<unknown>(`/open-tasks/${id}/office-delivery/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      }),
     reverseOfficeCollection: (id: number, resultId: number, reason: string) =>
       request<unknown>(`/open-tasks/${id}/office-collection/${resultId}/reverse`, {
         method: 'POST', body: JSON.stringify({ reason }),

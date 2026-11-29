@@ -1,13 +1,18 @@
-import { Users, UserRound, Wrench, ShoppingCart } from '../../components/ui/icons';
-import DataTable from '../../components/ui/DataTable';
-import { Card, EmptyState, formatMoney, TabAlert } from '../../components/tasks/shared';
+// «العروض المقدَّمة» — the device demo's own section (task-detail-page.md §2.3):
+// a card per offer — device and offer type, the total in large type, the
+// discount, the client's reply as a badge, and the closing state at the
+// bottom. A rejected offer is faded.
+import { Link } from 'react-router-dom';
+import { Monitor, ShoppingCart } from '../../components/ui/icons';
+import { formatMoney } from '../../components/tasks/shared';
 import type { TaskDetailData } from '../../components/tasks/types';
+import { Chip, SectionEmpty } from '../../components/tasks/page/primitives';
 
 const OFFER_TYPE_LABELS: Record<string, string> = { cash: 'كاش', installment: 'تقسيط' };
-const CUSTOMER_RESPONSE_LABELS: Record<string, { label: string; className: string }> = {
-  accepted: { label: 'تم البيع', className: 'bg-emerald-50 text-emerald-700 border-emerald-100' },
-  rejected: { label: 'مرفوض', className: 'bg-rose-50 text-rose-700 border-rose-100' },
-  extension_requested: { label: 'طلب مهلة', className: 'bg-amber-50 text-amber-700 border-amber-100' },
+const CUSTOMER_RESPONSE: Record<string, { label: string; cls: string }> = {
+  accepted: { label: 'تم البيع', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  rejected: { label: 'مرفوض', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+  extension_requested: { label: 'طلب مهلة', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
 };
 const NO_CLOSING_REASON_LABELS: Record<string, string> = {
   '': 'بدون سبب',
@@ -18,126 +23,64 @@ const NO_CLOSING_REASON_LABELS: Record<string, string> = {
   other: 'أخرى',
 };
 
-function getCustomerResponseMeta(value: string | null | undefined) {
-  if (!value) return { label: 'بانتظار الرد', className: 'bg-slate-50 text-slate-600 border-slate-100' };
-  return CUSTOMER_RESPONSE_LABELS[value] ?? { label: value, className: 'bg-slate-50 text-slate-600 border-slate-100' };
+function responseMeta(value: string | null | undefined) {
+  if (!value) return { label: 'بانتظار الرد', cls: 'bg-slate-50 text-slate-600 border-slate-200' };
+  return CUSTOMER_RESPONSE[value] ?? { label: value, cls: 'bg-slate-50 text-slate-600 border-slate-200' };
 }
 
-function getClosingStateMeta(offer: any) {
-  if (offer?.closedByEmployeeName) {
-    return { label: 'مغلق', detail: `بواسطة ${offer.closedByEmployeeName}`, className: 'bg-emerald-50 text-emerald-700 border-emerald-100' };
-  }
-  if (offer?.closedByEmployeeId) {
-    return { label: 'مغلق', detail: `بواسطة موظف #${offer.closedByEmployeeId}`, className: 'bg-emerald-50 text-emerald-700 border-emerald-100' };
+function closingMeta(offer: any): { label: string; detail: string; tone: string } {
+  if (offer?.closedByEmployeeName || offer?.closedByEmployeeId) {
+    return { label: 'مغلق', detail: `بواسطة ${offer.closedByEmployeeName ?? `موظف #${offer.closedByEmployeeId}`}`, tone: 'text-emerald-700' };
   }
   if (offer?.noClosingReason) {
-    return { label: 'غير مغلق', detail: NO_CLOSING_REASON_LABELS[offer.noClosingReason] ?? offer.noClosingReason, className: 'bg-amber-50 text-amber-700 border-amber-100' };
+    return { label: 'غير مغلق', detail: NO_CLOSING_REASON_LABELS[offer.noClosingReason] ?? offer.noClosingReason, tone: 'text-amber-700' };
   }
-  return { label: 'بانتظار الإغلاق', detail: '—', className: 'bg-slate-50 text-slate-600 border-slate-100' };
-}
-
-function normalizeOfferRow(offer: any) {
-  const responseMeta = getCustomerResponseMeta(offer?.customerResponse);
-  const closingMeta = getClosingStateMeta(offer);
-  return {
-    id: offer?.id,
-    deviceName: offer?.deviceName || `جهاز #${offer?.deviceModelId ?? '—'}`,
-    offerTypeLabel: OFFER_TYPE_LABELS[offer?.offerType] ?? offer?.offerType ?? '—',
-    quantityLabel: offer?.quantity ?? '—',
-    amountLabel: formatMoney(offer?.totalAmount, offer?.currency),
-    discountLabel: Number(offer?.discountPercentage || 0) > 0 ? `${offer.discountPercentage}%` : '—',
-    responseLabel: responseMeta.label,
-    responseClassName: responseMeta.className,
-    closingLabel: closingMeta.label,
-    closingDetail: closingMeta.detail,
-    closingClassName: closingMeta.className,
-  };
+  return { label: 'بانتظار الإغلاق', detail: '—', tone: 'text-slate-500' };
 }
 
 export default function DeviceDemoOfferTab({ data }: { data: TaskDetailData }) {
-  const { task, preOffers } = data;
-  const team = task.teamSnapshot;
-
-  const issues: string[] = [];
-  if (!team) issues.push('الفريق المكلف غير معيّن');
-  if (preOffers.length === 0) issues.push('لا توجد عروض مسبقة مسجلة');
-
-  const offerRows = preOffers.map(normalizeOfferRow);
-
+  const { preOffers } = data;
+  if (preOffers.length === 0) {
+    return <SectionEmpty icon={ShoppingCart} title="لا توجد عروض مسجلة" description="تظهر هنا العروض المحددة عند إنشاء المهمة، مع رد الزبون عليها." />;
+  }
   return (
-    <>
-      <TabAlert title="ملاحظات على تفاصيل العرض" items={issues} />
-
-      <Card title="الفريق المكلف" icon={Users}>
-        {team ? (
-          <div className="grid gap-3 md:grid-cols-3">
-            {[
-              { key: 'supervisor', label: 'مشرف', icon: UserRound, name: team.supervisor?.name, bg: 'bg-indigo-50', text: 'text-indigo-500', badge: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-              { key: 'technician', label: 'فني', icon: Wrench, name: team.technician?.name, bg: 'bg-sky-50', text: 'text-sky-500', badge: 'bg-sky-50 text-sky-700 border-sky-200' },
-              { key: 'trainee', label: 'متدرب', icon: Users, name: team.trainee?.name, bg: 'bg-amber-50', text: 'text-amber-500', badge: 'bg-amber-50 text-amber-700 border-amber-200' },
-            ].filter((item) => item.name).map((item) => (
-              <div key={item.key} className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${item.bg}`}>
-                    <item.icon className={`w-4 h-4 ${item.text}`} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-500">{item.label}</p>
-                    <p className="text-sm font-semibold text-slate-800 truncate">{item.name}</p>
-                  </div>
+    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {preOffers.map((offer: any, i: number) => {
+        const response = responseMeta(offer?.customerResponse);
+        const closing = closingMeta(offer);
+        const rejected = offer?.customerResponse === 'rejected';
+        const discount = Number(offer?.discountPercentage || 0);
+        return (
+          <article key={offer.id ?? i} className={`flex flex-col rounded-xl border border-slate-200 bg-white shadow-sm ${rejected ? 'opacity-55' : ''}`}>
+            <div className="flex items-start gap-3 p-4">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600"><Monitor className="h-5 w-5" /></span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-black text-slate-800">{offer?.deviceName || `جهاز #${offer?.deviceModelId ?? '—'}`}</div>
+                <div className="text-xs text-slate-500">
+                  {OFFER_TYPE_LABELS[offer?.offerType] ?? offer?.offerType ?? '—'}
+                  {offer?.quantity ? ` · الكمية ${offer.quantity}` : ''}
+                  {offer?.offerType === 'installment' && offer?.installmentMonths ? ` · ${offer.installmentMonths} شهر` : ''}
                 </div>
-                <span className={`text-xs font-bold px-2 py-0.5 rounded border ${item.badge}`}>{item.label}</span>
               </div>
-            ))}
-          </div>
-        ) : (
-          <EmptyState icon={Users} title="لم يتم تعيين فريق لهذه المهمة" description="عند تعيين الفريق ستظهر أسماء المشرف والفني والمتدرب هنا." />
-        )}
-      </Card>
-
-      <Card title="العروض المسبقة" icon={ShoppingCart}>
-        {offerRows.length > 0 ? (
-          <DataTable minWidth={760}>
-            <DataTable.Head>
-              <DataTable.Row>
-                <DataTable.Th>#</DataTable.Th>
-                <DataTable.Th>الجهاز</DataTable.Th>
-                <DataTable.Th>نوع العرض</DataTable.Th>
-                <DataTable.Th>الكمية</DataTable.Th>
-                <DataTable.Th>الإجمالي</DataTable.Th>
-                <DataTable.Th>الحسم</DataTable.Th>
-                <DataTable.Th>رد الزبون</DataTable.Th>
-                <DataTable.Th>الإغلاق</DataTable.Th>
-              </DataTable.Row>
-            </DataTable.Head>
-            <DataTable.Body>
-              {offerRows.map((offer: any, i: number) => (
-                <DataTable.Row key={offer.id || i}>
-                  <DataTable.Td>{i + 1}</DataTable.Td>
-                  <DataTable.Td className="font-medium text-slate-800">{offer.deviceName}</DataTable.Td>
-                  <DataTable.Td>{offer.offerTypeLabel}</DataTable.Td>
-                  <DataTable.Td>{offer.quantityLabel}</DataTable.Td>
-                  <DataTable.Td>{offer.amountLabel}</DataTable.Td>
-                  <DataTable.Td>{offer.discountLabel}</DataTable.Td>
-                  <DataTable.Td>
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-bold border ${offer.responseClassName}`}>
-                      {offer.responseLabel}
-                    </span>
-                  </DataTable.Td>
-                  <DataTable.Td>
-                    <div className={`inline-flex flex-col gap-0.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${offer.closingClassName}`}>
-                      <span>{offer.closingLabel}</span>
-                      <span className="font-normal opacity-80">{offer.closingDetail}</span>
-                    </div>
-                  </DataTable.Td>
-                </DataTable.Row>
-              ))}
-            </DataTable.Body>
-          </DataTable>
-        ) : (
-          <EmptyState icon={ShoppingCart} title="لا توجد عروض مسبقة مسجلة" description="ستظهر العروض المسبقة هنا مع تفاصيلها." />
-        )}
-      </Card>
-    </>
+              <Chip tone={response.cls}>{response.label}</Chip>
+            </div>
+            <div className="px-4 pb-4">
+              <div className="text-[11px] font-bold text-slate-400">الإجمالي</div>
+              <div className="text-2xl font-black text-slate-800">{formatMoney(offer?.totalAmount, offer?.currency)}</div>
+              <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-slate-500">
+                <span>الحسم: {discount > 0 ? <span className="font-bold text-rose-600">{discount}%</span> : '—'}</span>
+                {offer?.offerType === 'installment' && <span>الدفعة الأولى: {formatMoney(offer?.firstPaymentAmount, offer?.currency)}</span>}
+              </div>
+            </div>
+            <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2.5 text-xs">
+              <span className={`font-bold ${closing.tone}`}>{closing.label}<span className="font-normal text-slate-500"> · {closing.detail}</span></span>
+              {offer?.contractId && (
+                <Link to={`/contracts/${offer.contractId}`} className="font-bold text-sky-600 hover:underline">العقد #{offer.contractId}</Link>
+              )}
+            </div>
+          </article>
+        );
+      })}
+    </div>
   );
 }

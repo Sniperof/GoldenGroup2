@@ -1,7 +1,7 @@
 import { useParams } from 'react-router-dom';
 import { Gift } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
-import { InfoLine } from '../../components/tasks/shared';
+import { Indicator } from '../../components/tasks/page/TaskOpsStrip';
 import type { TaskDetailData, TaskTypeExtension } from '../../components/tasks/types';
 
 type DisplayValue = string | number;
@@ -36,31 +36,33 @@ function formatGiftRecordId(task: any) {
   ) ?? '—';
 }
 
-function giftOverviewCard(data: TaskDetailData) {
-  const { task } = data;
+function GiftSection({ task }: { task: any }) {
   const giftName = firstPresent(task.giftName, task.gift_name) ?? '—';
-  const beneficiaryName = firstPresent(
-    task.giftBeneficiaryName,
-    task.gift_beneficiary_name,
-    task.clientName,
-    task.client_name,
-  ) ?? '—';
+  const beneficiaryName = firstPresent(task.giftBeneficiaryName, task.gift_beneficiary_name, task.clientName, task.client_name) ?? '—';
   return (
-    <div className="rounded-lg border border-rose-100 bg-white p-4 shadow-sm">
-      <h3 className="mb-3 text-sm font-black text-rose-900">تفاصيل الهدية</h3>
-      <div className="grid gap-2 text-sm sm:grid-cols-2">
-        <InfoLine label="الهدية" value={giftName} />
-        <InfoLine label="المستفيد" value={beneficiaryName} />
-        <InfoLine label="الكمية المعتمدة" value={formatApprovedQuantity(task)} />
-        <InfoLine label="عدد سجلات الهدية" value={firstPresent(task.giftRecordsCount, task.gift_records_count) ?? 1} />
-        <InfoLine label="أول سجل في المجموعة" value={formatGiftRecordId(task)} />
+    <div className="flex flex-wrap items-center gap-5 rounded-xl border border-rose-100 bg-rose-50/40 p-5">
+      <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-100 text-rose-600"><Gift className="h-7 w-7" /></span>
+      <div className="min-w-0 space-y-1">
+        <div className="text-xl font-black text-slate-800">{giftName}</div>
+        <div className="text-sm text-slate-600">المستفيد: <span className="font-bold">{beneficiaryName}</span></div>
+        <div className="text-xs text-slate-500">
+          سجلات الهدية: {firstPresent(task.giftRecordsCount, task.gift_records_count) ?? 1} · أول سجل في المجموعة: {formatGiftRecordId(task)}
+        </div>
+      </div>
+      <div className="mr-auto rounded-xl border border-rose-100 bg-white px-5 py-3 text-center">
+        <div className="text-[11px] font-bold text-slate-400">الكمية المعتمدة</div>
+        <div className="text-2xl font-black text-slate-800">{formatApprovedQuantity(task)}</div>
       </div>
     </div>
   );
 }
 
 const giftExtension: TaskTypeExtension = {
-  overviewExtraCards: giftOverviewCard,
+  typeSections: [{ id: 'gift', title: 'تفاصيل الهدية', subtitle: 'ما يُسلَّم ولمن', render: (data) => <GiftSection task={data.task} /> }],
+  indicator: ({ task }: TaskDetailData) => (
+    <Indicator icon={Gift} label="الهدية" tone="bg-rose-100 text-rose-700"
+      main={String(firstPresent(task.giftName, task.gift_name) ?? '—')} sub={`الكمية: ${formatApprovedQuantity(task)}`} />
+  ),
 };
 
 function hasResultFor(data: TaskDetailData): boolean {

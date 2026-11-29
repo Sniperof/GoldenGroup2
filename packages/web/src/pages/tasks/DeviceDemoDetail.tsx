@@ -1,50 +1,34 @@
 import { useParams } from 'react-router-dom';
-import { Monitor } from '../../components/ui/icons';
+import { Hourglass, Monitor } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
-import { InfoLine, formatDate } from '../../components/tasks/shared';
+import { Indicator, shortDate } from '../../components/tasks/page/TaskOpsStrip';
 import DeviceDemoOfferTab from '../../taskTypes/device_demo/DeviceDemoOfferTab';
 import DeviceDemoResultRenderer from '../../taskTypes/device_demo/DeviceDemoResultRenderer';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
 
+// Fourth indicator (§2.1): the expected follow-up (the client reply window) and the highest offer.
+function demoIndicator({ task, preOffers }: TaskDetailData) {
+  const top = preOffers.reduce((max: number, o: any) => Math.max(max, Number(o?.totalAmount) || 0), 0);
+  const currency = preOffers.find((o: any) => o?.currency)?.currency ?? '';
+  return (
+    <Indicator icon={Hourglass} label="المتابعة المتوقعة" tone="bg-violet-100 text-violet-700"
+      main={shortDate(task.expectedDate) ?? 'غير محددة'}
+      mainTone={task.expectedDate ? 'text-slate-800' : 'text-slate-400'}
+      sub={top > 0 ? `أعلى عرض: ${top.toLocaleString('en-US')} ${currency}`.trim() : 'لا عروض بعد'} />
+  );
+}
+
 const deviceDemoExtension: TaskTypeExtension = {
-  // No extra cards in overview — base summary covers everything except visit date/time
-  // which we inject as schedule extra rows below.
-  extraTabs: [
-    {
-      id: 'offer',
-      label: 'تفاصيل العرض',
-      render: (data) => <DeviceDemoOfferTab data={data} />,
-    },
-  ],
+  typeSections: [{
+    id: 'offers',
+    title: 'العروض المقدَّمة',
+    subtitle: 'العروض المحددة للزبون وردّه على كل عرض',
+    render: (data) => <DeviceDemoOfferTab data={data} />,
+  }],
+  indicator: demoIndicator,
   ResultRenderer: DeviceDemoResultRenderer,
 };
-
-// Schedule extra rows reflect the open_task lifecycle, not "any past visit".
-// - An active booking (scheduled / in_progress / ended without result) renders
-//   as "موعد الزيارة القادمة" — the user is being told about an upcoming event.
-// - Otherwise, if a past attempt exists, render it as "آخر محاولة" — strictly
-//   historical, never confused with an upcoming visit.
-// - With no booking and no past attempt, no row is rendered at all.
-function scheduleExtraRows(data: TaskDetailData) {
-  const { task } = data;
-  const activeVisit = task.activeVisit ?? null;
-  const lastAttempt = task.lastAttempt ?? null;
-  if (activeVisit) {
-    return (
-      <>
-        <InfoLine label="موعد الزيارة القادمة" value={formatDate(activeVisit.scheduledDate)} />
-        <InfoLine label="وقت الزيارة القادمة" value={activeVisit.scheduledTime || '—'} />
-      </>
-    );
-  }
-  if (lastAttempt) {
-    const datePart = formatDate(lastAttempt.scheduledDate);
-    const value = lastAttempt.scheduledTime ? `${datePart} · ${lastAttempt.scheduledTime}` : datePart;
-    return <InfoLine label="آخر محاولة" value={value} />;
-  }
-  return null;
-}
 
 function overviewIssuesFor(data: TaskDetailData): string[] {
   const { task } = data;
@@ -86,7 +70,6 @@ export default function DeviceDemoDetail() {
       backLabel="عروض الأجهزة"
       backHref={backHref}
       extension={deviceDemoExtension}
-      scheduleExtraRows={scheduleExtraRows}
       overviewIssuesFor={overviewIssuesFor}
       hasResultFor={hasResultFor}
     />

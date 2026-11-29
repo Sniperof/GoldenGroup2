@@ -1,44 +1,49 @@
-import { useState, useEffect, type ReactNode } from 'react';
+// The one task detail page for every task type
+// (docs/constitution/components/task-detail-page.md §2): the same pattern as
+// the device and client profile pages — breadcrumb bar, header card,
+// operational strip, then six fixed tabs whose sections are SectionShells.
+// The selected tab is kept in the URL (?tab=). A type adds content only
+// through its extension: its own overview section, the fourth indicator,
+// header actions and result actions.
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { LucideIcon } from '../ui/icons';
-import { Loader2, AlertCircle, Ban, ChevronRight } from '../ui/icons';
+import {
+  AlertCircle, AlertTriangle, Ban, ChevronRight, ClipboardCheck, FileText, History, LayoutDashboard, Loader2,
+  MessageSquare, UserRound,
+} from '../ui/icons';
 import { api } from '../../lib/api';
-import { canCancelOpenTaskBeforeScheduling } from '@golden-crm/shared';
+import { canCancelOpenTaskBeforeScheduling, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import ClientCardPopup from '../ClientCardPopup';
 import Button from '../ui/Button';
+import ProfileBreadcrumbBar from '../ui/ProfileBreadcrumbBar';
+import ProfileTabsBar from '../ui/ProfileTabsBar';
 import CancelOpenTaskModal from './CancelOpenTaskModal';
-import TaskHeader from './TaskHeader';
-import TaskOverviewTab from './tabs/TaskOverviewTab';
+import TaskHeaderCard from './page/TaskHeaderCard';
+import TaskOpsStrip from './page/TaskOpsStrip';
+import { CreationSection, ScheduleTeamSection, TaskDetailsSection, type PriorityValue } from './page/OverviewSections';
+import { SectionShell } from './page/primitives';
 import TaskClientTab from './tabs/TaskClientTab';
 import TaskContractTab from './tabs/TaskContractTab';
-import TaskCommunicationOnlyTab from './tabs/TaskCommunicationOnlyTab';
+import TaskNotesTab from './tabs/TaskNotesTab';
+import TaskLogTab from './tabs/TaskLogTab';
 import TaskResultTab from './tabs/TaskResultTab';
 import type { TaskTypeExtension, TaskDetailData } from './types';
 
-const BASE_TABS = ['overview', 'client', 'contract', 'communication', 'result'] as const;
-const BASE_TAB_LABELS: Record<string, string> = {
-  overview: 'نظرة عامة',
-  client: 'بيانات الزبون',
-  contract: 'العقد والجهاز',
-  communication: 'التواصل والمتابعة',
-  result: 'النتيجة',
-};
+type TabId = 'overview' | 'result' | 'client' | 'contract' | 'notes' | 'log';
 
-function TabButton({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`relative inline-flex items-center gap-1.5 px-3.5 py-2.5 text-base font-bold transition-colors ${active
-        ? 'text-sky-600 after:absolute after:inset-x-2 after:-bottom-px after:h-[2.5px] after:bg-sky-600 after:rounded-t'
-        : 'text-slate-500 hover:text-slate-800'
-      }`}
-    >
-      <span>{label}</span>
-    </button>
-  );
-}
+const TABS: Array<{ id: TabId; label: string; icon: LucideIcon }> = [
+  { id: 'overview', label: 'نظرة عامة', icon: LayoutDashboard },
+  { id: 'result', label: 'التنفيذ والنتيجة', icon: ClipboardCheck },
+  { id: 'client', label: 'الزبون', icon: UserRound },
+  { id: 'contract', label: 'العقد والجهاز', icon: FileText },
+  { id: 'notes', label: 'الملاحظات والتواصل', icon: MessageSquare },
+  { id: 'log', label: 'السجل', icon: History },
+];
+
+// Old tab ids from links written before the redesign.
+const LEGACY_TABS: Record<string, TabId> = { communication: 'notes', offer: 'overview', emergency: 'overview', 'delivery-info': 'overview' };
 
 export interface TaskDetailLayoutProps {
   taskId: number;
@@ -46,18 +51,14 @@ export interface TaskDetailLayoutProps {
   typeIcon: LucideIcon;
   /** Color hint for the type icon */
   typeIconColor?: string;
-  /** Where the back arrow returns to */
+  /** The task group this page belongs to (breadcrumb) */
   backLabel: string;
   backHref: string;
-  /** Optional extension: extra cards in overview, extra tabs, custom result renderer */
+  /** Type-specific content: overview section, fourth indicator, header and result actions */
   extension?: TaskTypeExtension;
-  /** Extra rows appended inside the schedule card (e.g., visit date/time for device_demo) */
-  scheduleExtraRows?: (data: TaskDetailData) => ReactNode;
-  /** Issues calculator for overview tab (gets list of issues to flag) */
+  /** Data gaps flagged under the operational strip */
   overviewIssuesFor?: (data: TaskDetailData) => string[];
-  /** Issues calculator for contract tab */
-  contractIssuesFor?: (data: TaskDetailData) => string[];
-  /** Whether the result is considered "filled in" — used for the result tab alert */
+  /** Whether the result is considered "filled in" */
   hasResultFor?: (data: TaskDetailData) => boolean;
 }
 
@@ -68,7 +69,6 @@ export default function TaskDetailLayout({
   backLabel,
   backHref,
   extension,
-  scheduleExtraRows,
   overviewIssuesFor,
   hasResultFor,
 }: TaskDetailLayoutProps) {
@@ -85,11 +85,18 @@ export default function TaskDetailLayout({
   const [cancelOpen, setCancelOpen] = useState(false);
   const canEditOpenTasks = useAuthStore(state => state.hasPermission('open_tasks.edit'));
 
-  const [searchParams] = useSearchParams();
-  const initialTab = searchParams.get('tab') ?? 'overview';
-  const [activeTab, setActiveTab] = useState<string>(initialTab);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requested = searchParams.get('tab') ?? '';
+  const activeTab: TabId = TABS.some(t => t.id === requested) ? requested as TabId : LEGACY_TABS[requested] ?? 'overview';
+  const selectTab = useCallback((tab: string) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      if (tab === 'overview') next.delete('tab'); else next.set('tab', tab);
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
 
-  const [priorityDraft, setPriorityDraft] = useState<'' | 'high' | 'medium' | 'low'>('');
+  const [priorityDraft, setPriorityDraft] = useState<PriorityValue>('');
   const [prioritySaving, setPrioritySaving] = useState(false);
   const [priorityError, setPriorityError] = useState('');
 
@@ -108,13 +115,12 @@ export default function TaskDetailLayout({
           api.openTasks.getAttempts(taskId).catch(() => ({ taskStatus: '', attempts: [] })),
         ]);
         if (!active) return;
-        const taskPreOffers = taskData?.preOffers || taskData?.pre_offers || [];
         setTask(taskData);
         setActivity(activityData);
         setDevices(devicesData);
         setCalls(callsData);
         setAttempts(attemptsData?.attempts ?? []);
-        setPreOffers(taskPreOffers);
+        setPreOffers(taskData?.preOffers || taskData?.pre_offers || []);
         setPriorityDraft(taskData?.priority ?? '');
       } catch (err: any) {
         if (!active) return;
@@ -127,7 +133,7 @@ export default function TaskDetailLayout({
     return () => { active = false; };
   }, [taskId]);
 
-  const handlePriorityChange = async (next: '' | 'high' | 'medium' | 'low') => {
+  const handlePriorityChange = async (next: PriorityValue) => {
     if (!task?.id) return;
     const previous = priorityDraft;
     setPriorityDraft(next);
@@ -135,7 +141,7 @@ export default function TaskDetailLayout({
     setPriorityError('');
     try {
       const updated = await api.openTasks.update(task.id, { priority: next || null });
-      setTask(updated);
+      setTask((prev: any) => ({ ...prev, ...updated }));
       setPriorityDraft(updated?.priority ?? next);
     } catch (err: any) {
       setPriorityDraft(previous);
@@ -153,7 +159,7 @@ export default function TaskDetailLayout({
   if (loading) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-slate-500" dir="rtl">
-        <Loader2 className="w-8 h-8 animate-spin text-indigo-500 mb-3" />
+        <Loader2 className="w-8 h-8 animate-spin text-sky-500 mb-3" />
         <p className="text-sm font-medium">جارٍ تحميل بيانات المهمة...</p>
       </div>
     );
@@ -164,13 +170,7 @@ export default function TaskDetailLayout({
       <div className="h-full flex flex-col items-center justify-center text-slate-500" dir="rtl">
         <AlertCircle className="w-10 h-10 text-rose-400 mb-3" />
         <p className="text-sm font-medium">{error || 'المهمة غير موجودة'}</p>
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={ChevronRight}
-          onClick={() => navigate(backHref)}
-          className="mt-4"
-        >
+        <Button variant="ghost" size="sm" icon={ChevronRight} onClick={() => navigate(backHref)} className="mt-4">
           العودة
         </Button>
       </div>
@@ -178,88 +178,77 @@ export default function TaskDetailLayout({
   }
 
   const data: TaskDetailData = { task, activity, devices, calls, preOffers };
-  const extraTabs = extension?.extraTabs ?? [];
-  const allTabIds = [...BASE_TABS.slice(0, 4), ...extraTabs.map(t => t.id), 'result'];
-
+  const taskType = task.taskType ?? task.task_type;
+  const typeLabel = OPEN_TASK_TYPE_LABELS[taskType as keyof typeof OPEN_TASK_TYPE_LABELS] ?? taskType;
   const hasResult = hasResultFor ? hasResultFor(data) : Boolean(task.outcome || task.result);
   const issues = overviewIssuesFor ? overviewIssuesFor(data) : [];
-  const canCancelTask = canEditOpenTasks
-    && canCancelOpenTaskBeforeScheduling(task.status, Boolean(task.activeVisit));
+  const canCancelTask = canEditOpenTasks && canCancelOpenTaskBeforeScheduling(task.status, Boolean(task.activeVisit));
+
+  const headerActions: ReactNode[] = [];
+  const typeActions = extension?.headerActions?.(data);
+  if (typeActions) headerActions.push(<span key="type" className="contents">{typeActions}</span>);
+  if (canCancelTask) {
+    headerActions.push(
+      <Button key="cancel" variant="danger" size="sm" icon={Ban} onClick={() => setCancelOpen(true)}>إلغاء المهمة</Button>,
+    );
+  }
 
   return (
-    <div className="h-full flex flex-col bg-slate-50/50 overflow-hidden" dir="rtl">
-      <TaskHeader
-        task={task}
-        typeIcon={typeIcon}
-        typeIconColor={typeIconColor}
-        backLabel={backLabel}
-        backHref={backHref}
-        onBack={() => navigate(backHref)}
-        actions={canCancelTask ? (
-          <Button variant="danger" size="sm" icon={Ban} onClick={() => setCancelOpen(true)}>
-            إلغاء المهمة
-          </Button>
-        ) : undefined}
+    <div className="h-full flex flex-col overflow-hidden bg-slate-50" dir="rtl">
+      <ProfileBreadcrumbBar
+        items={[
+          { label: 'المهام' },
+          { label: backLabel, onClick: () => navigate(backHref) },
+          { label: `${typeLabel} #${task.id}` },
+        ]}
       />
 
-      {/* Tabs — underline pattern */}
-      <div className="bg-white px-6 pt-3 border-b border-[#E3E7EC] shrink-0">
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center gap-1">
-          {allTabIds.map(tabId => {
-            const label = BASE_TAB_LABELS[tabId] ?? extraTabs.find(t => t.id === tabId)?.label ?? tabId;
-            return (
-              <TabButton
-                key={tabId}
-                active={activeTab === tabId}
-                label={label}
-                onClick={() => setActiveTab(tabId)}
-              />
-            );
-          })}
-          {hasResult && extension?.tabBarActions && (
-            <div className="mr-auto">{extension.tabBarActions(data)}</div>
-          )}
-        </div>
-      </div>
+      <div className="flex-1 overflow-y-auto custom-scroll">
+        <div className="mx-auto max-w-[1600px] space-y-4 px-4 py-6 sm:px-6 lg:px-8">
+          <TaskHeaderCard
+            task={task}
+            typeIcon={typeIcon}
+            typeIconColor={typeIconColor}
+            actions={headerActions.length > 0 ? headerActions : undefined}
+          />
 
-      {/* Content */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-5xl mx-auto px-6 py-6 space-y-6">
+          <TaskOpsStrip task={task} activity={activity} fourth={extension?.indicator?.(data)} />
+
+          {issues.length > 0 && (
+            <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div>
+                <div className="text-sm font-black text-amber-800">بيانات المهمة تحتاج استكمال</div>
+                <div className="mt-1 text-xs leading-relaxed text-amber-700">{issues.join('، ')}.</div>
+              </div>
+            </div>
+          )}
+
+          <div className="sticky top-0 z-30 -mx-4 border-b border-slate-200 bg-white px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+            <ProfileTabsBar tabs={TABS} activeId={activeTab} onChange={selectTab} />
+          </div>
+
           {activeTab === 'overview' && (
-            <TaskOverviewTab
-              task={task}
-              deviceCount={devices.length}
-              callCount={calls.length}
-              activityCount={activity.length}
-              noteCount={activity.filter((a) => a.eventType === 'note_added').length}
-              priorityDraft={priorityDraft}
-              prioritySaving={prioritySaving}
-              priorityError={priorityError}
-              onPriorityChange={handlePriorityChange}
-              scheduleExtraRows={scheduleExtraRows ? scheduleExtraRows(data) : undefined}
-              issues={issues}
-              extraCards={extension?.overviewExtraCards ? extension.overviewExtraCards(data) : null}
-            />
+            <>
+              <TaskDetailsSection
+                task={task}
+                priority={priorityDraft}
+                onPriorityChange={handlePriorityChange}
+                prioritySaving={prioritySaving}
+                priorityError={priorityError}
+                canEdit
+              />
+              <ScheduleTeamSection task={task} />
+              {extension?.typeSections?.map(section => section.bare ? (
+                <div key={section.id} id={section.id} className="space-y-4">{section.render(data)}</div>
+              ) : (
+                <SectionShell key={section.id} id={section.id} title={section.title} subtitle={section.subtitle}>
+                  {section.render(data)}
+                </SectionShell>
+              ))}
+              <CreationSection task={task} />
+            </>
           )}
-
-          {activeTab === 'client' && (
-            <TaskClientTab task={task} onClientClick={setClientPopupId} />
-          )}
-
-          {activeTab === 'contract' && (
-            <TaskContractTab task={task} />
-          )}
-
-          {activeTab === 'communication' && (
-            <TaskCommunicationOnlyTab
-              task={task}
-              calls={calls}
-              activity={activity}
-              onSubmitNote={handleSubmitNote}
-            />
-          )}
-
-          {extraTabs.map(t => activeTab === t.id && <div key={t.id}>{t.render(data)}</div>)}
 
           {activeTab === 'result' && (
             <TaskResultTab
@@ -268,16 +257,24 @@ export default function TaskDetailLayout({
               ResultRenderer={extension?.ResultRenderer}
               attempts={attempts}
               rendererProps={{ preOffers }}
+              resultActions={extension?.resultActions?.(data)}
             />
           )}
+
+          {activeTab === 'client' && <TaskClientTab task={task} onClientClick={setClientPopupId} />}
+
+          {activeTab === 'contract' && <TaskContractTab task={task} />}
+
+          {activeTab === 'notes' && (
+            <TaskNotesTab task={task} calls={calls} activity={activity} onSubmitNote={handleSubmitNote} />
+          )}
+
+          {activeTab === 'log' && <TaskLogTab activity={activity} />}
         </div>
       </div>
 
       {clientPopupId !== null && (
-        <ClientCardPopup
-          clientId={clientPopupId}
-          onClose={() => setClientPopupId(null)}
-        />
+        <ClientCardPopup clientId={clientPopupId} onClose={() => setClientPopupId(null)} />
       )}
       <CancelOpenTaskModal
         open={cancelOpen}
@@ -286,9 +283,7 @@ export default function TaskDetailLayout({
         onCancelled={(updatedTask) => {
           setTask(updatedTask);
           setCancelOpen(false);
-          api.openTasks.getActivity(taskId)
-            .then(setActivity)
-            .catch(() => {});
+          api.openTasks.getActivity(taskId).then(setActivity).catch(() => {});
         }}
       />
     </div>

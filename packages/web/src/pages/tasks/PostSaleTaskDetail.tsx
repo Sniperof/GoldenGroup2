@@ -1,9 +1,9 @@
 import { useLocation, useParams } from 'react-router-dom';
 import { RefreshCw } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
-import { InfoLine, formatDate } from '../../components/tasks/shared';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
 import DeliveryInfoTab from '../../taskTypes/device_delivery/DeliveryInfoTab';
+import { OfficeDeliveryButton, OfficeDeliveryResult } from '../../components/tasks/OfficeDeliveryActions';
 
 // The component is mounted from four group routes; the back link must point to
 // the group the user actually came from (group segment in /tasks/group/<g>/:id),
@@ -20,34 +20,16 @@ const BACK_BY_GROUP: Record<string, { href: string; label: string }> = {
 };
 
 const postSaleExtension: TaskTypeExtension = {
-  extraTabs: [
-    {
-      id: 'delivery-info',
-      label: 'تفاصيل الخدمة',
-      render: (data) => <DeliveryInfoTab data={data} />,
-    },
-  ],
+  typeSections: [{
+    id: 'service',
+    title: 'تفاصيل الخدمة',
+    subtitle: 'الجهاز الذي تخدمه المهمة',
+    render: (data) => <DeliveryInfoTab data={data} />,
+  }],
+  // DEC-027: HQ delivery — only the delivery type has an office channel here.
+  headerActions: ({ task }) => task.officeDelivery ? <OfficeDeliveryButton task={task} /> : null,
+  resultActions: ({ task }) => task.officeDelivery ? <OfficeDeliveryResult task={task} /> : null,
 };
-
-function scheduleExtraRows(data: TaskDetailData) {
-  const { task } = data;
-  const activeVisit = task.activeVisit ?? null;
-  const lastAttempt = task.lastAttempt ?? null;
-  if (activeVisit) {
-    return (
-      <>
-        <InfoLine label="موعد الزيارة القادمة" value={formatDate(activeVisit.scheduledDate)} />
-        <InfoLine label="وقت الزيارة القادمة" value={activeVisit.scheduledTime || '—'} />
-      </>
-    );
-  }
-  if (lastAttempt) {
-    const datePart = formatDate(lastAttempt.scheduledDate);
-    const value = lastAttempt.scheduledTime ? `${datePart} · ${lastAttempt.scheduledTime}` : datePart;
-    return <InfoLine label="آخر محاولة" value={value} />;
-  }
-  return null;
-}
 
 function overviewIssuesFor(data: TaskDetailData): string[] {
   const { task } = data;
@@ -83,7 +65,6 @@ export default function PostSaleTaskDetail() {
       backLabel={back.label}
       backHref={back.href}
       extension={postSaleExtension}
-      scheduleExtraRows={scheduleExtraRows}
       overviewIssuesFor={overviewIssuesFor}
       hasResultFor={hasResultFor}
     />
