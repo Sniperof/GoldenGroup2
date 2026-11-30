@@ -1447,7 +1447,7 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
           `INSERT INTO visit_task_results
              (visit_task_id, final_decision, closing_notes, closed_at, closed_by)
            VALUES ($1, $2, $3, NOW(), $4)
-           ON CONFLICT (visit_task_id) DO UPDATE
+           ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE
               SET final_decision = EXCLUDED.final_decision,
                   closing_notes  = COALESCE(EXCLUDED.closing_notes, visit_task_results.closing_notes),
                   closed_at      = NOW(),

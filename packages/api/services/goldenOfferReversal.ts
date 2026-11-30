@@ -28,6 +28,10 @@
 
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
+import {
+  findLaterAttempt, isVisitRevert, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
+  revertChannelParams, type ResultRevertTarget,
+} from './resultRevertChannel.js';
 import { reverseGoldenWarrantyPaymentMovement } from './financialMovements.js';
 
 export class GoldenOfferReversalError extends Error {
@@ -62,7 +66,7 @@ const sameIds = (a: number[], b: number[]) =>
 export async function reverseOfficeGoldenOffer(
   db: PoolClient,
   openTaskId: number,
-  context: { resultId: number; authorizeBranch: (branchId: number) => boolean },
+  context: ResultRevertTarget,
   reason: string,
   userId: number,
 ): Promise<{ visitTaskResultId: number; operationId: number; openTaskStatus: string; cancelledWarrantyIds: number[] }> {
@@ -81,16 +85,16 @@ export async function reverseOfficeGoldenOffer(
        JOIN clients c ON c.id = ot.client_id
        JOIN visit_task_results r ON r.open_task_id = ot.id
       WHERE ot.id = $1 AND r.id = $2 AND ot.task_type = 'golden_warranty_offer'
-        AND r.execution_channel = 'office'
+        AND r.execution_channel = $4 AND ($5::bigint IS NULL OR r.visit_task_id = $5)
       FOR SHARE OF c`,
-    [openTaskId, context.resultId, windowHours],
+    [openTaskId, context.resultId, windowHours, ...revertChannelParams(context)],
   );
   if (!t) fail('لا توجد نتيجة تفعيل كفالة من المكتب بهذا الرقم على المهمة', 404);
-  if (!t.branch_id || Number(t.branch_id) !== Number(t.client_branch_id) || !context.authorizeBranch(Number(t.branch_id))) {
+  if (!t.branch_id || (!isVisitRevert(context) && Number(t.branch_id) !== Number(t.client_branch_id)) || !context.authorizeBranch(Number(t.branch_id))) {
     fail('ليست لديك صلاحية التراجع عن تفعيل الكفالة في هذا الفرع', 403);
   }
   if (t.reverted_at) fail('تم التراجع عن هذا التفعيل سابقاً');
-  if (t.correction_expired) fail('انتهت مهلة تصحيح نتيجة المكتب');
+  if (!isVisitRevert(context) && t.correction_expired) fail('انتهت مهلة تصحيح نتيجة المكتب');
   await db.query('SELECT id FROM visit_task_results WHERE id = $1 FOR UPDATE', [t.result_id]);
   const { rows: [again] } = await db.query('SELECT reverted_at FROM visit_task_results WHERE id = $1', [t.result_id]);
   if (again?.reverted_at) fail('تم التراجع عن هذا التفعيل سابقاً');
@@ -103,7 +107,7 @@ export async function reverseOfficeGoldenOffer(
     [resultId],
   );
   const effects = journal?.payload;
-  if (!effects || effects.visitTask !== null || effects.openTask?.id !== openTaskId
+  if (!effects || !journalMatchesTarget(effects, context) || effects.openTask?.id !== openTaskId
       || !Array.isArray(effects.warranties) || effects.warranties.length === 0) {
     fail('لا يوجد سجل آثار مكتمل للتراجع عن هذا التفعيل');
   }
@@ -114,14 +118,7 @@ export async function reverseOfficeGoldenOffer(
       || !same(after.cancellation_reason, t.cancellation_reason)) {
     fail('تغيّرت حالة المهمة منذ التفعيل');
   }
-  const { rows: [laterAttempt] } = await db.query(
-    `SELECT vt.field_visit_id FROM visit_tasks vt
-       JOIN field_visits fv ON fv.id = vt.field_visit_id
-      WHERE vt.source_open_task_id = $1 AND vt.status <> 'cancelled' AND fv.status <> 'cancelled'
-        AND (fv.status IN ('scheduled', 'in_progress', 'ended') OR vt.created_at >= $2)
-      ORDER BY vt.id LIMIT 1`,
-    [openTaskId, t.created_at],
-  );
+  const laterAttempt = await findLaterAttempt(db, openTaskId, context, t.created_at);
   if (laterAttempt) fail(`لا يمكن التراجع لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`);
 
   for (const w of effects!.warranties) {
@@ -280,9 +277,8 @@ export async function reverseOfficeGoldenOffer(
 
   // The task waits again. A detached appointment may have released its slot.
   const previous = effects!.openTask.before;
-  const newStatus = effects!.detachedBooking
-    ? (previous.last_waiting_status === 'needs_follow_up' ? 'needs_follow_up' : 'open')
-    : previous.status;
+  const newStatus = restoredTaskStatus(effects!);
+  await restoreVisitAttempt(db, openTaskId, effects!, context);
   await db.query(
     `UPDATE open_tasks SET status = $2, last_waiting_status = $3, cancellation_reason = $4, updated_at = NOW()
       WHERE id = $1`,

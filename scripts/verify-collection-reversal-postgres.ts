@@ -4,17 +4,22 @@ import { readFileSync } from 'node:fs';
 import pg, { type PoolClient } from 'pg';
 import { DATABASE_URL } from '../packages/api/config/env.js';
 import appPool from '../packages/api/db.js';
+import { runWithChangeContext } from '../packages/api/auditContext.js';
+import { applyDeviceActivationResult, applyDeviceInstallationResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { applyDeviceDeliveryResult, applyGiftDeliveryResult, applyInstallmentCollectionResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseOfficeGiftDelivery } from '../packages/api/services/giftDeliveryReversal.js';
 import { applyGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseOfficeGoldenCardDelivery } from '../packages/api/services/goldenCardDeliveryReversal.js';
 import { applyOfficeGoldenWarrantyOfferResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseOfficeGoldenOffer } from '../packages/api/services/goldenOfferReversal.js';
+import { applyOfficeDeviceDemoResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { reverseOfficeDeviceDemo } from '../packages/api/services/deviceDemoReversal.js';
 import { reverseOfficeDeviceDelivery } from '../packages/api/services/deliveryReversal.js';
 import type { InstallmentCollectionResultBody } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../packages/api/services/collectionReversal.js';
 import { loadOfficeCollectionPlanningNotices } from '../packages/api/services/officeCollectionPlanningNotices.js';
 import { verifyOfficeCollectionHttp } from './verify-office-collection-http.js';
+import { finishVisitEditSession, loadRevertChain, revertVisitTaskResult } from '../packages/api/services/visitResultRevert.js';
 
 const url = new URL(DATABASE_URL);
 const name = process.env.TASK_RESULT_VERIFY_DB ?? '';
@@ -981,6 +986,376 @@ try {
   const redoOffer = await applyOfficeGoldenWarrantyOfferResult({ ...offerContext, submissionKey: randomUUID() }, offerBody as any, user, db);
   assert.notEqual(Number(redoOffer.createdWarrantyIds[0]), offerWarranty);
   console.log('PostgreSQL: office golden offer activation, refusals, resend, D15 blockers, money revert (discount + refund) and redo passed');
+
+  // ── DEC-027 D9: device demo in the office, and its revert ─────────────────
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query(`INSERT INTO task_type_config
+    (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+     contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+    VALUES ('device_demo', 'sales', 'Test demo', 'short_window', 'due_date', 3, false, true, true, 9, 'client', 'marketing')
+    ON CONFLICT DO NOTHING`);
+  const demoModel = await id("INSERT INTO device_models(name, name_en, is_active) VALUES ('Probe RO', 'Probe RO', TRUE) RETURNING id");
+  const demoTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_demo','sales','open') RETURNING id`, [client, branch],
+  );
+  const preparedOffer = await id(
+    `INSERT INTO open_task_pre_offers(open_task_id, device_model_id, offer_type, quantity, total_amount, currency)
+     VALUES ($1,$2,'cash',1,5000000,'SYP') RETURNING id`, [demoTask, demoModel],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const { rows: [preparedBefore] } = await db.query('SELECT * FROM open_task_pre_offers WHERE id = $1', [preparedOffer]);
+
+  const demoContext = { openTaskId: demoTask, submissionKey: randomUUID(), authorizeBranch: (b: number) => b === branch };
+  const demoBody = {
+    final_decision: 'offer_presented' as const,
+    expected_date: '2030-01-01',
+    offers: [
+      { open_task_pre_offer_id: preparedOffer, device_model_id: demoModel, offer_type: 'cash' as const, quantity: 1,
+        total_amount: 4800000, currency: 'SYP', customer_response: 'accepted' as const, no_closing_reason: 'probe' },
+      { device_model_id: demoModel, offer_type: 'installment' as const, quantity: 1, installment_months: 6,
+        total_amount: 6000000, currency: 'SYP', customer_response: 'extension_requested' as const, no_closing_reason: 'probe' },
+    ],
+  };
+  await db.query('SAVEPOINT demo_refusals');
+  await assert.rejects(applyOfficeDeviceDemoResult(demoContext, { final_decision: 'rescheduled', reason_code_id: 1, expected_date: '2030-01-01' } as any, user, db), { status: 400 });
+  await assert.rejects(applyOfficeDeviceDemoResult({ ...demoContext, authorizeBranch: () => false }, demoBody as any, user, db), { status: 403 });
+  await db.query('ROLLBACK TO SAVEPOINT demo_refusals');
+
+  const demo = await applyOfficeDeviceDemoResult(demoContext, demoBody as any, user, db);
+  assert.equal((await applyOfficeDeviceDemoResult(demoContext, demoBody as any, user, db)).visitTaskResultId, demo.visitTaskResultId);
+  const { rows: demoOffers } = await db.query(
+    'SELECT id, total_amount::int, source_customer_pre_offer_id, sale_reference_number FROM open_task_pre_offers WHERE open_task_id = $1 ORDER BY id',
+    [demoTask],
+  );
+  assert.equal(demoOffers.length, 2, 'the prepared offer was updated and one offer added');
+  assert.equal(demoOffers[0].total_amount, 4800000);
+  assert.ok(demoOffers[0].sale_reference_number, 'the accepted offer has a sale reference');
+  const customerOfferIds = demoOffers.map((row: any) => Number(row.source_customer_pre_offer_id));
+  assert.equal(customerOfferIds.every(Boolean), true);
+  const { rows: [demoState] } = await db.query(
+    `SELECT r.execution_channel, ot.status, e.payload->'visitTask' AS visit_effect,
+            jsonb_array_length(e.payload->'customerOffers'->'createdIds') AS created
+       FROM visit_task_results r JOIN open_tasks ot ON ot.id = r.open_task_id
+       JOIN task_result_effects e ON e.visit_task_result_id = r.id AND e.effect_type = 'device_demo'
+      WHERE r.id = $1`, [demo.visitTaskResultId],
+  );
+  assert.deepEqual(demoState, { execution_channel: 'office', status: 'completed', visit_effect: null, created: 2 });
+
+  const reverseDemo = (reason = 'تصحيح') => reverseOfficeDeviceDemo(db, demoTask, {
+    resultId: demo.visitTaskResultId, authorizeBranch: (b: number) => b === branch,
+  }, reason, user);
+  // D3: a contract created from the accepted offer blocks the revert.
+  await db.query('SAVEPOINT demo_contract');
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type, sale_reference_number)
+     VALUES ($1,$2,'active','direct',$3)`, [client, branch, demoOffers[0].sale_reference_number],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  await expectConflict(() => reverseDemo(), /العقد/);
+  await db.query('ROLLBACK TO SAVEPOINT demo_contract');
+  // An offer edited after the result blocks it too.
+  await db.query('SAVEPOINT demo_edited');
+  await db.query("UPDATE customer_device_pre_offers SET response_notes = 'later', updated_at = NOW() + interval '1 second' WHERE id = $1", [customerOfferIds[1]]);
+  await expectConflict(() => reverseDemo(), /عروض الزبون|تغيّر/);
+  await db.query('ROLLBACK TO SAVEPOINT demo_edited');
+
+  const demoReverted = await reverseDemo('العروض سُجّلت على المهمة الخطأ');
+  assert.equal(demoReverted.openTaskStatus, 'open');
+  const { rows: [demoAfter] } = await db.query(
+    `SELECT ot.status, r.reverted_at IS NOT NULL AS stamped,
+            (SELECT count(*)::int FROM open_task_pre_offers WHERE open_task_id = ot.id) AS task_offers,
+            (SELECT count(*)::int FROM customer_device_pre_offers WHERE id = ANY($3::bigint[])) AS customer_offers
+       FROM visit_task_results r JOIN open_tasks ot ON ot.id = r.open_task_id WHERE r.id = $1 AND ot.id = $2`,
+    [demo.visitTaskResultId, demoTask, customerOfferIds],
+  );
+  assert.deepEqual(demoAfter, { status: 'open', stamped: true, task_offers: 1, customer_offers: 0 });
+  const { rows: [preparedAfter] } = await db.query('SELECT * FROM open_task_pre_offers WHERE id = $1', [preparedOffer]);
+  for (const column of ['total_amount', 'source_customer_pre_offer_id', 'sale_reference_number', 'closed_by_employee_id', 'no_closing_reason']) {
+    assert.equal(String(preparedAfter[column] ?? ''), String(preparedBefore[column] ?? ''), `prepared offer ${column} restored`);
+  }
+  await expectConflict(() => reverseDemo(), /سابقاً/);
+  console.log('PostgreSQL: office device demo offers, refusals, resend, contract and edited-offer blockers, revert (restore + remove) passed');
+
+  // ── DEC-023 phase 1: revert a visit result, then enter it again ───────────
+  await db.query('SET CONSTRAINTS ALL IMMEDIATE');
+  const { rowCount: has517 } = await db.query(
+    "SELECT 1 FROM information_schema.columns WHERE table_name = 'field_visits' AND column_name = 'completed_at'",
+  );
+  if (!has517) await db.query(readFileSync('migrations/517_visit_result_revert.sql', 'utf8'));
+  const { rows: [editPermission] } = await db.query(
+    "SELECT allowed_scopes FROM permissions WHERE key = 'field_visits.edit_results'",
+  );
+  if (!has517) assert.deepEqual(editPermission?.allowed_scopes, ['GLOBAL', 'BRANCH']);
+  await db.query('SET LOCAL session_replication_role = replica');
+  const redoContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`,
+    [client, branch],
+  );
+  const redoDevice = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status)
+     VALUES ($1,$2,$3,'pending_delivery') RETURNING id`, [redoContract, client, branch],
+  );
+  const redoWarehouse = await id(
+    `INSERT INTO device_possession_log(device_id, holder_type, reason) VALUES ($1,'warehouse','sale_delivery') RETURNING id`,
+    [redoDevice],
+  );
+  const redoVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status)
+     VALUES ('service','service',$1,$2,'in_progress') RETURNING id`, [branch, client],
+  );
+  const redoTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, contract_id, device_id, delivery_address)
+     VALUES ($1,$2,'device_delivery','delivery','in_execution',$3,$4,'Test address') RETURNING id`,
+    [client, branch, redoContract, redoDevice],
+  );
+  const redoAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_delivery','service','in_progress') RETURNING id`, [redoVisit, redoTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const deliverInVisit = () => applyDeviceDeliveryResult(redoAttempt, {
+    final_decision: 'delivered_successfully',
+    actual_delivery_date: '2026-11-29',
+    delivery_address: 'Test address',
+    after_delivery_action: 'create_installation_task',
+    installation_address_same_as_delivery: true,
+    installation_required_date: '2026-12-01',
+    customer_acknowledged: true,
+  }, user, db);
+  const firstDelivery = await deliverInVisit();
+  const revertInVisit = (reason = 'سُجّل التسليم على الجهاز الخطأ') =>
+    revertVisitTaskResult(db, redoVisit, redoAttempt, reason, user, () => true);
+
+  // D8/D9: only a completed visit, inside its window.
+  await expectConflict(() => revertInVisit(), /بعد اكتمال الزيارة/);
+  await db.query("UPDATE field_visits SET status = 'completed', completed_at = NOW() - interval '49 hours' WHERE id = $1", [redoVisit]);
+  await expectConflict(() => revertInVisit(), /انتهت مهلة/);
+  await db.query("UPDATE field_visits SET status = 'closed' WHERE id = $1", [redoVisit]);
+  await expectConflict(() => revertInVisit(), /مُقفلة/);
+  await db.query("UPDATE field_visits SET status = 'completed', completed_at = NOW() - interval '1 hour' WHERE id = $1", [redoVisit]);
+  await assert.rejects(revertVisitTaskResult(db, redoVisit, redoAttempt, 'x', user, () => false), { status: 403 });
+  await assert.rejects(revertVisitTaskResult(db, redoVisit, redoAttempt, '  ', user, () => true), { status: 400 });
+  // D3: the installation task it created was pulled into a visit → blocked, named.
+  await db.query('SAVEPOINT redo_installation_booked');
+  await db.query('SET LOCAL session_replication_role = replica');
+  const otherVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status) VALUES ('service','service',$1,$2,'scheduled') RETURNING id`,
+    [branch, client],
+  );
+  await db.query(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_installation','service','pending')`, [otherVisit, firstDelivery.createdInstallationTaskId],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  await expectConflict(() => revertInVisit(), /مهمة التركيب/);
+  await db.query('ROLLBACK TO SAVEPOINT redo_installation_booked');
+
+  const visitReverted = await revertInVisit();
+  assert.equal(visitReverted.openTaskStatus, 'in_execution');
+  const { rows: [visitAfterRevert] } = await db.query(
+    `SELECT d.status AS device_status, d.delivery_date, vt.status AS attempt_status, ot.status AS task_status,
+            inst.status AS installation_status, r.reverted_at IS NOT NULL AS stamped, r.revert_operation_id,
+            (SELECT end_at FROM device_possession_log WHERE id = $5) AS warehouse_end,
+            (SELECT count(*)::int FROM field_visit_edit_sessions WHERE field_visit_id = $4 AND finished_at IS NULL) AS sessions,
+            (SELECT count(*)::int FROM task_activity_log l WHERE l.task_id = ot.id AND l.event_type = 'result_reverted'
+               AND l.context = 'result_revert' AND l.reference_id = r.revert_operation_id) AS revert_events
+       FROM visit_task_results r
+       JOIN visit_tasks vt ON vt.id = r.visit_task_id
+       JOIN open_tasks ot ON ot.id = vt.source_open_task_id
+       JOIN installed_devices d ON d.id = ot.device_id
+       JOIN open_tasks inst ON inst.id = $3
+      WHERE r.id = $1 AND vt.id = $2`,
+    [firstDelivery.visitTaskResultId, redoAttempt, firstDelivery.createdInstallationTaskId, redoVisit, redoWarehouse],
+  );
+  assert.deepEqual({ ...visitAfterRevert, revert_operation_id: undefined }, {
+    device_status: 'pending_delivery', delivery_date: null, attempt_status: 'in_progress', task_status: 'in_execution',
+    installation_status: 'cancelled', stamped: true, revert_operation_id: undefined, warehouse_end: null,
+    sessions: 1, revert_events: 1,
+  });
+  // Nothing left to revert on this task; the session cannot end with a task waiting.
+  await assert.rejects(revertInVisit(), { status: 404 });
+  await expectConflict(() => finishVisitEditSession(db, redoVisit, user, () => true), /المهمة المتبقية/);
+
+  // D4/D5: the new result is a new row on the same attempt; the old row stays.
+  const redone = await runWithChangeContext({ changeContext: 'result_redo', referenceId: Number(visitAfterRevert.revert_operation_id) },
+    () => deliverInVisit());
+  assert.notEqual(redone.visitTaskResultId, firstDelivery.visitTaskResultId);
+  const { rows: [rows] } = await db.query(
+    `SELECT count(*)::int AS total, count(*) FILTER (WHERE reverted_at IS NULL)::int AS active,
+            (SELECT status FROM installed_devices WHERE id = $2) AS device_status
+       FROM visit_task_results WHERE visit_task_id = $1`, [redoAttempt, redoDevice],
+  );
+  assert.deepEqual(rows, { total: 2, active: 1, device_status: 'delivered' });
+  const finished = await finishVisitEditSession(db, redoVisit, user, () => true);
+  assert.ok(finished.editSessionId);
+  // The second result can be reverted on its own.
+  const second = await revertInVisit('تصحيح ثانٍ');
+  assert.equal(second.visitTaskResultId, redone.visitTaskResultId);
+  console.log('PostgreSQL: visit result revert (window, closed, permission, blocker), edit session, redo as a new row and second revert passed');
+
+  // A partial visit collection: money reversed, follow-up cancelled, task back in the visit.
+  await db.query('SET LOCAL session_replication_role = replica');
+  const vcContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type, payment_type, installments_count, final_price)
+     VALUES ($1,$2,'active','direct','installments',1,1000) RETURNING id`, [client, branch],
+  );
+  const vcInstallment = await id(
+    `INSERT INTO contract_installments(contract_id, installment_number, due_date, amount_syp, remaining_balance, confirmed)
+     VALUES ($1,1,CURRENT_DATE,1000,1000,true) RETURNING id`, [vcContract],
+  );
+  const vcTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, contract_id, installment_id)
+     VALUES ($1,$2,'installment_collection','collection','in_execution',$3,$4) RETURNING id`, [client, branch, vcContract, vcInstallment],
+  );
+  const vcVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status, scheduled_date)
+     VALUES ('service','service',$1,$2,'in_progress','2026-11-29') RETURNING id`, [branch, client],
+  );
+  const vcAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'installment_collection','service','in_progress') RETURNING id`, [vcVisit, vcTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const vcBody: InstallmentCollectionResultBody = {
+    final_decision: 'paid_partial', paid_amount_syp: 400, payment_method: 'cash',
+    partial_payment_reason_id: reason, next_expected_date: '2030-01-01', next_priority: 'medium',
+  };
+  const vcResult = await applyInstallmentCollectionResult(vcAttempt, vcBody, user, db);
+  assert.ok(vcResult.createdFollowupTaskId);
+  await db.query("UPDATE field_visits SET status = 'completed', completed_at = NOW() WHERE id = $1", [vcVisit]);
+  const vcReverted = await revertVisitTaskResult(db, vcVisit, vcAttempt, 'المبلغ سُجّل خطأ', user, () => true);
+  assert.equal(vcReverted.visitTaskResultId, vcResult.visitTaskResultId);
+  const { rows: [vcAfter] } = await db.query(
+    `SELECT i.remaining_balance::int AS remaining, ot.status AS task_status, vt.status AS attempt_status,
+            fu.status AS followup_status, r.reverted_at IS NOT NULL AS stamped,
+            (SELECT COALESCE(SUM(CASE WHEN kind = 'payment' THEN amount_syp ELSE -amount_syp END), 0)::int
+               FROM financial_movements WHERE source_type = 'contract_payment' AND contract_id = $5) AS ledger_net
+       FROM contract_installments i, open_tasks ot, visit_tasks vt, open_tasks fu, visit_task_results r
+      WHERE i.id = $1 AND ot.id = $2 AND vt.id = $3 AND fu.id = $4 AND r.id = $6`,
+    [vcInstallment, vcTask, vcAttempt, vcResult.createdFollowupTaskId, vcContract, vcResult.visitTaskResultId],
+  );
+  assert.deepEqual(vcAfter, {
+    remaining: 1000, task_status: 'in_execution', attempt_status: 'in_progress',
+    followup_status: 'cancelled', stamped: true, ledger_net: 0,
+  });
+  const vcRedo = await applyInstallmentCollectionResult(vcAttempt, { ...vcBody, paid_amount_syp: 500 }, user, db);
+  const { rows: [vcRedone] } = await db.query(
+    'SELECT remaining_balance::int AS remaining FROM contract_installments WHERE id = $1', [vcInstallment],
+  );
+  assert.notEqual(vcRedo.visitTaskResultId, vcResult.visitTaskResultId);
+  assert.equal(vcRedone.remaining, 500);
+  console.log('PostgreSQL: visit collection revert (refund, ledger nets to zero, follow-up cancelled) and redo passed');
+
+  // ── DEC-023 D1/D2: the chain delivery → installation → activation in one visit ──
+  await db.query('SET LOCAL session_replication_role = replica');
+  await db.query(`INSERT INTO task_type_config
+    (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+     contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+    VALUES ('device_activation', 'delivery', 'Test activation', 'short_window', 'due_date', 3, true, false, true, 5, 'contract', 'service'),
+           ('periodic_maintenance', 'maintenance', 'Test periodic', 'long_window', 'due_date', 30, true, false, true, 8, 'contract', 'service')
+    ON CONFLICT DO NOTHING`);
+  const chainGeo = await id("INSERT INTO geo_units(name, level) VALUES ('Probe area', 3) RETURNING id");
+  const chainContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`, [client, branch],
+  );
+  const chainDevice = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status) VALUES ($1,$2,$3,'pending_delivery') RETURNING id`,
+    [chainContract, client, branch],
+  );
+  await db.query(`INSERT INTO device_possession_log(device_id, holder_type, reason) VALUES ($1,'warehouse','sale_delivery')`, [chainDevice]);
+  const chainWarranty = await id(
+    `INSERT INTO device_warranties(device_id, warranty_type, status, months) VALUES ($1,'contract','pending',12) RETURNING id`, [chainDevice],
+  );
+  const chainVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status) VALUES ('service','service',$1,$2,'in_progress') RETURNING id`,
+    [branch, client],
+  );
+  const chainDeliveryTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, contract_id, device_id, delivery_address)
+     VALUES ($1,$2,'device_delivery','delivery','in_execution',$3,$4,'Test address') RETURNING id`, [client, branch, chainContract, chainDevice],
+  );
+  const chainDeliveryAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_delivery','service','in_progress') RETURNING id`, [chainVisit, chainDeliveryTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const pullIntoVisit = async (taskId: number, taskType: string) => {
+    await db.query("UPDATE open_tasks SET status = 'in_execution' WHERE id = $1", [taskId]);
+    return id(
+      `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status, added_via)
+       VALUES ($1,$2,$3,'service','in_progress','pull') RETURNING id`, [chainVisit, taskId, taskType],
+    );
+  };
+  const chainDelivered = await applyDeviceDeliveryResult(chainDeliveryAttempt, {
+    final_decision: 'delivered_successfully', actual_delivery_date: '2026-11-29', delivery_address: 'Test address',
+    after_delivery_action: 'create_installation_task', installation_address_same_as_delivery: true,
+    installation_required_date: '2026-12-01', customer_acknowledged: true,
+  }, user, db);
+  const installationTask = Number(chainDelivered.createdInstallationTaskId);
+  const installationAttempt = await pullIntoVisit(installationTask, 'device_installation');
+  const installed = await applyDeviceInstallationResult(installationAttempt, {
+    final_decision: 'installed_successfully', activation_due_date: '2026-12-02',
+    final_installation_geo_unit_id: chainGeo, final_installation_address_text: 'Probe address',
+    customer_acknowledged: true, receiver_name: 'Probe', receiver_signature: 'sig',
+    parts: [{ part_name: 'Probe filter', quantity: 1, unit_price: 3000, placement_state: 'installed' }],
+    installation_payment: { total_parts_amount: 3000, total_paid_syp: 3000 },
+  } as any, user, db);
+  const activationTask = Number(installed.createdActivationTaskId);
+  const activationAttempt = await pullIntoVisit(activationTask, 'device_activation');
+  const activated = await applyDeviceActivationResult(activationAttempt, {
+    final_decision: 'activated_successfully', customer_trained: true,
+  } as any, user, db);
+  const periodicTask = activated.firstPeriodicMaintenanceTask?.createdTaskId ?? null;
+  const { rows: [{ activated_warranty }] } = await db.query(
+    'SELECT status AS activated_warranty FROM device_warranties WHERE id = $1', [chainWarranty],
+  );
+  assert.equal(activated_warranty, 'active');
+  await db.query("UPDATE field_visits SET status = 'completed', completed_at = NOW() WHERE id = $1", [chainVisit]);
+
+  // D2: the system finds the chain; newest first.
+  const chain = await loadRevertChain(db, chainVisit, chainDeliveryAttempt);
+  assert.deepEqual(chain.map(link => link.taskType), ['device_activation', 'device_installation', 'device_delivery']);
+  // Reverting the middle link alone would leave activation standing → it is part of its chain.
+  assert.deepEqual((await loadRevertChain(db, chainVisit, installationAttempt)).map(link => link.taskType),
+    ['device_activation', 'device_installation']);
+
+  const chainReverted = await revertVisitTaskResult(db, chainVisit, chainDeliveryAttempt, 'تصحيح السلسلة', user, () => true);
+  assert.equal(chainReverted.chain.length, 3);
+  const { rows: [chainAfter] } = await db.query(
+    `SELECT d.status AS device_status, d.activated_at, d.installation_geo_unit_id,
+            w.status AS warranty_status, w.activated_at AS warranty_activated,
+            (SELECT status FROM open_tasks WHERE id = $2) AS installation_task,
+            (SELECT status FROM open_tasks WHERE id = $3) AS activation_task,
+            (SELECT status FROM visit_tasks WHERE id = $4) AS installation_attempt,
+            (SELECT status FROM visit_tasks WHERE id = $5) AS activation_attempt,
+            (SELECT status FROM visit_tasks WHERE id = $6) AS delivery_attempt,
+            (SELECT count(*)::int FROM device_installed_parts WHERE device_id = d.id) AS parts,
+            (SELECT COALESCE(SUM(CASE WHEN kind IN ('charge') THEN amount_syp WHEN kind = 'discount' THEN -amount_syp ELSE 0 END), 0)::int
+               FROM financial_movements WHERE source_type = 'installation' AND source_id = $2) AS charge_net,
+            (SELECT COALESCE(SUM(CASE WHEN kind = 'payment' THEN amount_syp WHEN kind = 'refund' THEN -amount_syp ELSE 0 END), 0)::int
+               FROM financial_movements WHERE source_type = 'installation' AND source_id = $2) AS payment_net,
+            (SELECT count(*)::int FROM visit_task_results r JOIN visit_tasks vt ON vt.id = r.visit_task_id
+              WHERE vt.field_visit_id = $7 AND r.reverted_at IS NULL) AS active_results
+       FROM installed_devices d JOIN device_warranties w ON w.device_id = d.id
+      WHERE d.id = $1 AND w.id = $8`,
+    [chainDevice, installationTask, activationTask, installationAttempt, activationAttempt, chainDeliveryAttempt, chainVisit, chainWarranty],
+  );
+  assert.deepEqual(chainAfter, {
+    device_status: 'pending_delivery', activated_at: null, installation_geo_unit_id: null,
+    warranty_status: 'pending', warranty_activated: null,
+    installation_task: 'cancelled', activation_task: 'cancelled',
+    installation_attempt: 'cancelled', activation_attempt: 'cancelled', delivery_attempt: 'in_progress',
+    parts: 0, charge_net: 0, payment_net: 0, active_results: 0,
+  });
+  if (periodicTask != null) {
+    const { rows: [{ status: periodicStatus }] } = await db.query('SELECT status FROM open_tasks WHERE id = $1', [periodicTask]);
+    assert.equal(periodicStatus, 'cancelled');
+  }
+  // The released tasks no longer hold the visit: only the delivery waits.
+  await expectConflict(() => finishVisitEditSession(db, chainVisit, user, () => true), /المهمة المتبقية/);
+  console.log(`PostgreSQL: chain delivery → installation → activation found from journals and reverted newest first (periodic task ${periodicTask ?? 'not generated'}) passed`);
   await db.query('ROLLBACK');
   await verifyOfficeCollectionHttp(db);
 } finally {

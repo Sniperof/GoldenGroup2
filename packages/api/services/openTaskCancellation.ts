@@ -43,7 +43,7 @@ export async function loadOpenTaskCancellationSubject(
               SELECT 1
                 FROM visit_tasks vt
                 JOIN field_visits fv ON fv.id = vt.field_visit_id
-                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
                WHERE vt.source_open_task_id = ot.id
                  AND fv.status IN ('scheduled', 'in_progress', 'ended')
                  AND vtr.final_decision IS NULL

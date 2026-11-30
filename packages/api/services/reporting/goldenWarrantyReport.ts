@@ -133,7 +133,7 @@ const CARD_DELIVERY_LATERAL_SQL = `
       LEFT JOIN visit_tasks card_visit_task
         ON card_visit_task.source_open_task_id = card_task.id
        AND card_visit_task.task_type = 'golden_warranty_card_delivery'
-      LEFT JOIN visit_task_results card_result ON card_result.visit_task_id = card_visit_task.id
+      LEFT JOIN visit_task_results card_result ON card_result.visit_task_id = card_visit_task.id AND card_result.reverted_at IS NULL
      WHERE card_task.id = warranty.card_delivery_task_id
      ORDER BY card_visit_task.id DESC NULLS LAST
      LIMIT 1`;
@@ -156,7 +156,7 @@ const REPLACED_PARTS_LATERAL_SQL = `
           LEFT JOIN LATERAL (
             SELECT MAX(source_result.closed_at)::date AS closed_day
               FROM visit_tasks source_task
-              JOIN visit_task_results source_result ON source_result.visit_task_id = source_task.id
+              JOIN visit_task_results source_result ON source_result.visit_task_id = source_task.id AND source_result.reverted_at IS NULL
              WHERE source_task.source_open_task_id = used.open_task_id
           ) source_task ON TRUE
          WHERE warranty.start_date IS NOT NULL
@@ -332,7 +332,7 @@ export function buildGoldenWarrantyQuery(
     LEFT JOIN LATERAL (
       SELECT MAX(periodic_result.closed_at) AS executed_at
         FROM visit_tasks periodic_task
-        JOIN visit_task_results periodic_result ON periodic_result.visit_task_id = periodic_task.id
+        JOIN visit_task_results periodic_result ON periodic_result.visit_task_id = periodic_task.id AND periodic_result.reverted_at IS NULL
        WHERE periodic_task.device_id = device.id
          AND periodic_task.task_type = 'periodic_maintenance'
     ) last_periodic ON TRUE

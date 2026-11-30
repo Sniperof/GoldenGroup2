@@ -163,7 +163,7 @@ export async function listClientLifecycle(
               COALESCE(ttc.arabic_label, vt.task_type) AS label, fv.id AS visit_id, u.name AS actor
          FROM field_visits fv
          JOIN visit_tasks vt ON vt.field_visit_id = fv.id
-         JOIN visit_task_results r ON r.visit_task_id = vt.id
+         JOIN visit_task_results r ON r.visit_task_id = vt.id AND r.reverted_at IS NULL
          LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
          LEFT JOIN hr_users u ON u.id = r.closed_by
         WHERE fv.client_id = $1
@@ -193,7 +193,7 @@ export async function listClientLifecycle(
               COALESCE(d.device_model_name, d.external_device_name) AS model, d.serial_number, vt.device_id,
               u.name AS actor
          FROM visit_task_device_transfer_results t
-         JOIN visit_task_results r ON r.id = t.visit_task_result_id
+         JOIN visit_task_results r ON r.id = t.visit_task_result_id AND r.reverted_at IS NULL
          JOIN visit_tasks vt ON vt.id = r.visit_task_id
          LEFT JOIN installed_devices d ON d.id = vt.device_id
          LEFT JOIN clients fc ON fc.id = t.from_client_id

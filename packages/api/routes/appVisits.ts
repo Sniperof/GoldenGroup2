@@ -257,7 +257,7 @@ router.get('/me/visits/:id', requireAppAuth, async (req, res) => {
          FROM visit_tasks vt
          LEFT JOIN installed_devices d ON d.contract_id = vt.contract_id
          LEFT JOIN device_models dm ON dm.id = d.device_model_id
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
          LEFT JOIN LATERAL (
            SELECT COALESCE(sl.metadata->>'label', sl.value) AS label
              FROM system_lists sl

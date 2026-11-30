@@ -250,7 +250,7 @@ export function buildMediatorGiftsQuery(
           FROM open_tasks installation_task
           JOIN visit_tasks installation_visit_task ON installation_visit_task.source_open_task_id=installation_task.id
           JOIN field_visits visit ON visit.id=installation_visit_task.field_visit_id
-          LEFT JOIN visit_task_results result ON result.visit_task_id=installation_visit_task.id
+          LEFT JOIN visit_task_results result ON result.visit_task_id=installation_visit_task.id AND result.reverted_at IS NULL
           LEFT JOIN employees supervisor ON supervisor.id=${VISIT_SUPERVISOR_ID_SQL}
           LEFT JOIN employees technician ON technician.id=${VISIT_TECHNICIAN_ID_SQL}
          WHERE installation_task.contract_id=sale.contract_id AND installation_task.task_type='device_installation'
@@ -287,7 +287,7 @@ export function buildMediatorGiftsQuery(
               SELECT delivery.final_decision,delivery.rescheduled_date,delivery.notes,result.closed_at,
                      technician.name AS technician_name
                 FROM visit_task_gift_delivery_results delivery
-                JOIN visit_task_results result ON result.id=delivery.visit_task_result_id
+                JOIN visit_task_results result ON result.id=delivery.visit_task_result_id AND result.reverted_at IS NULL
                 JOIN visit_tasks visit_task ON visit_task.id=result.visit_task_id
                 JOIN field_visits visit ON visit.id=visit_task.field_visit_id
                 LEFT JOIN employees technician ON technician.id=${VISIT_TECHNICIAN_ID_SQL}

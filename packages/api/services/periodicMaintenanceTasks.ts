@@ -98,7 +98,7 @@ export async function cancelUpcomingPeriodicMaintenanceForTransfer(
               SELECT 1
                 FROM visit_tasks vt
                 JOIN field_visits fv ON fv.id = vt.field_visit_id
-                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
                WHERE vt.source_open_task_id = ot.id
                  AND vt.status = 'in_progress'
                  AND fv.status IN ('in_progress', 'ended')
@@ -198,7 +198,7 @@ export async function cancelUpcomingPeriodicMaintenanceForContractCancel(
               SELECT 1
                 FROM visit_tasks vt
                 JOIN field_visits fv ON fv.id = vt.field_visit_id
-                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
                WHERE vt.source_open_task_id = ot.id
                  AND vt.status = 'in_progress'
                  AND fv.status IN ('in_progress', 'ended')

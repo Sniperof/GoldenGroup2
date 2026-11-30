@@ -166,7 +166,7 @@ try {
       INSERT INTO visit_task_results (visit_task_id, final_decision)
       SELECT visit_task_id, 'migration_legacy_updated'
         FROM visit_task_results WHERE id = $1
-      ON CONFLICT (visit_task_id) DO UPDATE
+      ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE
         SET final_decision = EXCLUDED.final_decision, updated_at = now()
     `, [legacy.id]);
     await client.query('SET CONSTRAINTS ALL IMMEDIATE');

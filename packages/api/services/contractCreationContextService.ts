@@ -99,7 +99,7 @@ export async function loadContractCreationContext(
             vt.status AS visit_task_status,
             vtr.final_decision
        FROM visit_tasks vt
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
       WHERE vt.field_visit_id = $1
         AND vt.task_type = 'device_demo'
       ORDER BY vt.sequence_no, vt.id`,

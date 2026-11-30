@@ -4,6 +4,7 @@ import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import { Indicator, shortDate } from '../../components/tasks/page/TaskOpsStrip';
 import DeviceDemoOfferTab from '../../taskTypes/device_demo/DeviceDemoOfferTab';
 import DeviceDemoResultRenderer from '../../taskTypes/device_demo/DeviceDemoResultRenderer';
+import { OfficeDemoButton, OfficeDemoResult } from '../../components/tasks/OfficeDeliveryActions';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
 
@@ -28,6 +29,9 @@ const deviceDemoExtension: TaskTypeExtension = {
   }],
   indicator: demoIndicator,
   ResultRenderer: DeviceDemoResultRenderer,
+  // DEC-027 D9: the demo can also be recorded from the office (showroom).
+  headerActions: ({ task, preOffers }) => task.officeDemo ? <OfficeDemoButton task={task} preOffers={preOffers} /> : null,
+  resultActions: ({ task }) => task.officeDemo ? <OfficeDemoResult task={task} /> : null,
 };
 
 function overviewIssuesFor(data: TaskDetailData): string[] {

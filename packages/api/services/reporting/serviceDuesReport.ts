@@ -431,7 +431,7 @@ export function buildServiceDuesQuery(
           LEFT JOIN LATERAL (
             SELECT (result.closed_at AT TIME ZONE 'Asia/Damascus')::date AS completed_date
               FROM visit_tasks visit_task
-              JOIN visit_task_results result ON result.visit_task_id = visit_task.id
+              JOIN visit_task_results result ON result.visit_task_id = visit_task.id AND result.reverted_at IS NULL
              WHERE visit_task.source_open_task_id = COALESCE(installment.source_id, latest_task.receivable_source_id)
                AND result.closed_at < ${cutoffEnd}
              ORDER BY result.closed_at DESC, visit_task.id DESC
@@ -468,7 +468,7 @@ export function buildServiceDuesQuery(
             FROM open_tasks task
             JOIN visit_tasks visit_task ON visit_task.source_open_task_id = task.id
             JOIN field_visits visit ON visit.id = visit_task.field_visit_id
-            JOIN visit_task_results result ON result.visit_task_id = visit_task.id
+            JOIN visit_task_results result ON result.visit_task_id = visit_task.id AND result.reverted_at IS NULL
             LEFT JOIN visit_task_installment_collection_results side ON side.visit_task_result_id = result.id
             LEFT JOIN employees technician ON technician.id = COALESCE(
               visit.reassigned_technician_id,

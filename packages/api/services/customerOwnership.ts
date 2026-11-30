@@ -49,7 +49,7 @@ export function buildClientLifecycleStatusSql(clientAlias: string): string {
         SELECT 1
           FROM open_tasks lifecycle_ot
           JOIN visit_tasks lifecycle_vt ON lifecycle_vt.source_open_task_id = lifecycle_ot.id
-          JOIN visit_task_results lifecycle_vtr ON lifecycle_vtr.visit_task_id = lifecycle_vt.id
+          JOIN visit_task_results lifecycle_vtr ON lifecycle_vtr.visit_task_id = lifecycle_vt.id AND lifecycle_vtr.reverted_at IS NULL
          WHERE lifecycle_ot.client_id = ${clientAlias}.id
            AND lifecycle_ot.task_type = 'device_demo'
            AND lifecycle_vt.task_type = 'device_demo'

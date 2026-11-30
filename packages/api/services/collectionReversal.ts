@@ -20,6 +20,7 @@
 
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
+import { restoreVisitAttempt } from './resultRevertChannel.js';
 
 export class CollectionReversalError extends Error {
   status: number;
@@ -76,6 +77,8 @@ interface CollectionTaskState {
 interface OfficeReversalContext {
   resultId: number;
   authorizeBranch: (branchId: number) => boolean;
+  /** DEC-023: a journaled visit result, reverted from its visit (visitResultRevert.ts). */
+  visitTaskId?: number;
 }
 
 /** Loads the most recent result and the task's branch for authorization. */
@@ -110,6 +113,17 @@ export function reverseInstallmentCollection(
   return reverseCollection(db, openTaskId, reason, userId);
 }
 
+/** DEC-023 D1: a journaled visit result, reverted from its visit. */
+export function reverseVisitInstallmentCollection(
+  db: PoolClient,
+  openTaskId: number,
+  context: Required<OfficeReversalContext>,
+  reason: string,
+  userId: number,
+): Promise<CollectionReversalResult> {
+  return reverseCollection(db, openTaskId, reason, userId, context);
+}
+
 export function reverseOfficeInstallmentCollection(
   db: PoolClient,
   openTaskId: number,
@@ -132,6 +146,8 @@ async function reverseCollection(
 
   // Serialize with recording and read the target after taking the lock.
   await db.query('SELECT id FROM open_tasks WHERE id = $1 FOR UPDATE', [openTaskId]);
+  // A journaled result (office, or a visit result reverted from its visit).
+  const visit = office?.visitTaskId != null;
   const windowHours = office ? await getTaskResultEditWindowHours() : 0;
   const t = office ? (await db.query(
     `SELECT ot.branch_id, ot.client_id, c.branch_id AS client_branch_id, ot.status AS open_task_status,
@@ -145,11 +161,11 @@ async function reverseCollection(
        JOIN visit_task_results r ON r.open_task_id = ot.id
        JOIN visit_task_installment_collection_results s ON s.visit_task_result_id = r.id
       WHERE ot.id = $1 AND r.id = $2 AND ot.task_type = 'installment_collection'
-        AND r.execution_channel = 'office'
-      FOR SHARE OF c`, [openTaskId, office.resultId, windowHours],
+        AND r.execution_channel = $4 AND ($5::bigint IS NULL OR r.visit_task_id = $5)
+      FOR SHARE OF c`, [openTaskId, office.resultId, windowHours, visit ? 'field_visit' : 'office', office.visitTaskId ?? null],
   )).rows[0] : await loadReversalTarget(db, openTaskId);
   if (!t) throw new CollectionReversalError('لا توجد نتيجة تحصيل مسجَّلة على هذه المهمة', 404);
-  if (office && (!t.branch_id || Number(t.branch_id) !== Number(t.client_branch_id)
+  if (office && (!t.branch_id || (!visit && Number(t.branch_id) !== Number(t.client_branch_id))
       || !office.authorizeBranch(Number(t.branch_id)))) {
     throw new CollectionReversalError('ليست لديك صلاحية عكس تحصيل المكتب في هذا الفرع', 403);
   }
@@ -162,7 +178,7 @@ async function reverseCollection(
   if (t.reversed_at || t.result_reverted_at) {
     throw new CollectionReversalError('تم عكس هذا التحصيل سابقاً — لا يمكن عكسه مرتين', 409);
   }
-  if (office && t.correction_expired) {
+  if (office && !visit && t.correction_expired) {
     throw new CollectionReversalError('انتهت مهلة تصحيح نتيجة المكتب', 409);
   }
   // Lock the result row: two reversals cannot race.
@@ -189,7 +205,9 @@ async function reverseCollection(
   const effects = journal?.payload;
   const before = effects?.openTask.before;
   const allowedBefore = effects?.detachedBooking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
-  if (office && (!effects || effects.visitTask !== null || !before || !allowedBefore.includes(before.status))) {
+  if (office && (!effects || !before
+      || (visit ? Number(effects.visitTask?.id) !== Number(office.visitTaskId)
+        : effects.visitTask !== null || !allowedBefore.includes(before.status)))) {
     throw new CollectionReversalError('لا يوجد سجل آثار مكتمل لعكس نتيجة المكتب', 409);
   }
   const paymentIds = effects?.payments.map(payment => payment.entryId) ?? null;
@@ -204,7 +222,7 @@ async function reverseCollection(
         || !paymentIds?.length || new Set(paymentIds).size !== paymentIds.length) {
       throw new CollectionReversalError('تغيّرت المهمة أو آثار التحصيل منذ تسجيل النتيجة', 409);
     }
-    const { rows: [laterAttempt] } = office ? await db.query(
+    const { rows: [laterAttempt] } = office && !visit ? await db.query(
       `SELECT vt.field_visit_id FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
         WHERE vt.source_open_task_id = $1 AND vt.status <> 'cancelled'
@@ -216,7 +234,7 @@ async function reverseCollection(
       `SELECT field_visit_id FROM visit_tasks
         WHERE source_open_task_id = $1 AND id > $2 AND status <> 'cancelled'
         ORDER BY id LIMIT 1`,
-      [openTaskId, t.visit_task_id],
+      [openTaskId, visit ? office!.visitTaskId : t.visit_task_id],
     );
     if (laterAttempt) {
       throw new CollectionReversalError(`لا يمكن العكس لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`, 409);
@@ -503,6 +521,7 @@ async function reverseCollection(
   // 6) the collection task is collectable again
   const sameVisit = !office && ['in_progress', 'ended', 'completed'].includes(String(t.visit_status));
   const previousTask = office ? effects!.openTask.before : null;
+  if (visit) await restoreVisitAttempt(db, openTaskId, effects!, office!);
   // A detached appointment may have released its slot for another booking.
   const newOpenStatus = office && effects?.detachedBooking
     ? (previousTask?.last_waiting_status === 'needs_follow_up' ? 'needs_follow_up' : 'open')

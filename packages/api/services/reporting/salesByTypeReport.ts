@@ -200,7 +200,7 @@ export function buildSalesByTypeQuery(
                COUNT(*)::int AS total_offers,
                COUNT(*) FILTER (WHERE converted.is_converted)::int AS total_offer_sales
           FROM visit_task_device_demo_results demo
-          JOIN visit_task_results result ON result.id = demo.visit_task_result_id
+          JOIN visit_task_results result ON result.id = demo.visit_task_result_id AND result.reverted_at IS NULL
           JOIN visit_tasks task ON task.id = result.visit_task_id
           JOIN field_visits visit ON visit.id = task.field_visit_id
           CROSS JOIN LATERAL (SELECT ${OFFER_IS_CONVERTED_SQL} AS is_converted) converted

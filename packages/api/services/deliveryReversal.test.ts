@@ -49,8 +49,10 @@ function fixture(blocker?: Blocker, opts: { detached?: boolean } = {}) {
       if (sql.startsWith('SELECT status, source_context_type')) {
         return { rows: [{ status: blocker === 'installation-changed' ? 'needs_follow_up' : 'open', source_context_type: 'device_delivery', source_context_id: 8 }] };
       }
-      if (sql.startsWith('SELECT field_visit_id FROM visit_tasks')) {
-        return { rows: blocker === 'installation-booked' ? [{ field_visit_id: 123 }] : [] };
+      // DEC-023 D4: the created installation task's visit attempts.
+      if (sql.startsWith('SELECT vt.id, vt.field_visit_id')) {
+        return { rows: blocker === 'installation-booked'
+          ? [{ id: 5, field_visit_id: 123, has_result: false, own_visit_id: null }] : [] };
       }
       if (sql.startsWith('SELECT end_at FROM device_possession_log')) return { rows: [{ end_at: null }] };
       if (sql.startsWith('SELECT end_at::text FROM device_possession_log')) {

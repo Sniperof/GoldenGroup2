@@ -1931,6 +1931,12 @@ export const api = {
       request<unknown>(`/open-tasks/${id}/office-golden-offer/${resultId}/reverse`, {
         method: 'POST', body: JSON.stringify({ reason }),
       }),
+    recordOfficeDemo: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-demo`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeDemo: (id: number, resultId: number, reason: string) =>
+      request<unknown>(`/open-tasks/${id}/office-demo/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      }),
     reverseOfficeDelivery: (id: number, resultId: number, reason: string) =>
       request<unknown>(`/open-tasks/${id}/office-delivery/${resultId}/reverse`, {
         method: 'POST', body: JSON.stringify({ reason }),
@@ -2403,6 +2409,23 @@ export const api = {
       request<{ success: boolean }>(
         `/field-visits/${id}/reopen`,
         { method: 'POST', body: JSON.stringify({ reason }) },
+      ),
+    /** DEC-023 D1/D2: the results «تراجع من هنا» will revert, newest first. */
+    revertChain: (visitId: number, visitTaskId: number) =>
+      request<{ chain: Array<{ visitTaskId: number; taskType: string; label: string | null; resultId: number; revertible: boolean }> }>(
+        `/field-visits/${visitId}/tasks/${visitTaskId}/revert-chain`,
+      ),
+    /** DEC-023: «تراجع من هنا» — revert a task result (and its chain) of a completed visit. */
+    revertTaskResult: (visitId: number, visitTaskId: number, reason: string) =>
+      request<{ success: boolean; visitTaskResultId: number; operationId?: number; editSessionId: number }>(
+        `/field-visits/${visitId}/tasks/${visitTaskId}/revert`,
+        { method: 'POST', body: JSON.stringify({ reason }) },
+      ),
+    /** DEC-023 D6: leave edit mode once every task has a result again. */
+    finishEditSession: (visitId: number) =>
+      request<{ success: boolean }>(
+        `/field-visits/${visitId}/edit-session/finish`,
+        { method: 'POST', body: JSON.stringify({}) },
       ),
     /** DEC-006 D38: visits with active escalation alerts (scoped to caller's branch). */
     escalationAlerts: () => request<{

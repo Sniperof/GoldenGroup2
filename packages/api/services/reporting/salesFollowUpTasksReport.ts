@@ -186,7 +186,7 @@ export function buildSalesFollowUpTasksQuery(
              ${options.includeTotalRows === false ? '' : ', COUNT(*) OVER()::int AS "totalRows"'}
         FROM visit_tasks vt
         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        JOIN visit_task_results result ON result.visit_task_id = vt.id
+        JOIN visit_task_results result ON result.visit_task_id = vt.id AND result.reverted_at IS NULL
         JOIN clients customer ON customer.id = fv.client_id
         JOIN branches branch ON branch.id = fv.branch_id
         LEFT JOIN task_type_config config ON config.task_type = vt.task_type
@@ -284,7 +284,7 @@ export async function getSalesFollowUpFilterOptions(access: TabularReportAccess)
     // reads exactly as the value they saw in the table.
     pool.query(
       `SELECT DISTINCT result.final_decision AS value, ${TASK_RESULT_LABEL_SQL} AS label ${base}
-       JOIN visit_task_results result ON result.visit_task_id = vt.id
+       JOIN visit_task_results result ON result.visit_task_id = vt.id AND result.reverted_at IS NULL
        ${where} AND vt.status = 'completed' AND result.final_decision IS NOT NULL
        ORDER BY label`, params,
     ),

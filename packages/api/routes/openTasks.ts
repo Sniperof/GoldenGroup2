@@ -16,8 +16,9 @@ import { requirePermission, getOrBuildAuthContext } from '../middleware/permissi
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
 import { CollectionReversalError, loadReversalTarget, reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../services/collectionReversal.js';
-import { applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyOfferResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { applyOfficeDeviceDemoResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyOfferResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
 import { GoldenOfferReversalError, reverseOfficeGoldenOffer } from '../services/goldenOfferReversal.js';
+import { DeviceDemoReversalError, reverseOfficeDeviceDemo } from '../services/deviceDemoReversal.js';
 import { GoldenCardReversalError, reverseOfficeGoldenCardDelivery } from '../services/goldenCardDeliveryReversal.js';
 import { GiftDeliveryReversalError, reverseOfficeGiftDelivery } from '../services/giftDeliveryReversal.js';
 import { canRecordOfficeCollection, canRecordOfficeTaskResult, canReverseOfficeCollection } from '../policies/officeCollectionPolicy.js';
@@ -239,7 +240,7 @@ const TASK_LAST_ATTEMPT_LATERAL = `
              vtr.final_decision, vtr.closed_at, vtr.execution_channel::text AS channel
         FROM visit_tasks vt
         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        WHERE vt.source_open_task_id = ot.id AND vtr.reverted_at IS NULL
       UNION ALL
       SELECT NULL::bigint, NULL::bigint, r.closed_at::date, to_char(r.closed_at, 'HH24:MI')::varchar,
@@ -253,9 +254,13 @@ const TASK_LAST_ATTEMPT_LATERAL = `
 
 const TASK_ATTEMPTS_COUNT_LATERAL = `
   LEFT JOIN LATERAL (
+    -- A visit is one attempt whatever its results; an office result is its own
+    -- attempt unless it was reverted. A reverted result stays visible in the
+    -- attempts list but is not counted (owner rule 2026-11-29, visit and office).
     SELECT ((SELECT COUNT(*) FROM visit_tasks vt WHERE vt.source_open_task_id = ot.id)
           + (SELECT COUNT(*) FROM visit_task_results r
-              WHERE r.open_task_id = ot.id AND r.execution_channel <> 'field_visit'))::int AS count
+              WHERE r.open_task_id = ot.id AND r.execution_channel <> 'field_visit'
+                AND r.reverted_at IS NULL))::int AS count
   ) attempts_agg ON true`;
 
 const OPEN_TASK_SELECT = `
@@ -357,7 +362,7 @@ const OPEN_TASK_SELECT = `
       vt.id AS visit_task_id
     FROM visit_tasks vt
     JOIN field_visits fv ON fv.id = vt.field_visit_id
-    LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+    LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
     WHERE vt.source_open_task_id = ot.id
       AND vt.status <> 'cancelled'
       AND fv.status IN ('scheduled', 'in_progress', 'ended')
@@ -1561,7 +1566,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     const { rows: disconnectionRows } = await pool.query(
       `SELECT vtr.id
          FROM visit_tasks vt
-         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.task_type = 'device_disconnection'
           AND vt.source_open_task_id IN (
             SELECT id FROM open_tasks WHERE device_id = $1 AND task_type = 'device_disconnection'
@@ -1625,7 +1630,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
       `SELECT ot.id
          FROM open_tasks ot
          JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
-         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
          JOIN visit_task_device_retrieval_results rr ON rr.visit_task_result_id = vtr.id
         WHERE ot.device_id = $1
           AND ot.task_type = 'device_retrieval'
@@ -1669,7 +1674,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     const { rows: disconnectionRows } = await pool.query(
       `SELECT vtr.id
          FROM visit_tasks vt
-         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.task_type = 'device_disconnection'
           AND vt.source_open_task_id IN (
             SELECT id FROM open_tasks WHERE device_id = $1 AND task_type = 'device_disconnection'
@@ -2271,7 +2276,7 @@ router.get('/client/:clientId/collectable-installments', requirePermission('open
        LEFT JOIN LATERAL (
          SELECT vtr.final_decision, vtr.closed_at
            FROM visit_tasks vt
-           JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+           JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
           WHERE vt.source_open_task_id = last_task.id
           ORDER BY vtr.closed_at DESC
           LIMIT 1
@@ -2304,7 +2309,7 @@ router.get('/client/:clientId/collectable-installments', requirePermission('open
        ) last_task ON TRUE
        LEFT JOIN LATERAL (
          SELECT vtr.final_decision, vtr.closed_at
-           FROM visit_tasks vt JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+           FROM visit_tasks vt JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
           WHERE vt.source_open_task_id = last_task.id
           ORDER BY vtr.closed_at DESC LIMIT 1
        ) last_result ON TRUE`;
@@ -2545,7 +2550,7 @@ router.get('/client/:clientId', requirePermission('clients.visits.view', 'open_t
          vt.id AS visit_task_id
        FROM visit_tasks vt
        JOIN field_visits fv ON fv.id = vt.field_visit_id
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        WHERE vt.source_open_task_id = ot.id
          AND vt.status <> 'cancelled'
          AND fv.status IN ('scheduled', 'in_progress', 'ended')
@@ -2802,7 +2807,7 @@ function buildTaskRowsSelectFrom(hasDeliveryAddressColumn: boolean): string {
                fv.customer_snapshot, fv.team_snapshot
         FROM visit_tasks vt
         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+        LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.source_open_task_id = ot.id
           AND fv.status IN ('scheduled', 'in_progress', 'ended')
           AND vtr.final_decision IS NULL
@@ -3001,7 +3006,7 @@ router.get('/my-customers', requirePermission('tasks.my_customers.view'), async 
       const path2ActiveClause = `EXISTS (
         SELECT 1 FROM visit_tasks vt2
         JOIN field_visits fv2 ON fv2.id = vt2.field_visit_id
-        LEFT JOIN visit_task_results vtr2 ON vtr2.visit_task_id = vt2.id
+        LEFT JOIN visit_task_results vtr2 ON vtr2.visit_task_id = vt2.id AND vtr2.reverted_at IS NULL
         WHERE vt2.source_open_task_id = ot.id
           AND fv2.status IN ('scheduled', 'in_progress', 'ended')
           AND vtr2.final_decision IS NULL
@@ -3617,6 +3622,55 @@ router.post('/:id/office-golden-offer/:resultId/reverse', requirePermission('tas
   }
 });
 
+// DEC-027 D9: device demo in the office (showroom).
+router.post('/:id/office-demo', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeDeviceDemoResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office demo failed', error);
+    return res.status(500).json({ error: 'فشل تسجيل العرض من المكتب' });
+  }
+});
+
+router.post('/:id/office-demo/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
+    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  }
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const result = await reverseOfficeDeviceDemo(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof DeviceDemoReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office demo reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن العرض' });
+  } finally {
+    db.release();
+  }
+});
+
 router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);
@@ -3706,7 +3760,7 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
           vtdr.contract_id          AS "contractId"
         FROM visit_tasks vt
         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         LEFT JOIN visit_task_device_demo_results vtdr ON vtdr.visit_task_result_id = vtr.id
         LEFT JOIN employees closer ON closer.id = vtdr.closed_by_employee_id
         WHERE vt.source_open_task_id = $1
@@ -3949,6 +4003,33 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
       };
     }
 
+    // DEC-027 D9: device demo in the office.
+    if ((taskData as any).taskType === 'device_demo') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeDemo = {
+        canRecord: allowed,
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
     res.json(taskData);
   } catch (err: any) {
     console.error('[open-tasks] GET /:id error:', err);
@@ -4112,7 +4193,7 @@ router.patch('/:id', requirePermission('open_tasks.edit'), async (req, res) => {
            SELECT 1
              FROM visit_tasks vt
              JOIN field_visits fv ON fv.id = vt.field_visit_id
-             LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+             LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
             WHERE vt.source_open_task_id = $1
               AND fv.status IN ('scheduled', 'in_progress', 'ended')
               AND vtr.final_decision IS NULL
@@ -4284,7 +4365,7 @@ async function maybeCompleteFieldVisit(db: Queryable, fieldVisitId: bigint | str
        AND fv.status != 'completed'
        AND NOT EXISTS (
          SELECT 1 FROM visit_tasks vt
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
          WHERE vt.field_visit_id = fv.id
            AND vtr.id IS NULL
        )`,
@@ -4453,7 +4534,7 @@ router.get('/:id/emergency-result', requirePermission('open_tasks.view'), async 
          ON vt.field_visit_id = fv.id
          AND vt.source_legacy_type = 'open_task'
          AND vt.source_legacy_id = $1::text
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        LEFT JOIN visit_task_emergency_technical_states ts ON ts.visit_task_result_id = vtr.id
        LEFT JOIN visit_task_emergency_financials ef ON ef.visit_task_result_id = vtr.id
        WHERE fv.source_legacy_type = 'open_task'
@@ -5694,20 +5775,21 @@ router.get('/:id/attempts', requirePermission('open_tasks.view'), async (req, re
            COALESCE(fv.scheduled_date::timestamptz, vt.created_at) AS sort_at
          FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
          LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
          WHERE vt.source_open_task_id = $1
          UNION ALL
          SELECT
-           r.execution_channel::text, r.id, NULL, 'completed', NULL, r.created_at,
-           NULL, r.closed_at::date, to_char(r.closed_at, 'HH24:MI')::varchar, NULL,
+           r.execution_channel::text, r.id, r.visit_task_id, 'completed', NULL, r.created_at,
+           (SELECT vt.field_visit_id FROM visit_tasks vt WHERE vt.id = r.visit_task_id), r.closed_at::date, to_char(r.closed_at, 'HH24:MI')::varchar, NULL,
            ttc.arabic_label, r.final_decision, r.reason_code, r.closing_notes, r.closed_at,
            r.reverted_at, u.name, r.closed_at
          FROM visit_task_results r
          JOIN open_tasks ot ON ot.id = r.open_task_id
          LEFT JOIN task_type_config ttc ON ttc.task_type = ot.task_type
          LEFT JOIN hr_users u ON u.id = r.closed_by
-         WHERE r.open_task_id = $1 AND r.execution_channel <> 'field_visit'
+         -- A reverted visit result is listed on its own, unnumbered (DEC-027 D3).
+         WHERE r.open_task_id = $1 AND (r.execution_channel <> 'field_visit' OR r.reverted_at IS NOT NULL)
        ) attempt
        ORDER BY sort_at ASC NULLS LAST, "createdAt" ASC`,
       [id],

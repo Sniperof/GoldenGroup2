@@ -74,9 +74,11 @@ export async function checkAndCompleteVisit(
     const { rows: pendingTasks } = await client.query<{ pending: number }>(
       `SELECT COUNT(*)::int AS pending
          FROM visit_tasks vt
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.field_visit_id = $1
-          AND (vtr.id IS NULL OR vtr.final_decision IS NULL)`,
+          AND (vtr.id IS NULL OR vtr.final_decision IS NULL)
+          -- A task released by a revert left the visit (DEC-023 D4).
+          AND NOT (vt.status = 'cancelled' AND vtr.id IS NULL)`,
       [visitId],
     );
     const pendingTaskCount = Number(pendingTasks[0]?.pending ?? 0);
@@ -112,6 +114,8 @@ export async function checkAndCompleteVisit(
           SET status     = 'completed',
               closed_by  = COALESCE(closed_by, $2),
               closed_at  = COALESCE(closed_at, NOW()),
+              -- DEC-023 D8: the edit window counts from the first completion only.
+              completed_at = COALESCE(completed_at, NOW()),
               updated_at = NOW()
         WHERE id = $1`,
       [visitId, closedByUserId],

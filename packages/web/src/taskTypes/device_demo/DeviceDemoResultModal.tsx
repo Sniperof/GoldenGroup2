@@ -10,7 +10,10 @@ import { api } from '../../lib/api';
 import MarketingVisitOutcomeModal from '../../components/marketing-visits/MarketingVisitOutcomeModal';
 
 interface Props {
-  visitId: number;
+  /** Null in office mode (DEC-027 D9). */
+  visitId: number | null;
+  /** Office mode: the not-started visit the user agreed to detach the task from. */
+  confirmedVisitId?: number | null;
   taskId: number;
   visit?: any | null;
   task?: any | null;
@@ -114,7 +117,7 @@ function buildWizardTask(taskId: number, task: any | null | undefined, preOffers
   } as MarketingVisitTask;
 }
 
-function buildWizardVisit(visitId: number, visit: any | null | undefined, task: any | null | undefined): MarketingVisit {
+function buildWizardVisit(visitId: number | null, visit: any | null | undefined, task: any | null | undefined): MarketingVisit {
   const clientId = toNumber(visit?.client_id ?? visit?.clientId ?? task?.clientId) ?? 0;
   const requestedDeviceModelId = toNumber(
     visit?.requestedDeviceModelId ??
@@ -124,7 +127,7 @@ function buildWizardVisit(visitId: number, visit: any | null | undefined, task: 
   );
 
   return {
-    id: String(visitId),
+    id: visitId == null ? 'office' : String(visitId),
     branchId: toNumber(visit?.branch_id ?? visit?.branchId ?? task?.branchId) ?? 0,
     clientId,
     visitType: 'marketing' as any,
@@ -267,7 +270,10 @@ export default function DeviceDemoResultModal({
   preOffers = [],
   onClose,
   onSaved,
+  confirmedVisitId = null,
 }: Props) {
+  const office = visitId == null;
+  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [deviceModels, setDeviceModels] = useState<DeviceModel[]>([]);
   const [saving, setSaving] = useState(false);
@@ -302,10 +308,15 @@ export default function DeviceDemoResultModal({
       return;
     }
 
+    if (office && !['offer_presented', 'device_sold'].includes(body.final_decision)) {
+      setError('العرض الفني من المكتب يقبل تقديم العروض أو البيع المباشر فقط');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
-      await api.fieldVisits.recordTaskResult(visitId, taskId, body);
+      if (office) await api.openTasks.recordOfficeDemo(taskId, { ...body, submissionKey, confirmedVisitId });
+      else await api.fieldVisits.recordTaskResult(visitId, taskId, body);
       onSaved();
     } catch (err: any) {
       setError(err?.message ?? 'فشل تسجيل النتيجة');
@@ -325,6 +336,7 @@ export default function DeviceDemoResultModal({
       error={error}
       onClose={onClose}
       onSubmit={handleSubmit}
+      allowedOutcomes={office ? ['offer_presented', 'device_sold'] : undefined}
     />
   );
 }

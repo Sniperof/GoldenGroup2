@@ -1018,7 +1018,7 @@ router.get(
             NULL::jsonb AS discount_info,
             NULL::text AS notes
           FROM visit_task_emergency_parts_used vtepu
-          JOIN visit_task_results vtr ON vtr.id = vtepu.visit_task_result_id
+          JOIN visit_task_results vtr ON vtr.id = vtepu.visit_task_result_id AND vtr.reverted_at IS NULL
           JOIN visit_tasks vt ON vt.id = vtr.visit_task_id
           LEFT JOIN emergency_result_parts erp
             ON erp.open_task_id = vt.source_open_task_id
@@ -1174,7 +1174,7 @@ router.get(
           JOIN open_tasks ot ON ot.id = erp.open_task_id
           JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
           JOIN field_visits fv ON fv.id = vt.field_visit_id
-          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
           LEFT JOIN contracts c ON c.id = ot.contract_id
           WHERE fv.client_id = $1
             AND erp.placement_state = 'customer_stock'

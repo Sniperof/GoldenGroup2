@@ -61,14 +61,14 @@ export async function getEmergencyDirectWorkshopRetrieval(
             dr.customer_acknowledged AS "customerAcknowledged"
        FROM open_tasks ret
        JOIN visit_tasks vt ON vt.source_open_task_id = ret.id
-       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        JOIN visit_task_device_retrieval_results rr ON rr.visit_task_result_id = vtr.id
        JOIN open_tasks dis
          ON dis.source_context_type = ret.source_context_type
         AND dis.source_context_id = ret.source_context_id
         AND dis.task_type = 'device_disconnection'
        JOIN visit_tasks dvt ON dvt.source_open_task_id = dis.id
-       JOIN visit_task_results dvtr ON dvtr.visit_task_id = dvt.id
+       JOIN visit_task_results dvtr ON dvtr.visit_task_id = dvt.id AND dvtr.reverted_at IS NULL
        JOIN visit_task_device_disconnection_results dr ON dr.visit_task_result_id = dvtr.id
       WHERE ret.task_type = 'device_retrieval'
         AND ret.source_context_type = 'emergency_maintenance'

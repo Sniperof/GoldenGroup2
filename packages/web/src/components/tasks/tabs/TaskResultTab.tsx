@@ -93,6 +93,10 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
   const effectiveHasResult = hasResult || Boolean(supersession) || cancelledBeforeScheduling || Boolean(attemptDecision);
 
   const officeResult = officeResultOf(task) && lastAttempt?.channel === 'office' ? officeResultOf(task) : null;
+  // A reverted office result is shown but not numbered: it is not an execution
+  // attempt (owner rule 2026-11-29, visit and office).
+  let counted = 0;
+  const attemptNumbers = attempts.map((at: any) => (at.revertedAt ? 0 : ++counted));
   const channel = lastAttempt?.channel ?? (lastAttempt ? 'field_visit' : null);
   const executor: string | null = officeResult?.recordedBy
     ?? detail?.closedByEmployeeName
@@ -204,16 +208,19 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
               const reverted = Boolean(at.revertedAt);
               const cancelled = !office && (at.visitStatus === 'cancelled' || at.visitTaskStatus === 'cancelled');
               const faded = reverted || cancelled;
-              const vs = office
-                ? (reverted ? { label: 'تم التراجع عنها', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
-                  : { label: at.channel === 'office' ? 'من المكتب' : 'من الزبون نفسه', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' })
+              const vs = reverted
+                ? { label: 'تم التراجع عنها', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
+                : office
+                ? { label: at.channel === 'office' ? 'من المكتب' : 'من الزبون نفسه', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
                 : VISIT_STATUS_LABELS[at.visitStatus] ?? { label: at.visitStatus, cls: 'bg-slate-100 text-slate-600 border-slate-200' };
               const decision = at.finalDecision ? taskDecisionLabel(at.finalDecision, taskType) : null;
-              const Icon = office ? (reverted ? RotateCcw : Store) : Footprints;
+              const Icon = reverted ? RotateCcw : office ? Store : Footprints;
               const card = (
                 <div className={`flex-1 rounded-xl border border-slate-100 bg-white p-3.5 shadow-sm transition-colors ${office ? '' : 'group-hover:border-sky-200 group-hover:bg-sky-50/30'}`}>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-slate-800">المحاولة {idx + 1}</span>
+                    <span className="text-sm font-bold text-slate-800">
+                      {reverted ? 'نتيجة متراجَع عنها' : `المحاولة ${attemptNumbers[idx]}`}
+                    </span>
                     {at.arabicLabel && <span className="text-xs text-slate-400">· {at.arabicLabel}</span>}
                     <Chip tone={vs.cls}>{vs.label}</Chip>
                     {!office && at.visitId && <span className="text-xs text-slate-400">زيارة #{at.visitId}</span>}

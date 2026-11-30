@@ -235,7 +235,7 @@ export function buildDepartmentResultsQuery(
                COUNT(result.id)::int AS executed_demos
           FROM visit_tasks task
           JOIN field_visits visit ON visit.id = task.field_visit_id
-          LEFT JOIN visit_task_results result ON result.visit_task_id = task.id
+          LEFT JOIN visit_task_results result ON result.visit_task_id = task.id AND result.reverted_at IS NULL
           LEFT JOIN employees performer ON performer.id = ${VISIT_SUPERVISOR_ID_SQL}
          WHERE task.task_type = 'device_demo'
            AND visit.branch_id = row.branch_id
@@ -288,7 +288,7 @@ export function buildDepartmentResultsQuery(
         SELECT COUNT(*)::int AS periodic_done
           FROM open_tasks task
           JOIN visit_tasks visit_task ON visit_task.source_open_task_id = task.id
-          JOIN visit_task_results result ON result.visit_task_id = visit_task.id
+          JOIN visit_task_results result ON result.visit_task_id = visit_task.id AND result.reverted_at IS NULL
           JOIN field_visits visit ON visit.id = visit_task.field_visit_id
           LEFT JOIN employees performer
                  ON performer.id = COALESCE(${VISIT_TECHNICIAN_ID_SQL}, ${VISIT_SUPERVISOR_ID_SQL})

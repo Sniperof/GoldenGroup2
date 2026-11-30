@@ -61,7 +61,7 @@ export async function loadDeviceOverview(
       `SELECT MAX(r.closed_at) AS at
          FROM open_tasks ot
          JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
-         JOIN visit_task_results r ON r.visit_task_id = vt.id
+         JOIN visit_task_results r ON r.visit_task_id = vt.id AND r.reverted_at IS NULL
         WHERE ot.device_id = $1 AND ot.task_type = 'periodic_maintenance'
           AND r.final_decision NOT IN ('cancelled', 'rescheduled', 'reschedule')`,
       [id],

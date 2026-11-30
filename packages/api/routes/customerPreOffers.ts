@@ -112,7 +112,7 @@ router.get(
       LEFT JOIN customer_device_pre_offers linked_spo ON linked_spo.id = po.source_customer_pre_offer_id
 
       LEFT JOIN latest_visit lv ON lv.open_task_id = ot.id
-      LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = lv.visit_task_id
+      LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = lv.visit_task_id AND vtr.reverted_at IS NULL
       LEFT JOIN visit_task_device_demo_results vtddr ON vtddr.visit_task_result_id = vtr.id
       LEFT JOIN employees visit_closer ON visit_closer.id = vtr.closed_by
       LEFT JOIN contracts c ON c.id = vtddr.contract_id

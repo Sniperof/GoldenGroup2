@@ -16,6 +16,11 @@
 
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
+import {
+  cancelCreatedTaskAttempts, createdTaskBlockerMessage, findLaterAttempt, inspectCreatedTask, isVisitRevert,
+  RELEASABLE_CREATED_TASK_STATUSES, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
+  revertChannelParams, type ResultRevertTarget,
+} from './resultRevertChannel.js';
 
 export class DeliveryReversalError extends Error {
   status: number;
@@ -58,7 +63,7 @@ const same = (a: unknown, b: unknown) => String(a ?? '') === String(b ?? '');
 export async function reverseOfficeDeviceDelivery(
   db: PoolClient,
   openTaskId: number,
-  context: OfficeDeliveryReversalContext,
+  context: ResultRevertTarget,
   reason: string,
   userId: number,
 ): Promise<DeliveryReversalResult> {
@@ -77,16 +82,16 @@ export async function reverseOfficeDeviceDelivery(
        JOIN clients c ON c.id = ot.client_id
        JOIN visit_task_results r ON r.open_task_id = ot.id
       WHERE ot.id = $1 AND r.id = $2 AND ot.task_type = 'device_delivery'
-        AND r.execution_channel = 'office'
+        AND r.execution_channel = $4 AND ($5::bigint IS NULL OR r.visit_task_id = $5)
       FOR SHARE OF c`,
-    [openTaskId, context.resultId, windowHours],
+    [openTaskId, context.resultId, windowHours, ...revertChannelParams(context)],
   );
   if (!t) throw new DeliveryReversalError('لا توجد نتيجة تسليم من المقر بهذا الرقم على المهمة', 404);
-  if (!t.branch_id || Number(t.branch_id) !== Number(t.client_branch_id) || !context.authorizeBranch(Number(t.branch_id))) {
+  if (!t.branch_id || (!isVisitRevert(context) && Number(t.branch_id) !== Number(t.client_branch_id)) || !context.authorizeBranch(Number(t.branch_id))) {
     throw new DeliveryReversalError('ليست لديك صلاحية التراجع عن تسليم المقر في هذا الفرع', 403);
   }
   if (t.reverted_at) throw new DeliveryReversalError('تم التراجع عن هذا التسليم سابقاً', 409);
-  if (t.correction_expired) throw new DeliveryReversalError('انتهت مهلة تصحيح نتيجة المكتب', 409);
+  if (!isVisitRevert(context) && t.correction_expired) throw new DeliveryReversalError('انتهت مهلة تصحيح نتيجة المكتب', 409);
   // Two reversals cannot race.
   await db.query('SELECT id FROM visit_task_results WHERE id = $1 FOR UPDATE', [t.result_id]);
   const { rows: [again] } = await db.query('SELECT reverted_at FROM visit_task_results WHERE id = $1', [t.result_id]);
@@ -100,7 +105,7 @@ export async function reverseOfficeDeviceDelivery(
     [resultId],
   );
   const effects = journal?.payload;
-  if (!effects || effects.visitTask !== null || effects.openTask?.id !== openTaskId
+  if (!effects || !journalMatchesTarget(effects, context) || effects.openTask?.id !== openTaskId
       || effects.device?.id !== Number(t.device_id)) {
     throw new DeliveryReversalError('لا يوجد سجل آثار مكتمل للتراجع عن هذا التسليم', 409);
   }
@@ -111,14 +116,7 @@ export async function reverseOfficeDeviceDelivery(
       || !same(after.cancellation_reason, t.cancellation_reason)) {
     throw new DeliveryReversalError('تغيّرت حالة المهمة منذ التسليم', 409);
   }
-  const { rows: [laterAttempt] } = await db.query(
-    `SELECT vt.field_visit_id FROM visit_tasks vt
-       JOIN field_visits fv ON fv.id = vt.field_visit_id
-      WHERE vt.source_open_task_id = $1 AND vt.status <> 'cancelled' AND fv.status <> 'cancelled'
-        AND (fv.status IN ('scheduled', 'in_progress', 'ended') OR vt.created_at >= $2)
-      ORDER BY vt.id LIMIT 1`,
-    [openTaskId, t.created_at],
-  );
+  const laterAttempt = await findLaterAttempt(db, openTaskId, context, t.created_at);
   if (laterAttempt) {
     throw new DeliveryReversalError(`لا يمكن التراجع لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`, 409);
   }
@@ -138,28 +136,31 @@ export async function reverseOfficeDeviceDelivery(
        LEFT JOIN visit_tasks vt ON vt.id = r.visit_task_id
        JOIN open_tasks ot ON ot.id = COALESCE(r.open_task_id, vt.source_open_task_id)
       WHERE ot.device_id = $1 AND r.id <> $2 AND r.reverted_at IS NULL
-        AND (r.created_at, r.id) > ($3::timestamptz, $2::bigint)
+        AND (r.created_at, r.id) > ((SELECT created_at FROM visit_task_results WHERE id = $2), $2::bigint)
       ORDER BY r.id LIMIT 1`,
-    [effects.device.id, resultId, t.created_at],
+    [effects.device.id, resultId],
   );
   if (laterResult) {
     throw new DeliveryReversalError(`سُجّلت نتيجة لاحقة #${laterResult.id} على الجهاز نفسه`, 409);
   }
 
   const installationTaskId = effects.createdInstallationTaskId ?? null;
+  let installationAttemptIds: number[] = [];
+  let installationStatus = 'open';
   if (installationTaskId != null) {
     const { rows: [installation] } = await db.query(
       'SELECT status, source_context_type, source_context_id FROM open_tasks WHERE id = $1 FOR UPDATE',
       [installationTaskId],
     );
-    const { rows: [booked] } = await db.query(
-      `SELECT field_visit_id FROM visit_tasks WHERE source_open_task_id = $1 AND status <> 'cancelled' ORDER BY id LIMIT 1`,
-      [installationTaskId],
-    );
-    if (booked) {
-      throw new DeliveryReversalError(`لا يمكن التراجع لأن مهمة التركيب #${installationTaskId} دخلت الزيارة #${booked.field_visit_id}`, 409);
+    // D4: waiting in this same visit → it leaves with the revert.
+    const created = await inspectCreatedTask(db, installationTaskId, context);
+    if (created.blocker) {
+      throw new DeliveryReversalError(createdTaskBlockerMessage('مهمة التركيب', installationTaskId, created.blocker), 409);
     }
-    if (!installation || installation.status !== 'open' || installation.source_context_type !== 'device_delivery'
+    installationAttemptIds = created.attemptIds;
+    installationStatus = String(installation?.status ?? '');
+    const allowed = installationAttemptIds.length > 0 ? RELEASABLE_CREATED_TASK_STATUSES : ['open'];
+    if (!installation || !allowed.includes(installationStatus) || installation.source_context_type !== 'device_delivery'
         || Number(installation.source_context_id) !== openTaskId) {
       throw new DeliveryReversalError(`لا يمكن التراجع لأن مهمة التركيب #${installationTaskId} تغيّرت`, 409);
     }
@@ -228,28 +229,28 @@ export async function reverseOfficeDeviceDelivery(
 
   let cancelledInstallationTaskId: number | null = null;
   if (installationTaskId != null) {
+    await cancelCreatedTaskAttempts(db, installationAttemptIds);
     const { rows: [cancelled] } = await db.query(
       `UPDATE open_tasks SET status = 'cancelled', cancellation_reason = 'delivery_reversed', updated_at = NOW()
-        WHERE id = $1 AND status = 'open' RETURNING id`,
-      [installationTaskId],
+        WHERE id = $1 AND status = $2 RETURNING id`,
+      [installationTaskId, installationStatus],
     );
     if (cancelled) {
       cancelledInstallationTaskId = installationTaskId;
       await db.query(
         `INSERT INTO task_activity_log (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, context, created_at)
-         VALUES ($1, 'status_change', $2, 'open', 'cancelled', $3, $4, 'result_revert', NOW())`,
+         VALUES ($1, 'status_change', $2, $5, 'cancelled', $3, $4, 'result_revert', NOW())`,
         [installationTaskId, userId,
          `أُلغيت لأن التسليم الذي أنشأها أُلغي على المهمة #${openTaskId}، عملية تراجع #${operationId}. السبب: ${why}`,
-         operationId],
+         operationId, installationStatus],
       );
     }
   }
 
   // The task waits again. A detached appointment may have released its slot.
   const previous = effects.openTask.before;
-  const newStatus = effects.detachedBooking
-    ? (previous.last_waiting_status === 'needs_follow_up' ? 'needs_follow_up' : 'open')
-    : previous.status;
+  const newStatus = restoredTaskStatus(effects);
+  await restoreVisitAttempt(db, openTaskId, effects, context);
   await db.query(
     `UPDATE open_tasks SET status = $2, last_waiting_status = $3, cancellation_reason = $4, updated_at = NOW()
       WHERE id = $1`,

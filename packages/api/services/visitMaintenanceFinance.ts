@@ -91,7 +91,7 @@ export async function loadVisitMaintenanceFinance(
               CASE WHEN p.old_part_removed IS FALSE THEN NULL ELSE 'replaced' END AS execution_status,
               NULL::text AS customer_decision
          FROM visit_task_emergency_parts_used p
-         JOIN visit_task_results r ON r.id = p.visit_task_result_id
+         JOIN visit_task_results r ON r.id = p.visit_task_result_id AND r.reverted_at IS NULL
         WHERE r.visit_task_id = ANY($1::bigint[])
         ORDER BY p.id`,
       [vtIds],
@@ -99,7 +99,7 @@ export async function loadVisitMaintenanceFinance(
     db.query(
       `SELECT r.visit_task_id, f.total_cost, f.collected_amount, f.payment_method
          FROM visit_task_emergency_financials f
-         JOIN visit_task_results r ON r.id = f.visit_task_result_id
+         JOIN visit_task_results r ON r.id = f.visit_task_result_id AND r.reverted_at IS NULL
         WHERE r.visit_task_id = ANY($1::bigint[])`,
       [vtIds],
     ),

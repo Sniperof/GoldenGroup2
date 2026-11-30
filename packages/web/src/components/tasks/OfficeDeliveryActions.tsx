@@ -1,7 +1,7 @@
 // DEC-027: office results on the task page — the header button (D10) and,
 // under an office result, its revert inside the edit window (§3.5).
 // Serves «تسليم من المقر» (device delivery), gift delivery and VIP card delivery from the office.
-import { useState, type ComponentType } from 'react';
+import { useMemo, useState, type ComponentType } from 'react';
 import { RotateCcw, Store } from '../ui/icons';
 import { api } from '../../lib/api';
 import { confirmDialog } from '../../lib/dialogs';
@@ -12,6 +12,7 @@ import DeviceDeliveryResultModal from '../../taskTypes/device_delivery/DeviceDel
 import GiftDeliveryResultModal from '../../taskTypes/gift_delivery/GiftDeliveryResultModal';
 import GoldenWarrantyCardDeliveryModal from '../../taskTypes/golden_warranty_card_delivery/GoldenWarrantyCardDeliveryModal';
 import GoldenWarrantyOfferModal from '../../taskTypes/golden_warranty_offer/GoldenWarrantyOfferModal';
+import DeviceDemoResultModal from '../../taskTypes/device_demo/DeviceDemoResultModal';
 
 type OfficeModal = ComponentType<{
   visitId: null;
@@ -177,5 +178,24 @@ export function OfficeOfferResult({ task }: { task: any }) {
       detail={ids.length ? `الكفالات المنشأة: ${ids.map(id => `#${id}`).join('، ')}` : null}
       confirmMessage="تأكيد التراجع عن تفعيل الكفالة؟ تُلغى الكفالة وأقساطها ومهام تحصيلها، وتُعكس دفعاتها بقيد مرتجع، وتُحسم استحقاقاتها من الدفتر. لا يُحذف شيء."
       reverse={reason => api.openTasks.reverseOfficeGoldenOffer(Number(task.id), result.id, reason)} />
+  );
+}
+
+// ── Device demo in the office (showroom) ───────────────────────────────────
+export function OfficeDemoButton({ task, preOffers }: { task: any; preOffers: any[] }) {
+  // Stable across renders, or the wizard would remount and lose what was typed.
+  const Modal = useMemo(
+    () => ((props: any) => <DeviceDemoResultModal {...props} preOffers={preOffers} />) as OfficeModal,
+    [preOffers],
+  );
+  return <OfficeRecordButton task={task} office={task.officeDemo} label="تسجيل العرض من المكتب" Modal={Modal} />;
+}
+
+export function OfficeDemoResult({ task }: { task: any }) {
+  const result = task.officeDemo?.result;
+  return (
+    <OfficeResultCard task={task} result={result} title="العرض الفني من المكتب" revertLabel="التراجع عن النتيجة"
+      confirmMessage="تأكيد التراجع عن نتيجة العرض؟ تعود عروض المهمة والزبون إلى ما كانت عليه، وتُحذف العروض التي أنشأتها النتيجة."
+      reverse={reason => api.openTasks.reverseOfficeDemo(Number(task.id), result.id, reason)} />
   );
 }

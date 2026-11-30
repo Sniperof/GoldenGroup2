@@ -431,7 +431,7 @@ export function buildDailyWorkSalesFileQuery(
                   LEFT JOIN LATERAL (
                     SELECT result.closed_at
                       FROM visit_tasks task
-                      JOIN visit_task_results result ON result.visit_task_id = task.id
+                      JOIN visit_task_results result ON result.visit_task_id = task.id AND result.reverted_at IS NULL
                      WHERE task.source_open_task_id = record.delivery_task_id
                      ORDER BY result.closed_at DESC NULLS LAST, task.id DESC
                      LIMIT 1
@@ -453,7 +453,7 @@ export function buildDailyWorkSalesFileQuery(
         SELECT technician.name AS technician_name,
                COALESCE(telemarketer_employee.name, telemarketer_user.name) AS telemarketer_name
           FROM visit_task_device_demo_results demo
-          JOIN visit_task_results demo_result ON demo_result.id = demo.visit_task_result_id
+          JOIN visit_task_results demo_result ON demo_result.id = demo.visit_task_result_id AND demo_result.reverted_at IS NULL
           JOIN visit_tasks demo_task ON demo_task.id = demo_result.visit_task_id
           JOIN field_visits visit ON visit.id = demo_task.field_visit_id
           LEFT JOIN employees technician ON technician.id = ${VISIT_TECHNICIAN_ID_SQL}
@@ -469,7 +469,7 @@ export function buildDailyWorkSalesFileQuery(
           FROM open_tasks installation_task
           JOIN visit_tasks installation_visit_task ON installation_visit_task.source_open_task_id = installation_task.id
           JOIN field_visits visit ON visit.id = installation_visit_task.field_visit_id
-          LEFT JOIN visit_task_results installation_result ON installation_result.visit_task_id = installation_visit_task.id
+          LEFT JOIN visit_task_results installation_result ON installation_result.visit_task_id = installation_visit_task.id AND installation_result.reverted_at IS NULL
           LEFT JOIN employees technician ON technician.id = ${VISIT_TECHNICIAN_ID_SQL}
           LEFT JOIN employees supervisor ON supervisor.id = ${VISIT_SUPERVISOR_ID_SQL}
          WHERE installation_task.contract_id = contract.id

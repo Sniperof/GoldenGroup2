@@ -1382,12 +1382,39 @@ export async function persistOpenTaskPreOfferResult(
 // Main entry
 // ────────────────────────────────────────────────────────────
 
-export async function applyDeviceDemoResult(
+export function applyDeviceDemoResult(
   visitTaskId: number,
   body: DeviceDemoResultBody,
   performedByUserId: number,
   externalDb?: PoolClient,
 ): Promise<ReflectionResult> {
+  return applyDemoResult({ channel: 'field_visit', visitTaskId }, body, performedByUserId, externalDb);
+}
+
+/**
+ * DEC-027 D9: device demo in the office (showroom). Offers presented or a
+ * direct sale only; no technical readings. The effects journal snapshots the
+ * task's offers and every customer offer written, before and after, so the
+ * revert restores or removes exactly what the result changed (owner design
+ * 2026-11-29). A contract is never created here.
+ */
+export function applyOfficeDeviceDemoResult(
+  context: OfficeCollectionContext,
+  body: DeviceDemoResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<ReflectionResult> {
+  return applyDemoResult({ ...context, channel: 'office' }, body, performedByUserId, externalDb);
+}
+
+async function applyDemoResult(
+  context: { channel: 'field_visit'; visitTaskId: number } | (OfficeCollectionContext & { channel: 'office' }),
+  body: DeviceDemoResultBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<ReflectionResult> {
+  const office = context.channel === 'office' ? context : null;
+  const visitTaskId = context.channel === 'field_visit' ? context.visitTaskId : null;
   const useExternal = externalDb != null;
   const db = useExternal ? (externalDb as PoolClient) : await pool.connect();
 
@@ -1395,26 +1422,109 @@ export async function applyDeviceDemoResult(
     if (!useExternal) await db.query('BEGIN');
 
     // ── 1. Load and validate ───────────────────────────────────
-    const { rows: vtRows } = await db.query(
-      `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
-              fv.status AS visit_status, fv.client_id, fv.branch_id
-         FROM visit_tasks vt
-         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        WHERE vt.id = $1 LIMIT 1`,
-      [visitTaskId],
-    );
-    if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
-
-    const vt = vtRows[0];
-    if (vt.task_type !== 'device_demo') {
-      throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لـ device_demo فقط`);
+    let vt: any;
+    let scheduledBooking: Awaited<ReturnType<typeof loadOfficeCollectionBookings>>[number] | undefined;
+    if (office) {
+      // Visit start and cancellation take the visit row before its open tasks.
+      const lockedVisits = await loadOfficeCollectionBookings(db, office.openTaskId, true);
+      const { rows } = await db.query(
+        `SELECT ot.id AS source_open_task_id, ot.task_type, ot.status AS open_task_status,
+                ot.client_id, ot.branch_id, c.branch_id AS client_branch_id
+           FROM open_tasks ot JOIN clients c ON c.id = ot.client_id
+          WHERE ot.id = $1 FOR UPDATE OF ot FOR SHARE OF c`,
+        [office.openTaskId],
+      );
+      if (rows.length === 0) throw new ResultValidationError('مهمة عرض الجهاز غير موجودة', 404);
+      vt = rows[0];
+      if (vt.task_type !== 'device_demo') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا المسار خاص بعرض الجهاز`);
+      }
+      const branchId = Number(vt.branch_id);
+      if (!isPositiveInteger(branchId) || branchId !== Number(vt.client_branch_id) || !office.authorizeBranch(branchId)) {
+        throw new ResultValidationError('العرض الفني من المكتب مسموح في فرع الزبون وللموظف المخوّل فقط', 403);
+      }
+      if (typeof office.submissionKey !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(office.submissionKey)) {
+        throw new ResultValidationError('مفتاح تسجيل العرض غير صالح');
+      }
+      // A resent request returns the result it already recorded.
+      const { rows: [previous] } = await db.query(
+        `SELECT r.id, r.reverted_at, r.final_decision, s.id AS side_id, ot.status AS open_task_status, ot.expected_date::text
+           FROM visit_task_results r
+           JOIN visit_task_device_demo_results s ON s.visit_task_result_id = r.id
+           JOIN open_tasks ot ON ot.id = r.open_task_id
+          WHERE r.open_task_id = $1 AND r.submission_key = $2 AND r.execution_channel = 'office'`,
+        [office.openTaskId, office.submissionKey],
+      );
+      if (previous) {
+        if (previous.reverted_at) throw new ResultValidationError('سبق التراجع عن نتيجة هذا الطلب', 409);
+        if (!useExternal) await db.query('COMMIT');
+        return {
+          visitTaskResultId: Number(previous.id),
+          deviceDemoResultId: Number(previous.side_id),
+          openTaskNewStatus: previous.open_task_status,
+          openTaskExpectedDate: previous.expected_date ?? null,
+          visitCompleted: false,
+          cascadeHints: { createContractFor: null },
+        } as ReflectionResult;
+      }
+      const bookings = await loadOfficeCollectionBookings(db, office.openTaskId, false);
+      const [booking] = bookings;
+      if (booking && (bookings.length !== 1 || booking.visit_status !== 'scheduled' || booking.task_status !== 'pending'
+          || Number(booking.branch_id) !== branchId || !lockedVisits.some(locked => locked.visit_id === booking.visit_id))) {
+        throw new ResultValidationError(`لا يمكن تسجيل العرض من المكتب لأن المهمة مرتبطة بالزيارة #${booking.visit_id}`, 409);
+      }
+      if (booking && office.confirmedVisitId !== undefined && Number(booking.visit_id) !== office.confirmedVisitId) {
+        throw new ResultValidationError('تغيّر حجز المهمة. حدّث الصفحة وأكّد فصل المهمة من الزيارة.', 409);
+      }
+      scheduledBooking = booking;
+      const allowed = booking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
+      if (!allowed.includes(vt.open_task_status)) {
+        throw new ResultValidationError('حالة مهمة العرض الحالية لا تسمح بالتسجيل من المكتب', 409);
+      }
+      if (!['offer_presented', 'device_sold'].includes(body.final_decision)) {
+        throw new ResultValidationError('العرض الفني من المكتب يقبل تقديم العروض أو البيع المباشر فقط');
+      }
+    } else {
+      await db.query(
+        `SELECT ot.id FROM open_tasks ot
+           JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
+          WHERE vt.id = $1 FOR UPDATE OF ot`,
+        [visitTaskId],
+      );
+      const { rows: vtRows } = await db.query(
+        `SELECT vt.id, vt.field_visit_id, vt.source_open_task_id, vt.task_type, vt.status,
+                fv.status AS visit_status, fv.client_id, fv.branch_id
+           FROM visit_tasks vt
+           JOIN field_visits fv ON fv.id = vt.field_visit_id
+          WHERE vt.id = $1 LIMIT 1`,
+        [visitTaskId],
+      );
+      if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
+      vt = vtRows[0];
+      if (vt.task_type !== 'device_demo') {
+        throw new ResultValidationError(`نوع المهمة "${vt.task_type}" — هذا الـ service لـ device_demo فقط`);
+      }
+      if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
+        throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
+      }
+      if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
+        throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
+      }
     }
-    if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
-      throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
-    }
-    if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
-      throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
-    }
+    const demoTaskId = vt.source_open_task_id ? Number(vt.source_open_task_id) : null;
+    const readOpenTaskState = async () => demoTaskId == null ? null : (await db.query(
+      `SELECT status, last_waiting_status, cancellation_reason, expected_date::text, expected_time
+         FROM open_tasks WHERE id = $1`,
+      [demoTaskId],
+    )).rows[0];
+    const readTaskOffers = async () => demoTaskId == null ? [] : (await db.query(
+      'SELECT * FROM open_task_pre_offers WHERE open_task_id = $1 ORDER BY id',
+      [demoTaskId],
+    )).rows;
+    const taskBefore = await readOpenTaskState();
+    const taskOffersBefore = await readTaskOffers();
+    const customerOffersUpdated: Array<{ id: number; before: Record<string, unknown> }> = [];
+    const customerOffersCreated: number[] = [];
 
     const decision = body.final_decision;
     if (!['offer_presented', 'device_sold', 'rescheduled', 'cancelled'].includes(decision)) {
@@ -1494,11 +1604,16 @@ export async function applyDeviceDemoResult(
     }
 
     // ── 3. Insert visit_task_results ───────────────────────────
-    const { rows: vtrRows } = await db.query(
+    const { rows: vtrRows } = office ? await db.query(
+      `INSERT INTO visit_task_results
+         (open_task_id, execution_channel, submission_key, final_decision, reason_code, closing_notes, closed_by)
+       VALUES ($1, 'office', $2, $3, NULL, $4, $5) RETURNING id`,
+      [office.openTaskId, office.submissionKey, decision, body.closing_notes ?? null, performedByUserId],
+    ) : await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, NULL, $3, $4, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          closing_notes  = EXCLUDED.closing_notes,
          closed_by      = EXCLUDED.closed_by,
@@ -1507,7 +1622,7 @@ export async function applyDeviceDemoResult(
        RETURNING id`,
       [visitTaskId, decision, body.closing_notes ?? null, performedByUserId],
     );
-    const visitTaskResultId: number = vtrRows[0].id;
+    const visitTaskResultId = Number(vtrRows[0].id);
 
     // ── 4. Insert visit_task_device_demo_results (side table) ──
     const isDeviceSold = decision === 'device_sold' ||
@@ -1611,6 +1726,13 @@ export async function applyDeviceDemoResult(
 
         let cdpoId: number | null = null;
         if (sourceCustomerPreOfferId != null) {
+          const { rows: [cdpoBefore] } = await db.query(
+            'SELECT * FROM customer_device_pre_offers WHERE id = $1 FOR UPDATE',
+            [sourceCustomerPreOfferId],
+          );
+          if (cdpoBefore && !customerOffersUpdated.some(item => item.id === Number(cdpoBefore.id))) {
+            customerOffersUpdated.push({ id: Number(cdpoBefore.id), before: cdpoBefore });
+          }
           const { rows: updatedRows } = await db.query(
             `UPDATE customer_device_pre_offers
                 SET branch_id = $2,
@@ -1695,6 +1817,7 @@ export async function applyDeviceDemoResult(
           if (cdpoId == null) {
             throw new ResultValidationError('معرف العرض الجديد المحفوظ غير صالح');
           }
+          customerOffersCreated.push(cdpoId);
         }
 
         if (vt.source_open_task_id) {
@@ -1738,10 +1861,15 @@ export async function applyDeviceDemoResult(
 
     // ── 6. Update visit_tasks.status ───────────────────────────
     const newVtStatus = decision === 'cancelled' ? 'cancelled' : 'completed';
-    await db.query(
-      `UPDATE visit_tasks SET status = $1, updated_at = NOW() WHERE id = $2`,
-      [newVtStatus, visitTaskId],
-    );
+    let detachedBooking: Awaited<ReturnType<typeof detachOfficeBooking>> | null = null;
+    if (!office) {
+      await db.query(
+        `UPDATE visit_tasks SET status = $1, updated_at = NOW() WHERE id = $2`,
+        [newVtStatus, visitTaskId],
+      );
+    } else if (scheduledBooking) {
+      detachedBooking = await detachOfficeBooking(db, scheduledBooking);
+    }
 
     // ── 7. Reflect onto open_task ──────────────────────────────
     if (vt.source_open_task_id) {
@@ -1811,8 +1939,29 @@ export async function applyDeviceDemoResult(
       };
     }
 
-    // ── 9. Auto-advance the visit if its guards pass ───────────
-    const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
+    // ── 9. DEC-023 D2: effects journal the revert reads ────────
+    if (demoTaskId != null) {
+      const customerOfferIds = [...customerOffersUpdated.map(item => item.id), ...customerOffersCreated];
+      const { rows: customerOffersAfter } = customerOfferIds.length > 0
+        ? await db.query('SELECT * FROM customer_device_pre_offers WHERE id = ANY($1::bigint[]) ORDER BY id', [customerOfferIds])
+        : { rows: [] as any[] };
+      await db.query(
+        `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+         VALUES ($1, 'device_demo', $2::jsonb)`,
+        [visitTaskResultId, JSON.stringify({
+          deviceDemoResultId: Number(deviceDemoResultId),
+          saleReferenceNumber: deviceSoldSaleReference,
+          taskOffers: { before: taskOffersBefore, after: await readTaskOffers() },
+          customerOffers: { updated: customerOffersUpdated, createdIds: customerOffersCreated, after: customerOffersAfter },
+          openTask: { id: demoTaskId, before: taskBefore, after: await readOpenTaskState() },
+          visitTask: office ? null : { id: visitTaskId, before: vt.status, after: newVtStatus },
+          detachedBooking,
+        })],
+      );
+    }
+
+    // ── 10. Auto-advance the visit if its guards pass ──────────
+    const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
 
@@ -2119,7 +2268,7 @@ async function applyGiftResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code = EXCLUDED.reason_code,
          closing_notes = EXCLUDED.closing_notes,
@@ -2469,7 +2618,7 @@ async function applyGoldenOfferResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision, reason_code = EXCLUDED.reason_code,
          closing_notes = EXCLUDED.closing_notes, closed_by = EXCLUDED.closed_by,
          closed_at = NOW(), updated_at = NOW()
@@ -2836,7 +2985,7 @@ async function applyGoldenCardResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision, reason_code = EXCLUDED.reason_code,
          closing_notes = EXCLUDED.closing_notes, closed_by = EXCLUDED.closed_by,
          closed_at = NOW(), updated_at = NOW()
@@ -3134,7 +3283,7 @@ async function applyDeliveryResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -3490,11 +3639,27 @@ export async function applyDeviceInstallationResult(
     });
     const notes = body.closing_notes ?? body.notes ?? null;
 
+    // DEC-023 D2: what this result finds, so its revert can put it back.
+    const readOpenTaskState = async () => (await db.query(
+      `SELECT status, last_waiting_status, cancellation_reason, expected_date::text, expected_time
+         FROM open_tasks WHERE id = $1`, [Number(vt.open_task_id)],
+    )).rows[0];
+    const readDevice = async () => (await db.query(
+      `SELECT status, installation_date::text, installation_geo_unit_id, installation_address_text,
+              installation_lat, installation_lng
+         FROM installed_devices WHERE id = $1`, [Number(vt.device_id)],
+    )).rows[0];
+    const taskBefore = await readOpenTaskState();
+    const deviceBefore = await readDevice();
+    let activationTaskCreated = false;
+    let removedParts: any[] = [];
+    const insertedPartIds: number[] = [];
+
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -3588,15 +3753,19 @@ export async function applyDeviceInstallationResult(
           ],
         );
         createdActivationTaskId = Number(activationRows[0].id);
+        activationTaskCreated = true;
       }
 
-      await db.query('DELETE FROM device_installed_parts WHERE open_task_id = $1', [Number(vt.open_task_id)]);
+      ({ rows: removedParts } = await db.query(
+        'DELETE FROM device_installed_parts WHERE open_task_id = $1 RETURNING *', [Number(vt.open_task_id)],
+      ));
       for (const part of parts.filter((p) => p.placement_state === 'installed')) {
-        await db.query(
+        const { rows: [insertedPart] } = await db.query(
           `INSERT INTO device_installed_parts
              (device_id, open_task_id, spare_part_id, part_name_snapshot, part_code_snapshot,
               maintenance_type, unit_price, quantity, line_total, event_type, event_date, notes)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'installed',$10::date,$11)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'installed',$10::date,$11)
+           RETURNING id`,
           [
             Number(vt.device_id),
             Number(vt.open_task_id),
@@ -3611,6 +3780,7 @@ export async function applyDeviceInstallationResult(
             part.notes ?? null,
           ],
         );
+        insertedPartIds.push(Number(insertedPart.id));
       }
     }
 
@@ -3666,16 +3836,17 @@ export async function applyDeviceInstallationResult(
     const deviceInstallationResultId = Number(installationRows[0].id);
 
     // سجل الحركات المالية: بيع قطع التركيب (charge) والمبلغ المحصّل (payment).
+    const movementIds: { charge: number | null; payment: number | null } = { charge: null, payment: null };
     if (vt.client_id) {
       const partsCharge = Number((installationPayment as any).total_parts_amount) || 0;
       const collected = Number((installationPayment as any).total_paid_syp) || 0;
-      await recordMovement(db, {
+      movementIds.charge = await recordMovement(db, {
         clientId: Number(vt.client_id), occurredAt: installationDate, kind: 'charge', amountSyp: partsCharge,
         sourceType: 'installation', sourceId: Number(vt.open_task_id), sourceRefId: deviceInstallationResultId,
         contractId: vt.contract_id ?? null, description: `بيع قطع عند التركيب (مهمة #${vt.open_task_id})`,
         occurredBranchId: vt.branch_id ?? null, recordedBy: performedByUserId,
       });
-      await recordMovement(db, {
+      movementIds.payment = await recordMovement(db, {
         clientId: Number(vt.client_id), occurredAt: installationDate, kind: 'payment', amountSyp: collected,
         sourceType: 'installation', sourceId: Number(vt.open_task_id), sourceRefId: deviceInstallationResultId,
         contractId: vt.contract_id ?? null, description: `تحصيل عند التركيب (مهمة #${vt.open_task_id})`,
@@ -3727,6 +3898,25 @@ export async function applyDeviceInstallationResult(
         [Number(vt.open_task_id)],
       );
     }
+
+    // DEC-023 D2: the effects journal the revert reads.
+    await db.query(
+      `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+       VALUES ($1, 'device_installation', $2::jsonb)`,
+      [visitTaskResultId, JSON.stringify({
+        deviceInstallationResultId,
+        device: { id: Number(vt.device_id), before: deviceBefore, after: await readDevice() },
+        openTask: { id: Number(vt.open_task_id), before: taskBefore, after: await readOpenTaskState() },
+        visitTask: {
+          id: visitTaskId, before: vt.status,
+          after: shape.openTaskNewStatus === 'cancelled' ? 'cancelled' : 'completed',
+        },
+        activationTask: createdActivationTaskId == null ? null
+          : { id: createdActivationTaskId, created: activationTaskCreated },
+        parts: { removed: removedParts, insertedIds: insertedPartIds },
+        movements: movementIds,
+      })],
+    );
 
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
@@ -3860,11 +4050,30 @@ export async function applyDeviceActivationResult(
         ? await assertSystemListValue(db, body.reason_code, 'device_activation_reschedule_reasons', 'سبب إعادة جدولة التشغيل')
         : null;
 
+    // DEC-023 D2: what this result finds, so its revert can put it back.
+    const readOpenTaskState = async () => (await db.query(
+      `SELECT status, last_waiting_status, cancellation_reason, expected_date::text, expected_time
+         FROM open_tasks WHERE id = $1`, [Number(vt.open_task_id)],
+    )).rows[0];
+    const readDevice = async () => (await db.query(
+      'SELECT status, activated_at FROM installed_devices WHERE id = $1', [Number(vt.device_id)],
+    )).rows[0];
+    // The device trigger activates the contract warranty with the device.
+    const readContractWarranties = async () => (await db.query(
+      `SELECT id, status, activated_at, start_date::text, end_date::text
+         FROM device_warranties WHERE device_id = $1 AND warranty_type = 'contract' ORDER BY id`,
+      [Number(vt.device_id)],
+    )).rows;
+    const taskBefore = await readOpenTaskState();
+    const deviceBefore = await readDevice();
+    const warrantiesBefore = await readContractWarranties();
+    let technicalStateId: number | null = null;
+
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -3920,7 +4129,7 @@ export async function applyDeviceActivationResult(
     // Integrated technical health reading — baseline reference at first operation,
     // keyed on the physical device (constitution 01i §4). Same transaction.
     if (shape.decision === 'activated_successfully') {
-      await insertTechnicalState(db, {
+      technicalStateId = await insertTechnicalState(db, {
         installedDeviceId: Number(vt.device_id),
         openTaskId: Number(vt.open_task_id),
         contractId: vt.contract_id != null ? Number(vt.contract_id) : null,
@@ -3966,6 +4175,21 @@ export async function applyDeviceActivationResult(
         [Number(vt.open_task_id)],
       );
     }
+
+    // DEC-023 D2: the effects journal the revert reads.
+    await db.query(
+      `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+       VALUES ($1, 'device_activation', $2::jsonb)`,
+      [visitTaskResultId, JSON.stringify({
+        deviceActivationResultId,
+        device: { id: Number(vt.device_id), before: deviceBefore, after: await readDevice() },
+        contractWarranties: { before: warrantiesBefore, after: await readContractWarranties() },
+        openTask: { id: Number(vt.open_task_id), before: taskBefore, after: await readOpenTaskState() },
+        visitTask: { id: visitTaskId, before: vt.status, after: 'completed' },
+        createdPeriodicTaskId: firstPeriodicMaintenanceTask?.createdTaskId ?? null,
+        technicalStateId,
+      })],
+    );
 
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
@@ -4081,7 +4305,7 @@ export async function applyDeviceDisconnectionResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -4319,7 +4543,7 @@ export async function applyDeviceRetrievalResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -4676,7 +4900,7 @@ export async function applyDeviceCheckupResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -4852,7 +5076,7 @@ export async function applyDeviceReturnResult(
                   otret.pre_retrieval_lng
              FROM open_tasks otret
              JOIN visit_tasks vtret ON vtret.source_open_task_id = otret.id
-             JOIN visit_task_results vtr ON vtr.visit_task_id = vtret.id
+             JOIN visit_task_results vtr ON vtr.visit_task_id = vtret.id AND vtr.reverted_at IS NULL
              JOIN visit_task_device_retrieval_results rr ON rr.visit_task_result_id = vtr.id
             WHERE otret.device_id = ot.device_id
               AND otret.task_type = 'device_retrieval'
@@ -4927,7 +5151,7 @@ export async function applyDeviceReturnResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -5143,7 +5367,7 @@ export async function applyDeviceTransferResult(
     const { rows: disconnectionRows } = await db.query(
       `SELECT vtr.id
          FROM visit_tasks dvt
-         JOIN visit_task_results vtr ON vtr.visit_task_id = dvt.id
+         JOIN visit_task_results vtr ON vtr.visit_task_id = dvt.id AND vtr.reverted_at IS NULL
         WHERE dvt.task_type = 'device_disconnection'
           AND dvt.source_open_task_id IN (
             SELECT id FROM open_tasks WHERE device_id = $1 AND task_type = 'device_disconnection'
@@ -5233,7 +5457,7 @@ export async function applyDeviceTransferResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -5817,7 +6041,7 @@ async function applyCollectionResult(
         `SELECT s.reversed_at
            FROM visit_task_results r
            LEFT JOIN visit_task_installment_collection_results s ON s.visit_task_result_id = r.id
-          WHERE r.visit_task_id = $1`,
+          WHERE r.visit_task_id = $1 AND r.reverted_at IS NULL`,
         [visitTaskId],
       );
       if (prior.length > 0 && prior[0].reversed_at == null) {
@@ -6060,7 +6284,7 @@ async function applyCollectionResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = EXCLUDED.closing_notes,
@@ -6598,7 +6822,7 @@ export async function applyEmergencyMaintenanceLifecycleResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) DO UPDATE SET
+       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
          final_decision = EXCLUDED.final_decision,
          reason_code    = EXCLUDED.reason_code,
          closing_notes  = COALESCE(EXCLUDED.closing_notes, visit_task_results.closing_notes),

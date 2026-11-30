@@ -38,6 +38,8 @@ interface MarketingVisitOutcomeModalProps {
   error: string;
   onClose: () => void;
   onSubmit: (payload: MarketingVisitTaskOutcomeRequest) => Promise<void>;
+  /** Limits the outcome choices (DEC-027 D9: office allows offers or a direct sale). */
+  allowedOutcomes?: Array<'device_sold' | 'offer_presented' | 'needs_reschedule' | 'cancelled'>;
 }
 
 type WizardStep = 0 | 1 | 2 | 3 | 4;
@@ -288,6 +290,7 @@ export default function MarketingVisitOutcomeModal({
   error,
   onClose,
   onSubmit,
+  allowedOutcomes,
 }: MarketingVisitOutcomeModalProps) {
   const [wizardState, setWizardState] = useState<WizardState>({
     step: 0,
@@ -1103,7 +1106,7 @@ export default function MarketingVisitOutcomeModal({
                   <p className="text-xs text-slate-500">اختر المسار المناسب قبل متابعة تفاصيل النتيجة.</p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
-                  {OUTCOME_OPTIONS.map((option) => {
+                  {OUTCOME_OPTIONS.filter((option) => !allowedOutcomes || allowedOutcomes.includes(option.value)).map((option) => {
                     const Icon = option.icon;
                     const isSelected = wizardState.overallOutcome === option.value;
                     const isDisabled = isOutcomeLocked && !isSelected;

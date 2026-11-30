@@ -170,7 +170,7 @@ export async function listDeviceLifecycle(
               tr.to_client_id, tc.name AS to_client_name
          FROM visit_tasks vt
          LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
-         JOIN visit_task_results r ON r.visit_task_id = vt.id
+         JOIN visit_task_results r ON r.visit_task_id = vt.id AND r.reverted_at IS NULL
          LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
          LEFT JOIN hr_users u ON u.id = r.closed_by
          LEFT JOIN visit_task_device_transfer_results tr ON tr.visit_task_result_id = r.id
