@@ -1866,6 +1866,7 @@ router.get('/device/:contractId/history', requirePermission(...MAINTENANCE_RESUL
          LEFT JOIN open_tasks ot ON ot.id = dts.open_task_id
          LEFT JOIN emergency_tickets et ON et.open_task_id = dts.open_task_id
         WHERE dts.contract_id = $1
+          AND dts.voided_at IS NULL -- DEC-023 D5: readings of reverted results
         ORDER BY dts.created_at DESC`,
       [req.params.contractId],
     );

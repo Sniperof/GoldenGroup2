@@ -28,7 +28,9 @@ import { reverseOfficeGiftDelivery } from './giftDeliveryReversal.js';
 import { reverseOfficeGoldenCardDelivery } from './goldenCardDeliveryReversal.js';
 import { reverseOfficeGoldenOffer } from './goldenOfferReversal.js';
 import { reverseOfficeDeviceDemo } from './deviceDemoReversal.js';
-import { reverseVisitDeviceActivation, reverseVisitDeviceInstallation } from './installationActivationReversal.js';
+import {
+  reverseVisitDeviceActivation, reverseVisitDeviceInstallation, reverseVisitDeviceStage,
+} from './installationActivationReversal.js';
 import type { ResultRevertTarget } from './resultRevertChannel.js';
 
 export class VisitResultRevertError extends Error {
@@ -54,6 +56,12 @@ export const VISIT_REVERTIBLE_TASK_TYPES: Record<string, Revert> = {
   device_demo: reverseOfficeDeviceDemo,
   device_installation: reverseVisitDeviceInstallation,
   device_activation: reverseVisitDeviceActivation,
+  // Device stages read the shared snapshot journal (deviceStageJournal.ts).
+  device_checkup: reverseVisitDeviceStage('device_checkup'),
+  device_disconnection: reverseVisitDeviceStage('device_disconnection'),
+  device_retrieval: reverseVisitDeviceStage('device_retrieval'),
+  device_return: reverseVisitDeviceStage('device_return'),
+  device_transfer: reverseVisitDeviceStage('device_transfer'),
 };
 
 /** D2: the tasks a result created, read from its journal. */

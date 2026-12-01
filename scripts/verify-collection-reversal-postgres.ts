@@ -6,6 +6,9 @@ import { DATABASE_URL } from '../packages/api/config/env.js';
 import appPool from '../packages/api/db.js';
 import { runWithChangeContext } from '../packages/api/auditContext.js';
 import { applyCustomerSelfActivationResult, applyDeviceActivationResult, applyDeviceInstallationResult } from '../packages/api/services/visitTaskResultReflection.js';
+import {
+  applyDeviceCheckupResult, applyDeviceDisconnectionResult, applyDeviceRetrievalResult, applyDeviceReturnResult, applyDeviceTransferResult,
+} from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseVisitDeviceActivation } from '../packages/api/services/installationActivationReversal.js';
 import { applyDeviceDeliveryResult, applyGiftDeliveryResult, applyInstallmentCollectionResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseOfficeGiftDelivery } from '../packages/api/services/giftDeliveryReversal.js';
@@ -1088,6 +1091,10 @@ try {
   if (!has517) await db.query(readFileSync('migrations/517_visit_result_revert.sql', 'utf8'));
   const { rowCount: has518 } = await db.query("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_protect_reverted_task_result'");
   if (!has518) await db.query(readFileSync('migrations/518_reverted_result_immutable.sql', 'utf8'));
+  const { rowCount: has519 } = await db.query(
+    "SELECT 1 FROM information_schema.columns WHERE table_name = 'device_technical_states' AND column_name = 'voided_at'",
+  );
+  if (!has519) await db.query(readFileSync('migrations/519_technical_state_void.sql', 'utf8'));
   const { rows: [editPermission] } = await db.query(
     "SELECT allowed_scopes FROM permissions WHERE key = 'field_visits.edit_results'",
   );
@@ -1518,6 +1525,153 @@ try {
   const selfRedo = await applyCustomerSelfActivationResult({ ...selfContext, submissionKey: randomUUID() }, { activation_date: stated }, user, db);
   assert.notEqual(selfRedo.visitTaskResultId, selfDone.visitTaskResultId);
   console.log(`PostgreSQL: customer-self activation (date rules, branch, resend, warranty from the stated date, periodic task ${selfDone.firstPeriodicMaintenanceTaskId ?? 'not generated'}), revert and redo passed`);
+
+  // ── DEC-023: device stages (checkup, disconnection, retrieval, return, transfer) ──
+  await db.query('SET LOCAL session_replication_role = replica');
+  for (const [type, family] of [['device_checkup', 'service'], ['device_disconnection', 'service'], ['device_retrieval', 'service'],
+    ['device_return', 'service'], ['device_transfer', 'service']]) {
+    await db.query(`INSERT INTO task_type_config
+      (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
+       contract_required, allow_multiple, has_due_date, display_order, location_basis, contact_target_visit_type)
+      VALUES ($1, $2, $1, 'short_window', 'due_date', 3, false, true, true, 9, 'device', 'service') ON CONFLICT DO NOTHING`, [type, family]);
+  }
+  const otherClient = await id(
+    "INSERT INTO clients(name, mobile, branch_id) VALUES ('Stage target', '0999000088', $1) RETURNING id", [branch],
+  );
+  const stageVisit = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status) VALUES ('service','service',$1,$2,'in_progress') RETURNING id`,
+    [branch, client],
+  );
+  const newDevice = async (status: string) => {
+    const contract = await id(
+      `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`, [client, branch],
+    );
+    const deviceId = await id(
+      `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status, activated_at, installation_geo_unit_id, installation_address_text)
+       VALUES ($1,$2,$3,$4, NOW() - interval '30 days', $5, 'Old address') RETURNING id`, [contract, client, branch, status, chainGeo],
+    );
+    await db.query(`INSERT INTO device_possession_log(device_id, holder_type, holder_id, reason) VALUES ($1,'customer',$2,'sale_delivery')`,
+      [deviceId, client]);
+    return deviceId;
+  };
+  const stageTask = async (deviceId: number, type: string, extra: Record<string, unknown> = {}) => {
+    const columns = Object.keys(extra);
+    const taskId = await id(
+      `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, device_id${columns.map(c => ', ' + c).join('')})
+       VALUES ($1,$2,$3,'service','in_execution',$4${columns.map((_, i) => ', $' + (i + 5)).join('')}) RETURNING id`,
+      [client, branch, type, deviceId, ...Object.values(extra)],
+    );
+    const attempt = await id(
+      `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+       VALUES ($1,$2,$3,'service','in_progress') RETURNING id`, [stageVisit, taskId, type],
+    );
+    return { taskId, attempt };
+  };
+  const disconnect = (attempt: number) => applyDeviceDisconnectionResult(attempt, {
+    final_decision: 'disconnected_successfully', water_disconnected: true, customer_acknowledged: true,
+  } as any, user, db);
+
+  // Device A: disconnection, then a replacement retrieval in the same visit.
+  const deviceA = await newDevice('active');
+  const warrantyA = await id(
+    `INSERT INTO device_warranties(device_id, warranty_type, status, months, activated_at, start_date)
+     VALUES ($1,'contract','active',12, NOW() - interval '30 days', CURRENT_DATE - 30) RETURNING id`, [deviceA],
+  );
+  const sideTaskA = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, device_id)
+     VALUES ($1,$2,'device_checkup','service','open',$3) RETURNING id`, [client, branch, deviceA],
+  );
+  const disconnectA = await stageTask(deviceA, 'device_disconnection');
+  const retrieveA = await stageTask(deviceA, 'device_retrieval', { retrieval_purpose: 'replacement', service_branch_id: branch });
+  // Device B: disconnection, maintenance retrieval, return.
+  const deviceB = await newDevice('active');
+  const disconnectB = await stageTask(deviceB, 'device_disconnection');
+  const retrieveB = await stageTask(deviceB, 'device_retrieval', { retrieval_purpose: 'maintenance', service_branch_id: branch });
+  const returnB = await stageTask(deviceB, 'device_return');
+  // Device C: disconnection, transfer to a new address for the same customer.
+  const deviceC = await newDevice('active');
+  const disconnectC = await stageTask(deviceC, 'device_disconnection');
+  const transferC = await stageTask(deviceC, 'device_transfer', {
+    transfer_kind: 'same_customer_new_address', planned_transfer_geo_unit_id: chainGeo, planned_transfer_address_text: 'New address',
+  });
+  // Device D: transfer of ownership to another customer.
+  const deviceD = await newDevice('active');
+  const disconnectD = await stageTask(deviceD, 'device_disconnection');
+  const transferD = await stageTask(deviceD, 'device_transfer', {
+    transfer_kind: 'another_customer', target_client_id: otherClient,
+    planned_transfer_geo_unit_id: chainGeo, planned_transfer_address_text: 'Other address',
+  });
+  // Device E: checkup.
+  const deviceE = await newDevice('active');
+  const checkE = await stageTask(deviceE, 'device_checkup');
+  await db.query('SET LOCAL session_replication_role = origin');
+
+  await disconnect(disconnectA.attempt);
+  await applyDeviceRetrievalResult(retrieveA.attempt, { final_decision: 'retrieved_successfully', customer_acknowledged: true } as any, user, db);
+  await disconnect(disconnectB.attempt);
+  await applyDeviceRetrievalResult(retrieveB.attempt, { final_decision: 'retrieved_successfully', customer_acknowledged: true } as any, user, db);
+  await applyDeviceReturnResult(returnB.attempt, { final_decision: 'returned_successfully', customer_acknowledged: true } as any, user, db);
+  await disconnect(disconnectC.attempt);
+  await applyDeviceTransferResult(transferC.attempt, { final_decision: 'transferred_successfully', customer_acknowledged: true } as any, user, db);
+  await disconnect(disconnectD.attempt);
+  await applyDeviceTransferResult(transferD.attempt, {
+    final_decision: 'transferred_successfully', customer_acknowledged: true, target_customer_acknowledged: true,
+  } as any, user, db);
+  const checked = await applyDeviceCheckupResult(checkE.attempt, {
+    final_decision: 'checked_successfully', technical_state: { waterSourceTds: 180 },
+  } as any, user, db);
+  const { rows: [afterResults] } = await db.query(
+    `SELECT (SELECT status FROM installed_devices WHERE id = $1) AS a, (SELECT status FROM device_warranties WHERE id = $2) AS wa,
+            (SELECT status FROM open_tasks WHERE id = $3) AS side_a, (SELECT status FROM installed_devices WHERE id = $4) AS b,
+            (SELECT installation_address_text FROM installed_devices WHERE id = $5) AS c_address,
+            (SELECT count(*)::int FROM device_technical_states WHERE installed_device_id = $6) AS e_states`,
+    [deviceA, warrantyA, sideTaskA, deviceB, deviceC, deviceE],
+  );
+  assert.deepEqual(afterResults, { a: 'retrieved', wa: 'cancelled', side_a: 'cancelled', b: 'delivered', c_address: 'New address', e_states: 1 });
+  await db.query("UPDATE field_visits SET status = 'completed', completed_at = NOW() WHERE id = $1", [stageVisit]);
+  const revertStage = (attempt: number, reason = 'تصحيح المرحلة') => revertVisitTaskResult(db, stageVisit, attempt, reason, user, () => true);
+
+  // A: the disconnection cannot go before the retrieval built on it (the device moved on).
+  await expectConflict(() => revertStage(disconnectA.attempt), /تغيّر الجهاز منذ الفك/);
+  await revertStage(retrieveA.attempt);
+  const { rows: [aBack] } = await db.query(
+    `SELECT d.status, w.status AS warranty, w.cancellation_reason,
+            (SELECT status FROM open_tasks WHERE id = $3) AS side_task,
+            (SELECT holder_type FROM device_possession_log WHERE device_id = d.id AND end_at IS NULL) AS holder
+       FROM installed_devices d JOIN device_warranties w ON w.id = $2 WHERE d.id = $1`,
+    [deviceA, warrantyA, sideTaskA],
+  );
+  assert.deepEqual(aBack, { status: 'out_of_service', warranty: 'active', cancellation_reason: null, side_task: 'open', holder: 'customer' });
+  await revertStage(disconnectA.attempt);
+  const { rows: [{ status: aActive }] } = await db.query('SELECT status FROM installed_devices WHERE id = $1', [deviceA]);
+  assert.equal(aActive, 'active');
+
+  // B: return reverted → back in the workshop.
+  await revertStage(returnB.attempt);
+  const { rows: [{ status: bWorkshop }] } = await db.query('SELECT status FROM installed_devices WHERE id = $1', [deviceB]);
+  assert.equal(bWorkshop, 'in_workshop');
+
+  // C: transfer to a new address reverted → old address, out of service again.
+  await revertStage(transferC.attempt);
+  const { rows: [cBack] } = await db.query(
+    'SELECT status, installation_address_text AS address FROM installed_devices WHERE id = $1', [deviceC],
+  );
+  assert.deepEqual(cBack, { status: 'out_of_service', address: 'Old address' });
+
+  // D: transfer of ownership is refused, with the reason.
+  await expectConflict(() => revertStage(transferD.attempt), /نقل الملكية/);
+
+  // E: checkup reverted → the task waits again; the reading stays, marked void (CHECK + D5, migr 519).
+  await revertStage(checkE.attempt);
+  const { rows: [eBack] } = await db.query(
+    `SELECT (SELECT status FROM visit_tasks WHERE id = $1) AS attempt,
+            (SELECT count(*)::int FROM device_technical_states WHERE installed_device_id = $2) AS states,
+            (SELECT count(*)::int FROM device_technical_states WHERE installed_device_id = $2 AND voided_at IS NOT NULL
+               AND void_operation_id IS NOT NULL) AS voided`, [checkE.attempt, deviceE],
+  );
+  assert.deepEqual(eBack, { attempt: 'in_progress', states: 1, voided: 1 });
+  assert.ok(checked.visitTaskResultId);
+  console.log('PostgreSQL: device stages — disconnection, retrieval (warranty, possession, cancelled task restored), return, address transfer and checkup reverted (reading marked void); ownership transfer refused passed');
   await db.query('ROLLBACK');
   await verifyOfficeCollectionHttp(db);
   await verifyVisitEditHttp(db);

@@ -802,6 +802,7 @@ router.get('/:id/technical-states', requirePermission('installed_devices.view', 
          SELECT ${TECH_STATE_FIELDS}
            FROM device_technical_states
           WHERE installed_device_id = $1
+            AND voided_at IS NULL -- DEC-023 D5: readings of reverted results
        ) t
        LEFT JOIN hr_users u ON u.id = t."recordedBy"
        LEFT JOIN open_tasks ot ON ot.id = t."openTaskId"

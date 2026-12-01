@@ -106,6 +106,7 @@ const TECHNICAL_STATE_LATERAL_SQL = `
              NULLIF(BTRIM(state.uv_lamp), '')) AS summary
       FROM device_technical_states state
      WHERE state.installed_device_id = device.id
+       AND state.voided_at IS NULL
        AND (warranty.offer_task_id IS NULL OR state.open_task_id = warranty.offer_task_id)
      ORDER BY state.created_at DESC, state.id DESC
      LIMIT 1`;

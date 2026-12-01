@@ -24,6 +24,7 @@
 // reflection.
 // ============================================================
 
+import { captureDeviceStage, writeDeviceStageJournal } from './deviceStageJournal.js';
 import type { PoolClient } from 'pg';
 import { recordFieldTransferFinances } from './devicePossessionTransfer.js';
 import { evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
@@ -4478,6 +4479,9 @@ export async function applyDeviceDisconnectionResult(
         )
       : null;
 
+    // DEC-023 D2: the rows this result may change, before it writes.
+    const stageBefore = await captureDeviceStage(db, Number(vt.device_id), Number(vt.open_task_id));
+
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
@@ -4599,6 +4603,17 @@ export async function applyDeviceDisconnectionResult(
       );
     }
 
+    // DEC-023 D2: the effects journal the revert reads.
+    await writeDeviceStageJournal(db, {
+      resultId: visitTaskResultId,
+      taskType: 'device_disconnection',
+      deviceId: Number(vt.device_id),
+      openTaskId: Number(vt.open_task_id),
+      visitTaskId,
+      visitTaskBefore: String(vt.status),
+      before: stageBefore,
+    });
+
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -4715,6 +4730,9 @@ export async function applyDeviceRetrievalResult(
       refusalReasonId != null ? String(refusalReasonId)
       : rescheduleReasonId != null ? String(rescheduleReasonId)
       : shape.retrievalPurpose;
+
+    // DEC-023 D2: the rows this result may change, before it writes.
+    const stageBefore = await captureDeviceStage(db, Number(vt.device_id), Number(vt.open_task_id));
 
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
@@ -4967,6 +4985,21 @@ export async function applyDeviceRetrievalResult(
       ],
     );
 
+    // DEC-023 D2: the effects journal the revert reads.
+    await writeDeviceStageJournal(db, {
+      resultId: visitTaskResultId,
+      taskType: 'device_retrieval',
+      deviceId: Number(vt.device_id),
+      openTaskId: Number(vt.open_task_id),
+      visitTaskId,
+      visitTaskBefore: String(vt.status),
+      before: stageBefore,
+      // D12: a trial return cancels the temporary contract — a contract is
+      // never reversed by a revert, so this result cannot be reverted.
+      blocked: shape.decision === 'retrieved_successfully' && shape.retrievalPurpose === 'trial_return'
+        ? 'السحب أنهى عقد التجربة، والعقد لا يُعاد بالتراجع (DEC-023 D12)' : null,
+    });
+
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -5073,6 +5106,9 @@ export async function applyDeviceCheckupResult(
       refusalReasonId != null ? String(refusalReasonId)
       : rescheduleReasonId != null ? String(rescheduleReasonId)
       : 'device_checkup';
+    // DEC-023 D2: the rows this result may change, before it writes.
+    const stageBefore = await captureDeviceStage(db, Number(vt.device_id), Number(vt.open_task_id));
+
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
@@ -5192,6 +5228,18 @@ export async function applyDeviceCheckupResult(
         visitTaskResultId,
       ],
     );
+
+    // DEC-023 D2: the effects journal the revert reads.
+    await writeDeviceStageJournal(db, {
+      resultId: visitTaskResultId,
+      taskType: 'device_checkup',
+      deviceId: Number(vt.device_id),
+      openTaskId: Number(vt.open_task_id),
+      visitTaskId,
+      visitTaskBefore: String(vt.status),
+      before: stageBefore,
+      technicalStateId,
+    });
 
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
@@ -5323,6 +5371,9 @@ export async function applyDeviceReturnResult(
       refusalReasonId != null ? String(refusalReasonId)
       : rescheduleReasonId != null ? String(rescheduleReasonId)
       : 'device_return_after_maintenance';
+
+    // DEC-023 D2: the rows this result may change, before it writes.
+    const stageBefore = await captureDeviceStage(db, Number(vt.device_id), Number(vt.open_task_id));
 
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
@@ -5470,6 +5521,17 @@ export async function applyDeviceReturnResult(
         visitTaskResultId,
       ],
     );
+
+    // DEC-023 D2: the effects journal the revert reads.
+    await writeDeviceStageJournal(db, {
+      resultId: visitTaskResultId,
+      taskType: 'device_return',
+      deviceId: Number(vt.device_id),
+      openTaskId: Number(vt.open_task_id),
+      visitTaskId,
+      visitTaskBefore: String(vt.status),
+      before: stageBefore,
+    });
 
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
@@ -5629,6 +5691,9 @@ export async function applyDeviceTransferResult(
       refusalReasonId != null ? String(refusalReasonId)
       : rescheduleReasonId != null ? String(rescheduleReasonId)
       : shape.transferKind;
+
+    // DEC-023 D2: the rows this result may change, before it writes.
+    const stageBefore = await captureDeviceStage(db, Number(vt.device_id), Number(vt.open_task_id));
 
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
@@ -5827,6 +5892,21 @@ export async function applyDeviceTransferResult(
         visitTaskResultId,
       ],
     );
+
+    // DEC-023 D2: the effects journal the revert reads.
+    await writeDeviceStageJournal(db, {
+      resultId: visitTaskResultId,
+      taskType: 'device_transfer',
+      deviceId: Number(vt.device_id),
+      openTaskId: Number(vt.open_task_id),
+      visitTaskId,
+      visitTaskBefore: String(vt.status),
+      before: stageBefore,
+      // Ownership moved the installments and debts to the new holder: its
+      // revert needs its own design, refused for now.
+      blocked: ownershipTransferred
+        ? 'نقل الملكية نقل الأقساط والذمم إلى الزبون الجديد — التراجع عنه غير متاح بعد' : null,
+    });
 
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 

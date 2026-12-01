@@ -343,11 +343,8 @@ export async function reverseVisitDeviceActivation(
       Number(task.device_id) === effects.device.id)
     : null;
 
-  const { rows: [technicalState] } = effects.technicalStateId != null
-    ? await db.query('DELETE FROM device_technical_states WHERE id = $1 RETURNING *', [effects.technicalStateId])
-    : { rows: [] as Row[] };
   const operationId = await openOperation(db, resultId, 'device_activation_reversal', {
-    applicationEffectId: journalId, reason: why, userId, removedTechnicalState: technicalState ?? null,
+    applicationEffectId: journalId, reason: why, userId, voidedTechnicalStateId: effects.technicalStateId ?? null,
     device: { id: effects.device.id, restored: effects.device.before },
     contractWarranties: effects.contractWarranties?.before ?? [],
   }, why);
@@ -356,6 +353,13 @@ export async function reverseVisitDeviceActivation(
     'UPDATE installed_devices SET status = $2, activated_at = $3, updated_at = NOW() WHERE id = $1',
     [effects.device.id, effects.device.before.status, effects.device.before.activated_at ?? null],
   );
+  // D5: the baseline reading is marked void, not deleted (migr 519).
+  if (effects.technicalStateId != null) {
+    await db.query(
+      'UPDATE device_technical_states SET voided_at = NOW(), voided_by = $2, void_operation_id = $3 WHERE id = $1 AND voided_at IS NULL',
+      [effects.technicalStateId, userId, operationId],
+    );
+  }
   for (const warranty of effects.contractWarranties?.before ?? []) {
     await db.query(
       `UPDATE device_warranties
@@ -379,4 +383,150 @@ export async function reverseVisitDeviceActivation(
   ].filter((item): item is string => item != null));
 
   return { visitTaskResultId: resultId, operationId, openTaskStatus, cancelledPeriodicTaskId };
+}
+
+// ── Device stages: checkup, disconnection, retrieval, return, transfer ──────
+// Read from the shared snapshot journal (deviceStageJournal.ts). Only what the
+// result changed is put back, and only while it is still as the result left it.
+interface DeviceStageJournal extends StageJournal {
+  warranties: { before: Row[]; after: Row[] };
+  possession: { closed: Array<{ id: number; end_at: string }>; createdIds: number[] };
+  taskRow: { before: Row | null; after: Row | null };
+  cancelledTasks: Array<{ id: number; before: Row; after: Row | null }>;
+  technicalStateId: number | null;
+  blocked: string | null;
+}
+
+const STAGE_TABLES = new Set(['installed_devices', 'device_warranties', 'open_tasks']);
+/** Task-state columns are put back by finishStage; timestamps are not effects. */
+const NOT_RESTORED = new Set(['updated_at', 'status', 'last_waiting_status', 'cancellation_reason', 'expected_date', 'expected_time']);
+const changedColumns = (before: Row | null | undefined, after: Row | null | undefined, skip = new Set(['updated_at'])) =>
+  Object.keys(after ?? {}).filter(key => !skip.has(key) && /^[a-z_][a-z0-9_]*$/.test(key)
+    && asJson(before?.[key]) !== asJson(after?.[key]));
+
+async function restoreColumns(db: PoolClient, table: string, id: number, snapshot: Row, columns: string[]) {
+  if (!STAGE_TABLES.has(table)) throw new Error(`restoreColumns: unexpected table ${table}`);
+  if (columns.length === 0) return;
+  const list = columns.map(column => `"${column}"`).join(', ');
+  await db.query(
+    `UPDATE ${table} SET (${list}) = (SELECT ${list} FROM jsonb_populate_record(NULL::${table}, $2::jsonb)) WHERE id = $1`,
+    [id, JSON.stringify(snapshot)],
+  );
+}
+
+const STAGE_LABEL: Record<string, string> = {
+  device_checkup: 'التشييك', device_disconnection: 'الفك', device_retrieval: 'السحب',
+  device_return: 'الإرجاع', device_transfer: 'النقل',
+};
+
+export function reverseVisitDeviceStage(taskType: string) {
+  return async (
+    db: PoolClient, openTaskId: number, target: ResultRevertTarget, reason: string, userId: number,
+  ): Promise<{ visitTaskResultId: number; operationId: number; openTaskStatus: string }> => {
+    const { why, t, resultId, journalId, effects } = await loadStage<DeviceStageJournal>(db, openTaskId, target, taskType, reason);
+    if (effects.blocked) fail(effects.blocked);
+    const label = STAGE_LABEL[taskType] ?? taskType;
+
+    // ── D3: everything the result changed is still as it left it ──────────
+    const deviceColumns = changedColumns(effects.device.before, effects.device.after);
+    const { rows: [deviceNow] } = await db.query(
+      'SELECT to_jsonb(d) AS row FROM installed_devices d WHERE d.id = $1 FOR UPDATE', [effects.device.id],
+    );
+    if (!deviceNow || deviceColumns.some(column => asJson(deviceNow.row[column]) !== asJson(effects.device.after[column]))) {
+      fail(`تغيّر الجهاز منذ ${label}`);
+    }
+    const warrantyChanges = (effects.warranties?.after ?? []).map(after => {
+      const before = (effects.warranties?.before ?? []).find(row => Number(row.id) === Number(after.id)) ?? null;
+      return { after, before, columns: before ? changedColumns(before, after) : [] };
+    }).filter(change => change.columns.length > 0);
+    for (const change of warrantyChanges) {
+      const { rows: [now] } = await db.query(
+        'SELECT to_jsonb(w) AS row FROM device_warranties w WHERE w.id = $1 FOR UPDATE', [change.after.id],
+      );
+      if (!now || change.columns.some(column => asJson(now.row[column]) !== asJson(change.after[column]))) {
+        fail(`تغيّرت الكفالة #${change.after.id} منذ ${label}`);
+      }
+    }
+    const taskColumns = changedColumns(effects.taskRow?.before, effects.taskRow?.after, NOT_RESTORED);
+    if (taskColumns.length > 0) {
+      const { rows: [taskNow] } = await db.query('SELECT to_jsonb(ot) AS row FROM open_tasks ot WHERE ot.id = $1', [openTaskId]);
+      if (taskColumns.some(column => asJson(taskNow?.row[column]) !== asJson(effects.taskRow!.after![column]))) {
+        fail('تغيّرت بيانات المهمة منذ تسجيل النتيجة');
+      }
+    }
+    for (const id of effects.possession?.createdIds ?? []) {
+      const { rows: [row] } = await db.query(
+        'SELECT end_at FROM device_possession_log WHERE id = $1 AND device_id = $2 FOR UPDATE', [id, effects.device.id],
+      );
+      if (!row || row.end_at != null) fail(`تغيّرت حيازة الجهاز منذ ${label}`);
+    }
+    for (const closed of effects.possession?.closed ?? []) {
+      const { rows: [row] } = await db.query(
+        'SELECT end_at::text FROM device_possession_log WHERE id = $1 AND device_id = $2 FOR UPDATE', [closed.id, effects.device.id],
+      );
+      if (!row || !same(row.end_at, closed.end_at)) fail(`تغيّر سجل الحيازة السابق منذ ${label}`);
+    }
+    for (const task of effects.cancelledTasks ?? []) {
+      const { rows: [now] } = await db.query(
+        'SELECT status, cancellation_reason FROM open_tasks WHERE id = $1 FOR UPDATE', [task.id],
+      );
+      if (!now || !task.after || now.status !== task.after.status || !same(now.cancellation_reason, task.after.cancellation_reason)) {
+        fail(`لا يمكن التراجع لأن المهمة #${task.id} التي ألغاها ${label} تغيّرت`);
+      }
+    }
+
+    // ── The operation (D11), recorded before every log write ─────────────
+    const { rows: removedPossession } = (effects.possession?.createdIds ?? []).length > 0
+      ? await db.query('DELETE FROM device_possession_log WHERE id = ANY($1::bigint[]) RETURNING *', [effects.possession.createdIds])
+      : { rows: [] as Row[] };
+    if ((effects.possession?.closed ?? []).length > 0) {
+      await db.query('UPDATE device_possession_log SET end_at = NULL WHERE id = ANY($1::bigint[])',
+        [effects.possession.closed.map(row => Number(row.id))]);
+    }
+    // A successful checkup must point at its reading (CHECK) and the reverted
+    // result keeps its details (D5): the reading stays, marked void (migr 519).
+    const technicalState: Row | null = null;
+    const operationId = await openOperation(db, resultId, `${taskType}_reversal`, {
+      applicationEffectId: journalId, reason: why, userId,
+      removedPossession, removedTechnicalState: technicalState ?? null,
+      device: { id: effects.device.id, columns: deviceColumns },
+      warranties: warrantyChanges.map(change => ({ id: change.after.id, columns: change.columns })),
+      taskColumns, restoredTaskIds: (effects.cancelledTasks ?? []).map(task => task.id),
+      voidedTechnicalStateId: effects.technicalStateId ?? null,
+    }, why);
+    if (effects.technicalStateId != null) {
+      await db.query(
+        'UPDATE device_technical_states SET voided_at = NOW(), voided_by = $2, void_operation_id = $3 WHERE id = $1 AND voided_at IS NULL',
+        [effects.technicalStateId, userId, operationId],
+      );
+    }
+
+    await restoreColumns(db, 'installed_devices', effects.device.id, effects.device.before, deviceColumns);
+    for (const change of warrantyChanges) {
+      await restoreColumns(db, 'device_warranties', Number(change.after.id), change.before!, change.columns);
+    }
+    if (taskColumns.length > 0) await restoreColumns(db, 'open_tasks', openTaskId, effects.taskRow.before!, taskColumns);
+    for (const task of effects.cancelledTasks ?? []) {
+      await db.query(
+        `UPDATE open_tasks SET status = $2, cancellation_reason = $3, last_waiting_status = $4, updated_at = NOW()
+          WHERE id = $1`,
+        [task.id, task.before.status, task.before.cancellation_reason ?? null, task.before.last_waiting_status ?? null],
+      );
+      await db.query(
+        `INSERT INTO task_activity_log (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, context, created_at)
+         VALUES ($1, 'status_change', $2, $3, $4, $5, $6, 'result_revert', NOW())`,
+        [task.id, userId, task.after?.status ?? null, task.before.status,
+         `أُعيدت لأن ${label} الذي ألغاها أُلغي على المهمة #${openTaskId}، عملية تراجع #${operationId}. السبب: ${why}`, operationId],
+      );
+    }
+
+    const openTaskStatus = await finishStage(db, openTaskId, target, effects, t, resultId, why, userId, operationId, [
+      deviceColumns.length > 0 ? 'الجهاز يعود إلى حالته قبل النتيجة' : null,
+      warrantyChanges.length > 0 ? 'الكفالة تعود لما قبل النتيجة' : null,
+      removedPossession.length > 0 ? 'الحيازة تعود لما قبل النتيجة' : null,
+      effects.technicalStateId != null ? 'إلغاء القراءة الفنية' : null,
+      (effects.cancelledTasks ?? []).length > 0 ? `إعادة ${effects.cancelledTasks.length} مهمة ألغتها النتيجة` : null,
+    ].filter((item): item is string => item != null));
+    return { visitTaskResultId: resultId, operationId, openTaskStatus };
+  };
 }
