@@ -41,7 +41,8 @@ const OFFICE_BUILT = new Set(['installment_collection', 'device_delivery', 'gift
 export function allowedChannels(taskType: string): Array<{ key: string; label: string; icon: LucideIcon; soon?: boolean }> {
   const channels: Array<{ key: string; label: string; icon: LucideIcon; soon?: boolean }> = [{ key: 'field_visit', label: 'زيارة', icon: Footprints }];
   if (OFFICE_TYPES.has(taskType)) channels.push({ key: 'office', label: 'المكتب', icon: Store, soon: !OFFICE_BUILT.has(taskType) });
-  if (CUSTOMER_SELF_TYPES.has(taskType)) channels.push({ key: 'customer_self', label: 'الزبون نفسه', icon: Smartphone, soon: true });
+  // DEC-027 D8: built (activation confirmed from the customer).
+  if (CUSTOMER_SELF_TYPES.has(taskType)) channels.push({ key: 'customer_self', label: 'الزبون نفسه', icon: Smartphone });
   return channels;
 }
 

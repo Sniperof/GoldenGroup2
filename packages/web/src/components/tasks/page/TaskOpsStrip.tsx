@@ -47,9 +47,10 @@ function sideFlag(task: any): { label: string; tone: string } | null {
   if (task.status === 'cancelled') return { label: 'ملغاة', tone: 'bg-slate-100 text-slate-600 border-slate-200' };
   if (task.activeVisit?.status === 'in_progress') return { label: 'الفريق عند الزبون الآن', tone: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
   const office = officeResultOf(task);
-  if (task.lastAttempt?.channel === 'office' && office && !office.reversedAt) {
+  if (task.lastAttempt?.channel && task.lastAttempt.channel !== 'field_visit' && office && !office.reversedAt) {
+    const from = task.lastAttempt.channel === 'customer_self' ? 'نتيجة من الزبون نفسه' : 'نتيجة من المكتب';
     return {
-      label: office.canReverse ? 'نتيجة من المكتب · ضمن مهلة التعديل' : 'نتيجة من المكتب',
+      label: office.canReverse ? `${from} · ضمن مهلة التعديل` : from,
       tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     };
   }
@@ -141,7 +142,7 @@ function AttemptsIndicator({ task }: { task: any }) {
       icon={Repeat2} label="المحاولات" tone="bg-amber-100 text-amber-700"
       main={count === 0 ? 'لا محاولات بعد' : `${count} ${count === 1 ? 'محاولة' : 'محاولات'}`}
       mainTone={count === 0 ? 'text-slate-400' : 'text-slate-800'}
-      sub={last ? `آخرها: ${taskDecisionLabel(last.finalDecision, taskType)}${last.channel === 'office' ? ' · من المكتب' : ''}` : undefined}
+      sub={last ? `آخرها: ${taskDecisionLabel(last.finalDecision, taskType)}${last.channel === 'office' ? ' · من المكتب' : last.channel === 'customer_self' ? ' · من الزبون نفسه' : ''}` : undefined}
     />
   );
 }
@@ -162,7 +163,7 @@ function VisitIndicator({ task }: { task: any }) {
     return (
       <Indicator icon={Check} label="تاريخ الإتمام" tone="bg-emerald-100 text-emerald-700"
         main={shortDate(task.lastAttempt.closedAt)}
-        sub={task.lastAttempt.visitId ? `زيارة #${task.lastAttempt.visitId}` : task.lastAttempt.channel === 'office' ? 'من المكتب' : undefined}
+        sub={task.lastAttempt.visitId ? `زيارة #${task.lastAttempt.visitId}` : task.lastAttempt.channel === 'office' ? 'من المكتب' : task.lastAttempt.channel === 'customer_self' ? 'من الزبون نفسه' : undefined}
         to={task.lastAttempt.visitId ? `/field-visits/${task.lastAttempt.visitId}` : undefined}
       />
     );

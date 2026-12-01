@@ -17,7 +17,8 @@
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
 import {
-  cancelCreatedTaskAttempts, createdTaskBlockerMessage, findLaterAttempt, inspectCreatedTask, isVisitRevert,
+  cancelCreatedTaskAttempts, createdTaskBlockerMessage, findLaterAttempt, findLaterDependentResult,
+  laterDependentResultMessage, inspectCreatedTask, isVisitRevert,
   RELEASABLE_CREATED_TASK_STATUSES, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
   revertChannelParams, type ResultRevertTarget,
 } from './resultRevertChannel.js';
@@ -116,6 +117,9 @@ export async function reverseOfficeDeviceDelivery(
       || !same(after.cancellation_reason, t.cancellation_reason)) {
     throw new DeliveryReversalError('تغيّرت حالة المهمة منذ التسليم', 409);
   }
+  // D3 (general rule): a later result elsewhere on the same device / contract / installment.
+  const dependent = await findLaterDependentResult(db, openTaskId, resultId, context);
+  if (dependent) throw new DeliveryReversalError(laterDependentResultMessage(dependent), 409);
   const laterAttempt = await findLaterAttempt(db, openTaskId, context, t.created_at);
   if (laterAttempt) {
     throw new DeliveryReversalError(`لا يمكن التراجع لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`, 409);
@@ -129,19 +133,6 @@ export async function reverseOfficeDeviceDelivery(
   );
   if (!device || DEVICE_FIELDS.some(field => !same(device[field], effects.device.after[field]))) {
     throw new DeliveryReversalError('تغيّرت حالة الجهاز أو بياناته منذ التسليم (مثل تركيبه أو تشغيله)', 409);
-  }
-  const { rows: [laterResult] } = await db.query(
-    `SELECT r.id, ot.task_type
-       FROM visit_task_results r
-       LEFT JOIN visit_tasks vt ON vt.id = r.visit_task_id
-       JOIN open_tasks ot ON ot.id = COALESCE(r.open_task_id, vt.source_open_task_id)
-      WHERE ot.device_id = $1 AND r.id <> $2 AND r.reverted_at IS NULL
-        AND (r.created_at, r.id) > ((SELECT created_at FROM visit_task_results WHERE id = $2), $2::bigint)
-      ORDER BY r.id LIMIT 1`,
-    [effects.device.id, resultId],
-  );
-  if (laterResult) {
-    throw new DeliveryReversalError(`سُجّلت نتيجة لاحقة #${laterResult.id} على الجهاز نفسه`, 409);
   }
 
   const installationTaskId = effects.createdInstallationTaskId ?? null;

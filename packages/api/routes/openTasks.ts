@@ -16,9 +16,10 @@ import { requirePermission, getOrBuildAuthContext } from '../middleware/permissi
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
 import { CollectionReversalError, loadReversalTarget, reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../services/collectionReversal.js';
-import { applyOfficeDeviceDemoResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyOfferResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { applyCustomerSelfActivationResult, applyOfficeDeviceDemoResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyOfferResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
 import { GoldenOfferReversalError, reverseOfficeGoldenOffer } from '../services/goldenOfferReversal.js';
 import { DeviceDemoReversalError, reverseOfficeDeviceDemo } from '../services/deviceDemoReversal.js';
+import { DeviceStageReversalError, reverseVisitDeviceActivation } from '../services/installationActivationReversal.js';
 import { GoldenCardReversalError, reverseOfficeGoldenCardDelivery } from '../services/goldenCardDeliveryReversal.js';
 import { GiftDeliveryReversalError, reverseOfficeGiftDelivery } from '../services/giftDeliveryReversal.js';
 import { canRecordOfficeCollection, canRecordOfficeTaskResult, canReverseOfficeCollection } from '../policies/officeCollectionPolicy.js';
@@ -3622,6 +3623,55 @@ router.post('/:id/office-golden-offer/:resultId/reverse', requirePermission('tas
   }
 });
 
+// DEC-027 D8: the customer switched the device on himself; an employee confirms it.
+router.post('/:id/office-activation', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'customer_self_result' }, () =>
+      applyCustomerSelfActivationResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, { activation_date: body.activation_date, closing_notes: body.closing_notes }, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] customer-self activation failed', error);
+    return res.status(500).json({ error: 'فشل تأكيد التشغيل' });
+  }
+});
+
+router.post('/:id/office-activation/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
+    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  }
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const result = await reverseVisitDeviceActivation(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof DeviceStageReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] customer-self activation reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن التشغيل' });
+  } finally {
+    db.release();
+  }
+});
+
 // DEC-027 D9: device demo in the office (showroom).
 router.post('/:id/office-demo', requirePermission('tasks.results.record_office'), async (req, res) => {
   const context = getAuthContext(req);
@@ -3999,6 +4049,41 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
           warrantyIds: officeResult.warranty_ids ?? [],
           canReverse: Boolean(allowed && !officeResult.reverted_at
             && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027 D8: activation confirmed from the customer.
+    if ((taskData as any).taskType === 'device_activation') {
+      const [{ rows: [selfResult] }, { rows: [selfSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by,
+                            e.payload->>'activationDate' AS activation_date
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                      LEFT JOIN task_result_effects e ON e.visit_task_result_id = r.id AND e.effect_type = 'device_activation'
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'customer_self'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id,
+                            d.status AS device_status, d.installation_date::text AS installation_date
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id
+                      LEFT JOIN installed_devices d ON d.id = t.device_id
+                     WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameBranch = selfSubject && selfSubject.branch_id === selfSubject.client_branch_id;
+      const allowed = Boolean(sameBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeActivation = {
+        canRecord: allowed && selfSubject?.device_status === 'installed',
+        deviceStatus: selfSubject?.device_status ?? null,
+        installationDate: selfSubject?.installation_date ?? null,
+        result: selfResult ? {
+          id: Number(selfResult.id),
+          recordedAt: selfResult.created_at,
+          recordedBy: selfResult.recorded_by,
+          activationDate: selfResult.activation_date,
+          reversedAt: selfResult.reverted_at,
+          canReverse: Boolean(allowed && !selfResult.reverted_at
+            && isWithinEditWindow(selfResult.created_at, await getTaskResultEditWindowHours())),
         } : null,
       };
     }

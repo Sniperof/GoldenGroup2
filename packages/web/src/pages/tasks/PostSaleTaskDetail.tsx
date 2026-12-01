@@ -3,7 +3,9 @@ import { RefreshCw } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
 import DeliveryInfoTab from '../../taskTypes/device_delivery/DeliveryInfoTab';
-import { OfficeDeliveryButton, OfficeDeliveryResult } from '../../components/tasks/OfficeDeliveryActions';
+import {
+  OfficeActivationButton, OfficeActivationResult, OfficeDeliveryButton, OfficeDeliveryResult,
+} from '../../components/tasks/OfficeDeliveryActions';
 
 // The component is mounted from four group routes; the back link must point to
 // the group the user actually came from (group segment in /tasks/group/<g>/:id),
@@ -27,8 +29,10 @@ const postSaleExtension: TaskTypeExtension = {
     render: (data) => <DeliveryInfoTab data={data} />,
   }],
   // DEC-027: HQ delivery — only the delivery type has an office channel here.
-  headerActions: ({ task }) => task.officeDelivery ? <OfficeDeliveryButton task={task} /> : null,
-  resultActions: ({ task }) => task.officeDelivery ? <OfficeDeliveryResult task={task} /> : null,
+  headerActions: ({ task }) => task.officeDelivery ? <OfficeDeliveryButton task={task} />
+    : task.officeActivation ? <OfficeActivationButton task={task} /> : null,
+  resultActions: ({ task }) => task.officeDelivery ? <OfficeDeliveryResult task={task} />
+    : task.officeActivation ? <OfficeActivationResult task={task} /> : null,
 };
 
 function overviewIssuesFor(data: TaskDetailData): string[] {

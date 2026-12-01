@@ -92,7 +92,7 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
   const cancelledBeforeScheduling = task.status === 'cancelled' && !attemptDecision;
   const effectiveHasResult = hasResult || Boolean(supersession) || cancelledBeforeScheduling || Boolean(attemptDecision);
 
-  const officeResult = officeResultOf(task) && lastAttempt?.channel === 'office' ? officeResultOf(task) : null;
+  const officeResult = officeResultOf(task) && lastAttempt?.channel && lastAttempt.channel !== 'field_visit' ? officeResultOf(task) : null;
   // A reverted office result is shown but not numbered: it is not an execution
   // attempt (owner rule 2026-11-29, visit and office).
   let counted = 0;

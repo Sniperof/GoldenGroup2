@@ -153,13 +153,13 @@ export function ScheduleTeamSection({ task }: { task: any }) {
   const slot = active
     ? { label: active.status === 'in_progress' ? 'الزيارة الجارية' : 'الزيارة القادمة', date: active.scheduledDate, time: active.scheduledTime, visitId: active.id, tone: 'sky' as const }
     : last
-      ? { label: terminal ? 'آخر محاولة · الإتمام' : 'آخر محاولة', date: last.scheduledDate ?? last.closedAt, time: last.scheduledTime, visitId: last.visitId, tone: (terminal ? 'emerald' : 'slate') as 'emerald' | 'slate', office: last.channel === 'office' }
+      ? { label: terminal ? 'آخر محاولة · الإتمام' : 'آخر محاولة', date: last.scheduledDate ?? last.closedAt, time: last.scheduledTime, visitId: last.visitId, tone: (terminal ? 'emerald' : 'slate') as 'emerald' | 'slate', office: Boolean(last.channel && last.channel !== 'field_visit') }
       : null;
   const ref = terminal ? (last?.closedAt ?? task.updatedAt ?? null) : null;
   const expectedStatus = task.expectedDate ? getExpectedDateStatus(task.expectedDate, ref) : null;
   const team = task.teamSnapshot;
   const latestOffice = officeResultOf(task);
-  const office = latestOffice && task.lastAttempt?.channel === 'office' && !latestOffice.reversedAt ? latestOffice : null;
+  const office = latestOffice && task.lastAttempt?.channel && task.lastAttempt.channel !== 'field_visit' && !latestOffice.reversedAt ? latestOffice : null;
 
   return (
     <SectionShell id="schedule-team" title="الموعد والفريق" subtitle="متى تُنفَّذ المهمة ومن ينفّذها">

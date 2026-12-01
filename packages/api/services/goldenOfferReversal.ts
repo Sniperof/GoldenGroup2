@@ -29,7 +29,7 @@
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
 import {
-  findLaterAttempt, isVisitRevert, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
+  findLaterAttempt, findLaterDependentResult, laterDependentResultMessage, isVisitRevert, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
   revertChannelParams, type ResultRevertTarget,
 } from './resultRevertChannel.js';
 import { reverseGoldenWarrantyPaymentMovement } from './financialMovements.js';
@@ -118,6 +118,9 @@ export async function reverseOfficeGoldenOffer(
       || !same(after.cancellation_reason, t.cancellation_reason)) {
     fail('تغيّرت حالة المهمة منذ التفعيل');
   }
+  // D3 (general rule): a later result elsewhere on the same device / contract / installment.
+  const dependent = await findLaterDependentResult(db, openTaskId, resultId, context);
+  if (dependent) fail(laterDependentResultMessage(dependent));
   const laterAttempt = await findLaterAttempt(db, openTaskId, context, t.created_at);
   if (laterAttempt) fail(`لا يمكن التراجع لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`);
 
@@ -147,9 +150,9 @@ export async function reverseOfficeGoldenOffer(
          LEFT JOIN visit_tasks vt ON vt.id = r.visit_task_id
          JOIN open_tasks ot ON ot.id = COALESCE(r.open_task_id, vt.source_open_task_id)
         WHERE ot.device_id = $1 AND r.id <> $2 AND r.reverted_at IS NULL
-          AND (r.created_at, r.id) > ($3::timestamptz, $2::bigint)
+          AND (r.created_at, r.id) > ((SELECT created_at FROM visit_task_results WHERE id = $2), $2::bigint)
         ORDER BY r.id LIMIT 1`,
-      [w.deviceId, resultId, t.created_at],
+      [w.deviceId, resultId],
     );
     if (laterResult) fail(`سُجّلت نتيجة لاحقة #${laterResult.id} على الجهاز #${w.deviceId} (مثل صيانة تحت الكفالة)`);
     const { rows: [device] } = await db.query(

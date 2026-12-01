@@ -156,3 +156,50 @@ export async function cancelCreatedTaskAttempts(db: Queryable, attemptIds: numbe
     [attemptIds],
   );
 }
+
+/**
+ * DEC-023 D3 (general rule): a result recorded after this one — in another
+ * visit or from the office (inside the same visit the chain decides, D1/D2) —
+ * on the same device, contract or installment is built on it. The revert is
+ * refused until that result is reverted first, and the blocker is named.
+ * Results reverted earlier in the same chain are already stamped, so they
+ * never block their own chain.
+ */
+export async function findLaterDependentResult(
+  db: Queryable, openTaskId: number, resultId: number, target: ResultRevertTarget,
+): Promise<{ resultId: number; label: string; visitId: number | null; channel: string } | null> {
+  const { rows: [later] } = await db.query(
+    `SELECT r.id, r.execution_channel, vt.field_visit_id,
+            COALESCE(ttc.arabic_label, other.task_type) AS label
+       FROM open_tasks mine
+       JOIN visit_task_results r ON r.id <> $2 AND r.reverted_at IS NULL
+       LEFT JOIN visit_tasks vt ON vt.id = r.visit_task_id
+       JOIN open_tasks other ON other.id = COALESCE(r.open_task_id, vt.source_open_task_id)
+       LEFT JOIN task_type_config ttc ON ttc.task_type = other.task_type
+      WHERE mine.id = $1
+        AND ($3::bigint IS NULL OR vt.field_visit_id IS DISTINCT FROM
+             (SELECT own.field_visit_id FROM visit_tasks own WHERE own.id = $3))
+        AND (r.created_at, r.id) > ((SELECT created_at FROM visit_task_results WHERE id = $2), $2::bigint)
+        AND (other.id = mine.id
+          OR (mine.device_id IS NOT NULL AND other.device_id = mine.device_id)
+          OR (mine.contract_id IS NOT NULL AND other.contract_id = mine.contract_id)
+          OR (mine.installment_id IS NOT NULL AND other.installment_id = mine.installment_id)
+          OR (mine.maintenance_installment_id IS NOT NULL AND other.maintenance_installment_id = mine.maintenance_installment_id)
+          OR (mine.warranty_installment_id IS NOT NULL AND other.warranty_installment_id = mine.warranty_installment_id))
+      ORDER BY r.created_at, r.id
+      LIMIT 1`,
+    [openTaskId, resultId, target.visitTaskId ?? null],
+  );
+  return later ? {
+    resultId: Number(later.id),
+    label: String(later.label),
+    visitId: later.field_visit_id == null ? null : Number(later.field_visit_id),
+    channel: String(later.execution_channel),
+  } : null;
+}
+
+export function laterDependentResultMessage(later: { label: string; visitId: number | null; channel: string }) {
+  const where = later.visitId != null ? `في الزيارة #${later.visitId}`
+    : later.channel === 'customer_self' ? 'من الزبون نفسه' : 'من المكتب';
+  return `لا يمكن التراجع: «${later.label}» نُفّذت ${where} بعد هذه النتيجة، على الجهاز أو العقد أو القسط نفسه — تراجع عنها أولاً`;
+}

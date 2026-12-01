@@ -416,6 +416,9 @@ export default function VisitDetailPage() {
     // DEC-023: result edit (revert + re-entry) on a completed visit, within its window.
     const resultEdit = visit.resultEdit ?? null;
     const canEditVisitResults = Boolean(resultEdit?.allowed && resultEdit?.open);
+    // Past the window an open session can still be completed, never extended (D8).
+    const canCompleteSession = Boolean(resultEdit?.allowed && (resultEdit?.open || resultEdit?.sessionOpen));
+    const windowOver = Boolean(resultEdit?.sessionOpen && !resultEdit?.open);
     const inEditSession = resultEdit?.editSessionId != null;
     const revertibleTypes: string[] = resultEdit?.revertibleTaskTypes ?? [];
     const canCloseVisit = canExecute && visit.status === 'completed' && allTasksHaveFinalDecision && !inEditSession;
@@ -736,10 +739,12 @@ export default function VisitDetailPage() {
                             <p className="text-sm font-bold text-amber-800">الزيارة في وضع التعديل</p>
                             <p className="text-xs text-amber-700">
                                 أعد إدخال نتيجة كل مهمة تراجعت عنها، ثم أنهِ التعديل.
-                                {resultEdit?.windowEndsAt && <> المهلة تنتهي {new Date(resultEdit.windowEndsAt).toLocaleString('ar-SY', { dateStyle: 'medium', timeStyle: 'short' })}.</>}
+                                {windowOver
+                                    ? <> انتهت المهلة: أكمل هذه الجلسة فقط، ولا يمكن تراجع جديد.</>
+                                    : resultEdit?.windowEndsAt && <> المهلة تنتهي {new Date(resultEdit.windowEndsAt).toLocaleString('ar-SY-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' })}.</>}
                             </p>
                         </div>
-                        {canEditVisitResults && (
+                        {canCompleteSession && (
                             <button onClick={handleFinishEdit} disabled={actionLoading === 'finish-edit'}
                                 className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-sm font-bold text-white hover:bg-amber-500 disabled:opacity-60">
                                 {actionLoading === 'finish-edit' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
@@ -751,7 +756,8 @@ export default function VisitDetailPage() {
 
                 {/* ── ٦) مهام الزيارة ── */}
                 <Section icon={ClipboardList} title={`مهام الزيارة (${tasks.length})`} accent="text-indigo-600"
-                    action={visit.status === 'in_progress' ? (
+                    // DEC-023 D4/D6: in edit mode the editor pulls the task a re-entered result created.
+                    action={visit.status === 'in_progress' || (canCompleteSession && inEditSession) ? (
                         <button onClick={() => setPullOpen(true)}
                             className="flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-500">
                             <ListPlus className="w-3.5 h-3.5" /> سحب مهمة
@@ -776,7 +782,7 @@ export default function VisitDetailPage() {
                             const canEditResult = canRecordResults && visit.status === 'completed' && hasResult && canOpenResultModal && !revertible;
                             const canRevert = canEditVisitResults && hasResult && revertible;
                             // DEC-023 D4: a reverted task waits for its new result in the same visit.
-                            const canRedo = canEditVisitResults && inEditSession && !hasResult
+                            const canRedo = canCompleteSession && inEditSession && !hasResult
                                 && task.status !== 'cancelled' && canOpenResultModal;
                             const decisionMeta = getFinalDecisionMeta(task.final_decision, task.task_type);
                             const outcomeMeta = getDerivedOutcomeMeta(task);
@@ -838,6 +844,23 @@ export default function VisitDetailPage() {
                                         </div>
                                     )}
 
+                                    {/* DEC-023 D5: النتائج المتراجَع عنها تبقى ظاهرة ولا تُحذف */}
+                                    {Array.isArray(task.revertedResults) && task.revertedResults.length > 0 && (
+                                        <div className="mt-3 space-y-1.5 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-2.5">
+                                            <p className="flex items-center gap-1 text-xs font-bold text-slate-500">
+                                                <RotateCcw className="h-3.5 w-3.5" /> نتائج متراجَع عنها ({task.revertedResults.length})
+                                            </p>
+                                            {task.revertedResults.map((old: any) => (
+                                                <div key={old.id} className="text-xs text-slate-500">
+                                                    <span className="font-semibold line-through">{taskDecisionLabel(old.finalDecision, task.task_type)}</span>
+                                                    {' · '}تراجع {old.revertedBy ?? '—'} في {new Date(old.revertedAt).toLocaleString('ar-SY-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' })}
+                                                    {old.operationId != null && <span className="text-slate-400"> · عملية #{old.operationId}</span>}
+                                                    {old.reason && <span> · السبب: {old.reason}</span>}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+
                                     {/* القطع والمبالغ لمهام الصيانة بهذه الزيارة */}
                                     {task.maintenanceFinance && <MaintenanceFinanceBlock finance={task.maintenanceFinance} />}
 
@@ -895,7 +918,8 @@ export default function VisitDetailPage() {
                                             <span className="text-xs text-emerald-600 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> النتيجة مسجّلة</span>
                                         )}
                                         {/* DEC-010 D-PB8: undo a pulled, still-pending task */}
-                                        {visit.status === 'in_progress' && task.added_via === 'pull' && !hasResult && (
+                                        {(visit.status === 'in_progress' || (canCompleteSession && inEditSession))
+                                            && task.added_via === 'pull' && !hasResult && task.status !== 'cancelled' && (
                                             <button onClick={() => handleRemovePulled(task.id)} disabled={removingTaskId === task.id}
                                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 disabled:opacity-60 transition-colors">
                                                 {removingTaskId === task.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <XCircle className="w-3.5 h-3.5" />} إلغاء السحب

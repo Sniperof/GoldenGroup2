@@ -30,6 +30,7 @@ function fixture(blocker?: Blocker, opts: { detached?: boolean } = {}) {
           detachedBooking: opts.detached ? { visitId: '77' } : null,
         } }] };
       }
+      if (sql.startsWith('SELECT r.id, r.execution_channel')) return { rows: [] };
       if (sql.startsWith('SELECT vt.field_visit_id FROM visit_tasks vt')) return { rows: blocker === 'task-in-visit' ? [{ field_visit_id: 66 }] : [] };
       if (sql.startsWith('SELECT id, status FROM gift_records')) {
         return { rows: [{ id: 5, status: 'delivered' }, { id: 6, status: blocker === 'gift-changed' ? 'cancelled' : 'delivered' }] };

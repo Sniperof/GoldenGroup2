@@ -15,9 +15,11 @@
 // ============================================================
 
 import type { PoolClient } from 'pg';
+import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
 import {
-  cancelCreatedTaskAttempts, createdTaskBlockerMessage, findLaterAttempt, inspectCreatedTask,
-  journalMatchesTarget, RELEASABLE_CREATED_TASK_STATUSES, restoreVisitAttempt, restoredTaskStatus,
+  cancelCreatedTaskAttempts, createdTaskBlockerMessage, findLaterAttempt, findLaterDependentResult, inspectCreatedTask,
+  laterDependentResultMessage,
+  isVisitRevert, journalMatchesTarget, RELEASABLE_CREATED_TASK_STATUSES, restoreVisitAttempt, restoredTaskStatus,
   type ResultRevertTarget,
 } from './resultRevertChannel.js';
 
@@ -43,7 +45,7 @@ const fail = (message: string, status = 409): never => { throw new DeviceStageRe
 interface StageJournal {
   device: { id: number; before: Row; after: Row };
   openTask: { id: number; before: Row; after: Row };
-  visitTask: { id: number; before: string; after: string };
+  visitTask: { id: number; before: string; after: string } | null;
 }
 
 /** Shared part: lock, load the result and its journal, the common D3 checks. */
@@ -52,21 +54,32 @@ async function loadStage<T extends StageJournal>(
 ) {
   const why = (reason ?? '').trim();
   if (!why) fail('سبب التراجع مطلوب', 400);
-  if (target.visitTaskId == null) fail('هذا النوع يُسجَّل في الزيارة فقط', 400);
+  // Installation is visit-only; activation also comes from the customer (DEC-027 D8).
+  const visit = isVisitRevert(target);
+  if (!visit && taskType !== 'device_activation') fail('هذا النوع يُسجَّل في الزيارة فقط', 400);
 
   await db.query('SELECT id FROM open_tasks WHERE id = $1 FOR UPDATE', [openTaskId]);
+  const windowHours = visit ? 0 : await getTaskResultEditWindowHours();
   const { rows: [t] } = await db.query(
-    `SELECT ot.branch_id, ot.status AS open_task_status, ot.last_waiting_status, ot.cancellation_reason,
-            ot.device_id, r.id AS result_id, r.reverted_at, r.final_decision, r.created_at
+    `SELECT ot.branch_id, c.branch_id AS client_branch_id, ot.status AS open_task_status,
+            ot.last_waiting_status, ot.cancellation_reason,
+            ot.device_id, r.id AS result_id, r.reverted_at, r.final_decision, r.created_at,
+            r.created_at <= clock_timestamp() - make_interval(hours => $5::int) AS correction_expired
        FROM open_tasks ot
+       JOIN clients c ON c.id = ot.client_id
        JOIN visit_task_results r ON r.open_task_id = ot.id
       WHERE ot.id = $1 AND r.id = $2 AND ot.task_type = $3
-        AND r.execution_channel = 'field_visit' AND r.visit_task_id = $4`,
-    [openTaskId, target.resultId, taskType, target.visitTaskId],
+        AND (($4::bigint IS NOT NULL AND r.execution_channel = 'field_visit' AND r.visit_task_id = $4)
+          OR ($4::bigint IS NULL AND r.execution_channel IN ('office', 'customer_self')))`,
+    [openTaskId, target.resultId, taskType, target.visitTaskId ?? null, windowHours],
   );
   if (!t) fail('لا توجد نتيجة بهذا الرقم على المهمة', 404);
-  if (!t.branch_id || !target.authorizeBranch(Number(t.branch_id))) fail('ليست لديك صلاحية التراجع في هذا الفرع', 403);
+  if (!t.branch_id || (!visit && Number(t.branch_id) !== Number(t.client_branch_id))
+      || !target.authorizeBranch(Number(t.branch_id))) {
+    fail('ليست لديك صلاحية التراجع في هذا الفرع', 403);
+  }
   if (t.reverted_at) fail('تم التراجع عن هذه النتيجة سابقاً');
+  if (!visit && t.correction_expired) fail('انتهت مهلة تصحيح هذه النتيجة');
   await db.query('SELECT id FROM visit_task_results WHERE id = $1 FOR UPDATE', [t.result_id]);
   const { rows: [again] } = await db.query('SELECT reverted_at FROM visit_task_results WHERE id = $1', [t.result_id]);
   if (again?.reverted_at) fail('تم التراجع عن هذه النتيجة سابقاً');
@@ -90,16 +103,9 @@ async function loadStage<T extends StageJournal>(
   }
   const laterAttempt = await findLaterAttempt(db, openTaskId, target, t.created_at);
   if (laterAttempt) fail(`لا يمكن التراجع لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`);
-  const { rows: [laterResult] } = await db.query(
-    `SELECT r.id FROM visit_task_results r
-       LEFT JOIN visit_tasks vt ON vt.id = r.visit_task_id
-       JOIN open_tasks ot ON ot.id = COALESCE(r.open_task_id, vt.source_open_task_id)
-      WHERE ot.device_id = $1 AND r.id <> $2 AND r.reverted_at IS NULL
-        AND (r.created_at, r.id) > ((SELECT created_at FROM visit_task_results WHERE id = $2), $2::bigint)
-      ORDER BY r.id LIMIT 1`,
-    [effects!.device.id, resultId],
-  );
-  if (laterResult) fail(`سُجّلت نتيجة لاحقة #${laterResult.id} على الجهاز نفسه — تراجع عنها أولاً`);
+  // D3 (general rule): a later result elsewhere on the same device / contract / installment.
+  const dependent = await findLaterDependentResult(db, openTaskId, resultId, target);
+  if (dependent) fail(laterDependentResultMessage(dependent));
 
   return { why, t, resultId, journalId: journal!.id, effects: effects! };
 }

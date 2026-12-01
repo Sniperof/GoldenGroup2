@@ -1931,6 +1931,13 @@ export const api = {
       request<unknown>(`/open-tasks/${id}/office-golden-offer/${resultId}/reverse`, {
         method: 'POST', body: JSON.stringify({ reason }),
       }),
+    // DEC-027 D8: activation confirmed from the customer.
+    recordCustomerSelfActivation: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-activation`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseCustomerSelfActivation: (id: number, resultId: number, reason: string) =>
+      request<unknown>(`/open-tasks/${id}/office-activation/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      }),
     recordOfficeDemo: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-demo`, { method: 'POST', body: JSON.stringify(data) }),
     reverseOfficeDemo: (id: number, resultId: number, reason: string) =>

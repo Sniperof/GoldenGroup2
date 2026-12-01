@@ -20,7 +20,7 @@
 
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
-import { restoreVisitAttempt } from './resultRevertChannel.js';
+import { findLaterDependentResult, laterDependentResultMessage, restoreVisitAttempt } from './resultRevertChannel.js';
 
 export class CollectionReversalError extends Error {
   status: number;
@@ -253,6 +253,12 @@ async function reverseCollection(
         throw new CollectionReversalError(`لا يمكن العكس لأن مهمة المتابعة #${followupId} تغيّرت أو دخلت زيارة`, 409);
       }
     }
+    // D3 (general rule): a later result elsewhere on the same installment / contract / device.
+    const dependent = await findLaterDependentResult(db, openTaskId, vtrId, {
+      resultId: vtrId, authorizeBranch: () => true,
+      visitTaskId: office ? office.visitTaskId : Number(t.visit_task_id),
+    });
+    if (dependent) throw new CollectionReversalError(laterDependentResultMessage(dependent), 409);
   }
 
   // Lock the installment row (balance is recomputed below).

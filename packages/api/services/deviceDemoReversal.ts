@@ -20,7 +20,7 @@
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
 import {
-  findLaterAttempt, isVisitRevert, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
+  findLaterAttempt, findLaterDependentResult, laterDependentResultMessage, isVisitRevert, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
   revertChannelParams, type ResultRevertTarget,
 } from './resultRevertChannel.js';
 
@@ -115,6 +115,9 @@ export async function reverseOfficeDeviceDemo(
       || !same(e.openTask.after.cancellation_reason, t.cancellation_reason)) {
     fail('تغيّرت حالة المهمة منذ تسجيل العرض');
   }
+  // D3 (general rule): a later result elsewhere on the same device / contract / installment.
+  const dependent = await findLaterDependentResult(db, openTaskId, resultId, context);
+  if (dependent) fail(laterDependentResultMessage(dependent));
   const laterAttempt = await findLaterAttempt(db, openTaskId, context, t.created_at);
   if (laterAttempt) fail(`لا يمكن التراجع لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`);
 

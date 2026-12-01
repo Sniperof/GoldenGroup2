@@ -37,6 +37,8 @@ import { OPEN_TASK_TYPE_LABELS, isHiddenOperationalTaskType } from '@golden-crm/
 type VisitView = 'daily' | 'branch' | 'team' | 'documentation' | 'tasks';
 
 interface VisitRow {
+  /** DEC-023 D6: an open result-edit session. */
+  inEditMode?: boolean;
   id: number;
   visitType: string | null;
   visitFamily: string | null;
@@ -333,7 +335,7 @@ function StatusWithTier({ row }: { row: VisitRow }) {
   const tier = maxTier(row);
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
-      <StatusBadge status={row.status} />
+      <StatusBadge status={row.status} editing={Boolean(row.inEditMode)} />
       {tier > 0 && <TierBadge row={row} />}
     </div>
   );
@@ -343,10 +345,18 @@ function taskTypeLabel(taskType: string) {
   return (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskType] || taskType;
 }
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({ status, editing = false }: { status: string; editing?: boolean }) {
   return (
-    <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-bold ${VISIT_STATUS_COLORS[status] || 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-      {VISIT_STATUS_LABELS[status] || status}
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-bold ${VISIT_STATUS_COLORS[status] || 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+        {VISIT_STATUS_LABELS[status] || status}
+      </span>
+      {/* DEC-023 D6: results of this visit are being corrected. */}
+      {editing && (
+        <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700">
+          وضع التعديل
+        </span>
+      )}
     </span>
   );
 }
@@ -896,7 +906,7 @@ export default function VisitsListPage() {
           label: 'الحالة',
           sortable: true,
           width: '130px',
-          render: (row) => <StatusBadge status={row.status} />,
+          render: (row) => <StatusBadge status={row.status} editing={Boolean(row.inEditMode)} />,
         },
         {
           key: 'responsible',
@@ -1125,7 +1135,7 @@ export default function VisitsListPage() {
         label: 'الحالة',
         sortable: true,
         width: '150px',
-        render: (row) => <StatusBadge status={row.status} />,
+        render: (row) => <StatusBadge status={row.status} editing={Boolean(row.inEditMode)} />,
       },
       {
         key: 'clientName',

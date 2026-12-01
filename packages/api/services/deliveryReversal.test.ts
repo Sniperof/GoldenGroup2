@@ -45,7 +45,10 @@ function fixture(blocker?: Blocker, opts: { detached?: boolean } = {}) {
       if (sql.includes('FROM installed_devices WHERE id = $1 FOR UPDATE')) {
         return { rows: [blocker === 'device-changed' ? { ...deviceAfter, status: 'installed' } : deviceAfter] };
       }
-      if (sql.startsWith('SELECT r.id, ot.task_type')) return { rows: blocker === 'later-result' ? [{ id: 90, task_type: 'device_installation' }] : [] };
+      // DEC-023 D3 general rule: a later result on the same device / contract / installment.
+      if (sql.startsWith('SELECT r.id, r.execution_channel')) {
+        return { rows: blocker === 'later-result' ? [{ id: 90, execution_channel: 'field_visit', field_visit_id: 5, label: 'تركيب جهاز' }] : [] };
+      }
       if (sql.startsWith('SELECT status, source_context_type')) {
         return { rows: [{ status: blocker === 'installation-changed' ? 'needs_follow_up' : 'open', source_context_type: 'device_delivery', source_context_id: 8 }] };
       }

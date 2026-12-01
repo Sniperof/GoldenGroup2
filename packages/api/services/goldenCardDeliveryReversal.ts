@@ -12,7 +12,7 @@
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
 import {
-  findLaterAttempt, isVisitRevert, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
+  findLaterAttempt, findLaterDependentResult, laterDependentResultMessage, isVisitRevert, journalMatchesTarget, restoreVisitAttempt, restoredTaskStatus,
   revertChannelParams, type ResultRevertTarget,
 } from './resultRevertChannel.js';
 
@@ -89,6 +89,9 @@ export async function reverseOfficeGoldenCardDelivery(
       || !same(after.cancellation_reason, t.cancellation_reason)) {
     throw new GoldenCardReversalError('تغيّرت حالة المهمة منذ التسليم', 409);
   }
+  // D3 (general rule): a later result elsewhere on the same device / contract / installment.
+  const dependent = await findLaterDependentResult(db, openTaskId, resultId, context);
+  if (dependent) throw new GoldenCardReversalError(laterDependentResultMessage(dependent), 409);
   const laterAttempt = await findLaterAttempt(db, openTaskId, context, t.created_at);
   if (laterAttempt) {
     throw new GoldenCardReversalError(`لا يمكن التراجع لأن المهمة دخلت الزيارة #${laterAttempt.field_visit_id}`, 409);

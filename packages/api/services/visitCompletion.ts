@@ -30,6 +30,40 @@ export interface CheckResult {
 }
 
 /**
+ * DEC-007 D44 guards, shared with the end of a result-edit session (DEC-023
+ * D6: finishing the edit recomputes completion with the same rules).
+ */
+export async function readVisitCompletionGuards(
+  db: Pick<PoolClient, 'query'>, visitId: number,
+): Promise<{ pendingTaskCount: number; hasSurvey: boolean; missing: ('tasks' | 'survey')[] }> {
+  // Guard 1 (DEC-007 D44 §1): every visit_task has a visit_task_result
+  // with final_decision != NULL.
+  const { rows: pendingTasks } = await db.query<{ pending: number }>(
+    `SELECT COUNT(*)::int AS pending
+       FROM visit_tasks vt
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
+      WHERE vt.field_visit_id = $1
+        AND (vtr.id IS NULL OR vtr.final_decision IS NULL)
+        -- A task released by a revert left the visit (DEC-023 D4).
+        AND NOT (vt.status = 'cancelled' AND vtr.id IS NULL)`,
+    [visitId],
+  );
+  const pendingTaskCount = Number(pendingTasks[0]?.pending ?? 0);
+  // Guard 2 (DEC-007 D44 §2): visit_surveys exists for this visit (filled
+  // or skipped — the CHECK constraint in migration 214 guarantees a row is
+  // valid only if one branch is satisfied).
+  const { rows: surveyRows } = await db.query<{ has_survey: number }>(
+    `SELECT COUNT(*)::int AS has_survey FROM visit_surveys WHERE field_visit_id = $1`,
+    [visitId],
+  );
+  const hasSurvey = Number(surveyRows[0]?.has_survey ?? 0) > 0;
+  const missing: ('tasks' | 'survey')[] = [];
+  if (pendingTaskCount > 0) missing.push('tasks');
+  if (!hasSurvey) missing.push('survey');
+  return { pendingTaskCount, hasSurvey, missing };
+}
+
+/**
  * Runs the DEC-007 D44 guards and, if they pass and the visit is in `ended`,
  * transitions to `completed`. A visit must record its physical end/GPS before
  * documentation can complete it.
@@ -69,34 +103,8 @@ export async function checkAndCompleteVisit(
       return { completed: false, reason: `status_not_eligible:${status}` };
     }
 
-    // 2. Guard 1 (DEC-007 D44 §1): every visit_task has a visit_task_result
-    //    with final_decision != NULL.
-    const { rows: pendingTasks } = await client.query<{ pending: number }>(
-      `SELECT COUNT(*)::int AS pending
-         FROM visit_tasks vt
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
-        WHERE vt.field_visit_id = $1
-          AND (vtr.id IS NULL OR vtr.final_decision IS NULL)
-          -- A task released by a revert left the visit (DEC-023 D4).
-          AND NOT (vt.status = 'cancelled' AND vtr.id IS NULL)`,
-      [visitId],
-    );
-    const pendingTaskCount = Number(pendingTasks[0]?.pending ?? 0);
-
-    // 3. Guard 2 (DEC-007 D44 §2): visit_surveys exists for this visit (filled
-    //    or skipped — the CHECK constraint in migration 214 guarantees a row
-    //    is valid only if one branch is satisfied).
-    const { rows: surveyRows } = await client.query<{ has_survey: number }>(
-      `SELECT COUNT(*)::int AS has_survey
-         FROM visit_surveys
-        WHERE field_visit_id = $1`,
-      [visitId],
-    );
-    const hasSurvey = Number(surveyRows[0]?.has_survey ?? 0) > 0;
-
-    const missing: ('tasks' | 'survey')[] = [];
-    if (pendingTaskCount > 0) missing.push('tasks');
-    if (!hasSurvey) missing.push('survey');
+    // 2–3. Guards (DEC-007 D44 §1 tasks, §2 survey).
+    const { pendingTaskCount, missing } = await readVisitCompletionGuards(client, visitId);
 
     if (missing.length > 0) {
       if (!useExternal) await client.query('ROLLBACK');

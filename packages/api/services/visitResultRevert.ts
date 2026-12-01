@@ -21,6 +21,7 @@
 
 import type { PoolClient } from 'pg';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
+import { readVisitCompletionGuards } from './visitCompletion.js';
 import { reverseVisitInstallmentCollection } from './collectionReversal.js';
 import { reverseOfficeDeviceDelivery } from './deliveryReversal.js';
 import { reverseOfficeGiftDelivery } from './giftDeliveryReversal.js';
@@ -153,14 +154,23 @@ export async function loadVisitEditState(
   };
 }
 
-/** D8/D9: results of this visit can still be corrected. Throws the reason otherwise. */
-export function assertVisitEditable(state: VisitEditState | null): asserts state is VisitEditState {
+/**
+ * D8/D9: results of this visit can still be corrected. Throws the reason otherwise.
+ * completingSession (owner decision 2026-11-30): past the window, an edit
+ * session that is still open may be completed — re-entry, pull, finish — so a
+ * revert is never left half done; a NEW revert stays refused.
+ */
+export function assertVisitEditable(
+  state: VisitEditState | null, options: { completingSession?: boolean } = {},
+): asserts state is VisitEditState {
   if (!state) throw new VisitResultRevertError('الزيارة غير موجودة', 404);
   if (state.status === 'closed') throw new VisitResultRevertError('الزيارة مُقفلة — لا يمكن تعديل نتائجها');
   if (state.status !== 'completed' || !state.completedAt) {
     throw new VisitResultRevertError('تعديل النتائج متاح بعد اكتمال الزيارة');
   }
-  if (!state.windowOpen) throw new VisitResultRevertError('انتهت مهلة تعديل نتائج هذه الزيارة');
+  if (!state.windowOpen && !(options.completingSession && state.editSessionId != null)) {
+    throw new VisitResultRevertError('انتهت مهلة تعديل نتائج هذه الزيارة');
+  }
 }
 
 export async function revertVisitTaskResult(
@@ -237,17 +247,12 @@ export async function finishVisitEditSession(
     throw new VisitResultRevertError('ليست لديك صلاحية تعديل نتائج زيارات هذا الفرع', 403);
   }
   if (state.editSessionId == null) throw new VisitResultRevertError('الزيارة ليست في وضع التعديل');
-  const { rows: [pending] } = await db.query(
-    `SELECT COUNT(*)::int AS count
-       FROM visit_tasks vt
-      WHERE vt.field_visit_id = $1 AND vt.status <> 'cancelled'
-        AND NOT EXISTS (SELECT 1 FROM visit_task_results r
-                         WHERE r.visit_task_id = vt.id AND r.reverted_at IS NULL AND r.final_decision IS NOT NULL)`,
-    [visitId],
-  );
-  if (Number(pending.count) > 0) {
-    throw new VisitResultRevertError(`سجّل نتيجة ${Number(pending.count) === 1 ? 'المهمة المتبقية' : `المهام المتبقية (${pending.count})`} قبل إنهاء التعديل`);
+  // D6: finishing recomputes completion with the visit's own guards (DEC-007 D44).
+  const guards = await readVisitCompletionGuards(db, visitId);
+  if (guards.pendingTaskCount > 0) {
+    throw new VisitResultRevertError(`سجّل نتيجة ${guards.pendingTaskCount === 1 ? 'المهمة المتبقية' : `المهام المتبقية (${guards.pendingTaskCount})`} قبل إنهاء التعديل`);
   }
+  if (!guards.hasSurvey) throw new VisitResultRevertError('استبيان الزيارة مفقود — لا تكتمل الزيارة بدونه');
   await db.query(
     `UPDATE field_visit_edit_sessions SET finished_at = NOW(), finished_by = $2 WHERE id = $1`,
     [state.editSessionId, userId],

@@ -5,7 +5,8 @@ import pg, { type PoolClient } from 'pg';
 import { DATABASE_URL } from '../packages/api/config/env.js';
 import appPool from '../packages/api/db.js';
 import { runWithChangeContext } from '../packages/api/auditContext.js';
-import { applyDeviceActivationResult, applyDeviceInstallationResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { applyCustomerSelfActivationResult, applyDeviceActivationResult, applyDeviceInstallationResult } from '../packages/api/services/visitTaskResultReflection.js';
+import { reverseVisitDeviceActivation } from '../packages/api/services/installationActivationReversal.js';
 import { applyDeviceDeliveryResult, applyGiftDeliveryResult, applyInstallmentCollectionResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeInstallmentCollectionResult } from '../packages/api/services/visitTaskResultReflection.js';
 import { reverseOfficeGiftDelivery } from '../packages/api/services/giftDeliveryReversal.js';
 import { applyGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult } from '../packages/api/services/visitTaskResultReflection.js';
@@ -19,6 +20,7 @@ import type { InstallmentCollectionResultBody } from '../packages/api/services/v
 import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../packages/api/services/collectionReversal.js';
 import { loadOfficeCollectionPlanningNotices } from '../packages/api/services/officeCollectionPlanningNotices.js';
 import { verifyOfficeCollectionHttp } from './verify-office-collection-http.js';
+import { verifyVisitEditHttp } from './verify-visit-edit-http.js';
 import { finishVisitEditSession, loadRevertChain, revertVisitTaskResult } from '../packages/api/services/visitResultRevert.js';
 
 const url = new URL(DATABASE_URL);
@@ -1084,6 +1086,8 @@ try {
     "SELECT 1 FROM information_schema.columns WHERE table_name = 'field_visits' AND column_name = 'completed_at'",
   );
   if (!has517) await db.query(readFileSync('migrations/517_visit_result_revert.sql', 'utf8'));
+  const { rowCount: has518 } = await db.query("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_protect_reverted_task_result'");
+  if (!has518) await db.query(readFileSync('migrations/518_reverted_result_immutable.sql', 'utf8'));
   const { rows: [editPermission] } = await db.query(
     "SELECT allowed_scopes FROM permissions WHERE key = 'field_visits.edit_results'",
   );
@@ -1174,6 +1178,22 @@ try {
     installation_status: 'cancelled', stamped: true, revert_operation_id: undefined, warehouse_end: null,
     sessions: 1, revert_events: 1,
   });
+  // D5: the reverted row and its revisions stay exactly as they are.
+  const refusedD5 = async (sql: string, params: unknown[]) => {
+    await db.query('SAVEPOINT d5_guard');
+    await assert.rejects(db.query(sql, params), (error: any) => {
+      assert.ok(['23514', 'P0001'].includes(error.code), `${sql}: ${error.code} ${error.message}`);
+      return true;
+    });
+    await db.query('ROLLBACK TO SAVEPOINT d5_guard');
+  };
+  const revertedId = firstDelivery.visitTaskResultId;
+  await refusedD5("UPDATE visit_task_results SET final_decision = 'refused_delivery' WHERE id = $1", [revertedId]);
+  await refusedD5('UPDATE visit_task_results SET reverted_at = NULL, reverted_by = NULL, revert_reason = NULL, revert_operation_id = NULL WHERE id = $1', [revertedId]);
+  await refusedD5('DELETE FROM visit_task_results WHERE id = $1', [revertedId]);
+  await refusedD5('DELETE FROM visit_task_result_revisions WHERE visit_task_result_id = $1', [revertedId]);
+  await db.query('UPDATE visit_task_results SET updated_at = NOW() WHERE id = $1', [revertedId]);
+
   // Nothing left to revert on this task; the session cannot end with a task waiting.
   await assert.rejects(revertInVisit(), { status: 404 });
   await expectConflict(() => finishVisitEditSession(db, redoVisit, user, () => true), /المهمة المتبقية/);
@@ -1188,6 +1208,9 @@ try {
        FROM visit_task_results WHERE visit_task_id = $1`, [redoAttempt, redoDevice],
   );
   assert.deepEqual(rows, { total: 2, active: 1, device_status: 'delivered' });
+  // D6: finishing recomputes completion — the survey guard applies too.
+  await expectConflict(() => finishVisitEditSession(db, redoVisit, user, () => true), /استبيان/);
+  await db.query("INSERT INTO visit_surveys(field_visit_id, is_skipped, skip_reason) VALUES ($1, true, 'probe')", [redoVisit]);
   const finished = await finishVisitEditSession(db, redoVisit, user, () => true);
   assert.ok(finished.editSessionId);
   // The second result can be reverted on its own.
@@ -1356,8 +1379,148 @@ try {
   // The released tasks no longer hold the visit: only the delivery waits.
   await expectConflict(() => finishVisitEditSession(db, chainVisit, user, () => true), /المهمة المتبقية/);
   console.log(`PostgreSQL: chain delivery → installation → activation found from journals and reverted newest first (periodic task ${periodicTask ?? 'not generated'}) passed`);
+
+  // ── DEC-023 D3: a result in ANOTHER visit built on this one blocks, and is named ──
+  await db.query('SET LOCAL session_replication_role = replica');
+  const d3Contract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`, [client, branch],
+  );
+  const d3Device = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status) VALUES ($1,$2,$3,'pending_delivery') RETURNING id`,
+    [d3Contract, client, branch],
+  );
+  await db.query(`INSERT INTO device_possession_log(device_id, holder_type, reason) VALUES ($1,'warehouse','sale_delivery')`, [d3Device]);
+  const visitA = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status) VALUES ('service','service',$1,$2,'in_progress') RETURNING id`,
+    [branch, client],
+  );
+  const visitB = await id(
+    `INSERT INTO field_visits(visit_type, visit_family, branch_id, client_id, status) VALUES ('service','service',$1,$2,'in_progress') RETURNING id`,
+    [branch, client],
+  );
+  const d3DeliveryTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, contract_id, device_id, delivery_address)
+     VALUES ($1,$2,'device_delivery','delivery','in_execution',$3,$4,'Test address') RETURNING id`, [client, branch, d3Contract, d3Device],
+  );
+  const d3DeliveryAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_delivery','service','in_progress') RETURNING id`, [visitA, d3DeliveryTask],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const d3Delivered = await applyDeviceDeliveryResult(d3DeliveryAttempt, {
+    final_decision: 'delivered_successfully', actual_delivery_date: '2026-11-29', delivery_address: 'Test address',
+    after_delivery_action: 'create_installation_task', installation_address_same_as_delivery: true,
+    installation_required_date: '2026-12-01', customer_acknowledged: true,
+  }, user, db);
+  await db.query("UPDATE field_visits SET status = 'completed', completed_at = NOW() WHERE id = $1", [visitA]);
+  // The installation it created is carried out in visit B.
+  const d3InstallationTask = Number(d3Delivered.createdInstallationTaskId);
+  await db.query("UPDATE open_tasks SET status = 'in_execution' WHERE id = $1", [d3InstallationTask]);
+  const d3InstallationAttempt = await id(
+    `INSERT INTO visit_tasks(field_visit_id, source_open_task_id, task_type, task_family, status)
+     VALUES ($1,$2,'device_installation','service','in_progress') RETURNING id`, [visitB, d3InstallationTask],
+  );
+  await applyDeviceInstallationResult(d3InstallationAttempt, {
+    final_decision: 'installed_successfully', activation_due_date: '2026-12-02',
+    final_installation_geo_unit_id: chainGeo, final_installation_address_text: 'Probe address',
+    customer_acknowledged: true, receiver_name: 'Probe', receiver_signature: 'sig',
+  } as any, user, db);
+
+  // The chain stays inside visit A: the installation of visit B is not part of it.
+  assert.deepEqual((await loadRevertChain(db, visitA, d3DeliveryAttempt)).map(link => link.taskType), ['device_delivery']);
+  await expectConflict(
+    () => revertVisitTaskResult(db, visitA, d3DeliveryAttempt, 'تصحيح', user, () => true),
+    new RegExp(`«Test installation» نُفّذت في الزيارة #${visitB} بعد هذه النتيجة`),
+  );
+  // Once visit B's installation is reverted, the installation task still sits in visit B → still blocked, named.
+  await db.query("UPDATE field_visits SET status = 'completed', completed_at = NOW() WHERE id = $1", [visitB]);
+  await revertVisitTaskResult(db, visitB, d3InstallationAttempt, 'تصحيح التركيب', user, () => true);
+  await expectConflict(
+    () => revertVisitTaskResult(db, visitA, d3DeliveryAttempt, 'تصحيح', user, () => true),
+    new RegExp(`مهمة التركيب #${d3InstallationTask} دخلت الزيارة #${visitB}`),
+  );
+  console.log('PostgreSQL: D3 — a later result in another visit blocks with its name and visit; the chain stays inside the visit passed');
+
+  // ── DEC-027 D8: activation confirmed from the customer, and its revert ──────
+  await db.query('SET LOCAL session_replication_role = replica');
+  const selfContract = await id(
+    `INSERT INTO contracts (customer_id, branch_id, status, sale_type) VALUES ($1,$2,'active','direct') RETURNING id`, [client, branch],
+  );
+  const selfDevice = await id(
+    `INSERT INTO installed_devices(contract_id, customer_id, branch_id, status, installation_date)
+     VALUES ($1,$2,$3,'installed', CURRENT_DATE - 10) RETURNING id`, [selfContract, client, branch],
+  );
+  const selfWarranty = await id(
+    `INSERT INTO device_warranties(device_id, warranty_type, status, months) VALUES ($1,'contract','pending',12) RETURNING id`, [selfDevice],
+  );
+  const selfTask = await id(
+    `INSERT INTO open_tasks(client_id, branch_id, task_type, task_family, status, contract_id, device_id)
+     VALUES ($1,$2,'device_activation','delivery','open',$3,$4) RETURNING id`, [client, branch, selfContract, selfDevice],
+  );
+  await db.query('SET LOCAL session_replication_role = origin');
+  const { rows: [{ stated, too_early, tomorrow }] } = await db.query(
+    `SELECT (CURRENT_DATE - 3)::text AS stated, (CURRENT_DATE - 11)::text AS too_early, (CURRENT_DATE + 1)::text AS tomorrow`,
+  );
+  const selfContext = { openTaskId: selfTask, submissionKey: randomUUID(), authorizeBranch: (b: number) => b === branch };
+  await db.query('SAVEPOINT self_refusals');
+  await assert.rejects(applyCustomerSelfActivationResult(selfContext, { activation_date: tomorrow }, user, db), { status: 400 });
+  await assert.rejects(applyCustomerSelfActivationResult(selfContext, { activation_date: too_early }, user, db), { status: 400 });
+  await assert.rejects(applyCustomerSelfActivationResult(selfContext, { activation_date: '' }, user, db), { status: 400 });
+  await assert.rejects(applyCustomerSelfActivationResult({ ...selfContext, authorizeBranch: () => false }, { activation_date: stated }, user, db), { status: 403 });
+  await db.query('ROLLBACK TO SAVEPOINT self_refusals');
+
+  const selfDone = await applyCustomerSelfActivationResult(selfContext, { activation_date: stated, closing_notes: 'اتصال هاتفي' }, user, db);
+  assert.equal(selfDone.activationDate, stated);
+  assert.deepEqual(await applyCustomerSelfActivationResult(selfContext, { activation_date: stated }, user, db), selfDone);
+  const { rows: [selfState] } = await db.query(
+    `SELECT d.status AS device_status, d.activated_at::date::text AS activated_on,
+            w.status AS warranty_status, w.start_date::text AS warranty_start, w.end_date::text AS warranty_end,
+            ot.status AS task_status, r.execution_channel, r.final_decision,
+            (SELECT (to_char((CURRENT_DATE - 3) + interval '12 months', 'YYYY-MM-DD'))) AS expected_end
+       FROM installed_devices d JOIN device_warranties w ON w.device_id = d.id
+       JOIN open_tasks ot ON ot.id = $3
+       JOIN visit_task_results r ON r.id = $4
+      WHERE d.id = $1 AND w.id = $2`,
+    [selfDevice, selfWarranty, selfTask, selfDone.visitTaskResultId],
+  );
+  assert.deepEqual({ ...selfState, expected_end: undefined }, {
+    device_status: 'active', activated_on: stated, warranty_status: 'active', warranty_start: stated,
+    warranty_end: selfState.expected_end, task_status: 'completed', execution_channel: 'customer_self',
+    final_decision: 'activated_successfully', expected_end: undefined,
+  });
+  // A device already active cannot be activated again.
+  await db.query('SAVEPOINT self_again');
+  await db.query("UPDATE open_tasks SET status = 'open' WHERE id = $1", [selfTask]);
+  await assert.rejects(applyCustomerSelfActivationResult({ ...selfContext, submissionKey: randomUUID() }, { activation_date: stated }, user, db), { status: 409 });
+  await db.query('ROLLBACK TO SAVEPOINT self_again');
+
+  const selfReverted = await reverseVisitDeviceActivation(db, selfTask, {
+    resultId: selfDone.visitTaskResultId, authorizeBranch: (b: number) => b === branch,
+  }, 'التاريخ سُجّل خطأ', user);
+  assert.equal(selfReverted.openTaskStatus, 'open');
+  const { rows: [selfAfter] } = await db.query(
+    `SELECT d.status AS device_status, d.activated_at, w.status AS warranty_status, w.start_date,
+            r.reverted_at IS NOT NULL AS stamped,
+            (SELECT status FROM open_tasks WHERE id = $4) AS periodic_status
+       FROM installed_devices d JOIN device_warranties w ON w.device_id = d.id
+       JOIN visit_task_results r ON r.id = $3
+      WHERE d.id = $1 AND w.id = $2`,
+    [selfDevice, selfWarranty, selfDone.visitTaskResultId, selfDone.firstPeriodicMaintenanceTaskId],
+  );
+  assert.deepEqual(selfAfter, {
+    device_status: 'installed', activated_at: null, warranty_status: 'pending', start_date: null, stamped: true,
+    periodic_status: selfDone.firstPeriodicMaintenanceTaskId == null ? null : 'cancelled',
+  });
+  await assert.rejects(reverseVisitDeviceActivation(db, selfTask, {
+    resultId: selfDone.visitTaskResultId, authorizeBranch: () => true,
+  }, 'مرة ثانية', user), { status: 409 });
+  // After the revert the employee records the right date as a new result.
+  const selfRedo = await applyCustomerSelfActivationResult({ ...selfContext, submissionKey: randomUUID() }, { activation_date: stated }, user, db);
+  assert.notEqual(selfRedo.visitTaskResultId, selfDone.visitTaskResultId);
+  console.log(`PostgreSQL: customer-self activation (date rules, branch, resend, warranty from the stated date, periodic task ${selfDone.firstPeriodicMaintenanceTaskId ?? 'not generated'}), revert and redo passed`);
   await db.query('ROLLBACK');
   await verifyOfficeCollectionHttp(db);
+  await verifyVisitEditHttp(db);
 } finally {
   try {
     await db.query('ROLLBACK');

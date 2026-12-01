@@ -25,6 +25,7 @@ function fixture(dependency?: 'followup' | 'payment' | 'later-result' | 'already
         visitTask: { id: 7, after: 'completed' },
       } }] };
       if (sql.startsWith('SELECT field_visit_id')) return { rows: [] };
+      if (sql.startsWith('SELECT r.id, r.execution_channel')) return { rows: [] };
       if (sql.startsWith('SELECT status, source_context_type')) return { rows: [{ status: 'scheduled' }] };
       if (sql.startsWith('SELECT 1 FROM visit_tasks')) return { rowCount: 1, rows: [{}] };
       if (sql.startsWith('SELECT remaining_balance')) return { rows: [{ remaining_balance: '0' }] };

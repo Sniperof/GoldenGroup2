@@ -3956,15 +3956,22 @@ export async function activateDeviceAndBootstrapPeriodicMaintenance(
     installedDeviceId: number;
     contractId: number | null;
     performedByUserId: number;
+    /**
+     * DEC-027 D8: the date the customer stated. The device trigger stamps
+     * activated_at only when it is empty, so a given date is kept, and the
+     * contract warranty and the first periodic task count from it.
+     */
+    activatedOn?: string | null;
   },
   generateFirstTask: FirstPeriodicMaintenanceGenerator = generateFirstPeriodicMaintenanceTask,
 ): Promise<PeriodicMaintenanceGenerationResult> {
   await db.query(
     `UPDATE installed_devices
         SET status = 'active',
+            activated_at = COALESCE($2::date::timestamptz, activated_at),
             updated_at = NOW()
       WHERE id = $1`,
-    [input.installedDeviceId],
+    [input.installedDeviceId, input.activatedOn ?? null],
   );
 
   // The contract status is NOT touched here. Device activation is a device
@@ -3991,6 +3998,176 @@ export async function activateDeviceAndBootstrapPeriodicMaintenance(
     );
   }
   return generation;
+}
+
+export interface CustomerSelfActivationBody {
+  /** YYYY-MM-DD, as the customer stated it. */
+  activation_date: string;
+  closing_notes?: string | null;
+}
+
+/**
+ * DEC-027 D8: the customer switched the device on himself; an employee
+ * confirms it after a call or a message. Success only (owner 2026-12-01): a
+ * failed attempt leaves the task waiting for a visit. The date is the one the
+ * customer gave — not in the future, not before the installation. No
+ * technical reading (the baseline is taken at the first periodic visit) and
+ * no training confirmation (a field-team condition).
+ */
+export async function applyCustomerSelfActivationResult(
+  context: OfficeCollectionContext,
+  body: CustomerSelfActivationBody,
+  performedByUserId: number,
+  externalDb?: PoolClient,
+): Promise<{ visitTaskResultId: number; openTaskNewStatus: string; activationDate: string; firstPeriodicMaintenanceTaskId: number | null }> {
+  const useExternal = externalDb != null;
+  const db = useExternal ? (externalDb as PoolClient) : await pool.connect();
+  try {
+    if (!useExternal) await db.query('BEGIN');
+    // Visit start and cancellation take the visit row before its open tasks.
+    const lockedVisits = await loadOfficeCollectionBookings(db, context.openTaskId, true);
+    const { rows: [task] } = await db.query(
+      `SELECT ot.id, ot.task_type, ot.status AS open_task_status, ot.device_id, ot.contract_id,
+              ot.branch_id, c.branch_id AS client_branch_id,
+              d.status AS device_status, d.installation_date::text AS installation_date
+         FROM open_tasks ot
+         JOIN clients c ON c.id = ot.client_id
+         LEFT JOIN installed_devices d ON d.id = ot.device_id
+        WHERE ot.id = $1 FOR UPDATE OF ot FOR SHARE OF c`,
+      [context.openTaskId],
+    );
+    if (!task) throw new ResultValidationError('مهمة التشغيل غير موجودة', 404);
+    if (task.task_type !== 'device_activation') {
+      throw new ResultValidationError(`نوع المهمة "${task.task_type}" — هذا المسار خاص بتشغيل الجهاز`);
+    }
+    const branchId = Number(task.branch_id);
+    if (!isPositiveInteger(branchId) || branchId !== Number(task.client_branch_id) || !context.authorizeBranch(branchId)) {
+      throw new ResultValidationError('تأكيد التشغيل مسموح في فرع الزبون وللموظف المخوّل فقط', 403);
+    }
+    if (typeof context.submissionKey !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(context.submissionKey)) {
+      throw new ResultValidationError('مفتاح تسجيل التشغيل غير صالح');
+    }
+    // A resent request returns the result it already recorded.
+    const { rows: [previous] } = await db.query(
+      `SELECT r.id, r.reverted_at, e.payload->>'activationDate' AS activation_date,
+              (e.payload->>'createdPeriodicTaskId')::bigint AS periodic_id
+         FROM visit_task_results r
+         LEFT JOIN task_result_effects e ON e.visit_task_result_id = r.id AND e.effect_type = 'device_activation'
+        WHERE r.open_task_id = $1 AND r.submission_key = $2 AND r.execution_channel = 'customer_self'`,
+      [context.openTaskId, context.submissionKey],
+    );
+    if (previous) {
+      if (previous.reverted_at) throw new ResultValidationError('سبق التراجع عن نتيجة هذا الطلب', 409);
+      if (!useExternal) await db.query('COMMIT');
+      return {
+        visitTaskResultId: Number(previous.id), openTaskNewStatus: 'completed',
+        activationDate: previous.activation_date, firstPeriodicMaintenanceTaskId: previous.periodic_id == null ? null : Number(previous.periodic_id),
+      };
+    }
+    if (!isPositiveInteger(task.device_id)) throw new ResultValidationError('مهمة التشغيل غير مرتبطة بجهاز');
+    const { rows: [lockedDevice] } = await db.query(
+      'SELECT status FROM installed_devices WHERE id = $1 FOR UPDATE', [Number(task.device_id)],
+    );
+    if (lockedDevice?.status !== 'installed') {
+      throw new ResultValidationError('تأكيد التشغيل يحتاج جهازاً مركّباً غير مشغّل', 409);
+    }
+    const activationDate = optionalDate(body.activation_date);
+    if (!activationDate) throw new ResultValidationError('تاريخ التشغيل الذي ذكره الزبون مطلوب');
+    const { rows: [{ today }] } = await db.query(`SELECT CURRENT_DATE::text AS today`);
+    if (activationDate > today) throw new ResultValidationError('تاريخ التشغيل لا يكون في المستقبل');
+    if (task.installation_date && activationDate < task.installation_date) {
+      throw new ResultValidationError(`تاريخ التشغيل لا يسبق تاريخ التركيب (${task.installation_date})`);
+    }
+
+    const bookings = await loadOfficeCollectionBookings(db, context.openTaskId, false);
+    const [booking] = bookings;
+    if (booking && (bookings.length !== 1 || booking.visit_status !== 'scheduled' || booking.task_status !== 'pending'
+        || Number(booking.branch_id) !== branchId || !lockedVisits.some(locked => locked.visit_id === booking.visit_id))) {
+      throw new ResultValidationError(`لا يمكن تأكيد التشغيل لأن المهمة مرتبطة بالزيارة #${booking.visit_id}`, 409);
+    }
+    if (booking && context.confirmedVisitId !== undefined && Number(booking.visit_id) !== context.confirmedVisitId) {
+      throw new ResultValidationError('تغيّر حجز المهمة. حدّث الصفحة وأكّد فصل المهمة من الزيارة.', 409);
+    }
+    const allowed = booking ? ['scheduled', 'waiting_execution'] : ['open', 'needs_follow_up'];
+    if (!allowed.includes(task.open_task_status)) {
+      throw new ResultValidationError('حالة مهمة التشغيل الحالية لا تسمح بتأكيده من المكتب', 409);
+    }
+
+    // DEC-023 D2: what this result finds, so its revert can put it back.
+    const readOpenTaskState = async () => (await db.query(
+      `SELECT status, last_waiting_status, cancellation_reason, expected_date::text, expected_time
+         FROM open_tasks WHERE id = $1`, [context.openTaskId],
+    )).rows[0];
+    const readDevice = async () => (await db.query(
+      'SELECT status, activated_at FROM installed_devices WHERE id = $1', [Number(task.device_id)],
+    )).rows[0];
+    const readContractWarranties = async () => (await db.query(
+      `SELECT id, status, activated_at, start_date::text, end_date::text
+         FROM device_warranties WHERE device_id = $1 AND warranty_type = 'contract' ORDER BY id`,
+      [Number(task.device_id)],
+    )).rows;
+    const taskBefore = await readOpenTaskState();
+    const deviceBefore = await readDevice();
+    const warrantiesBefore = await readContractWarranties();
+
+    const notes = optionalText(body.closing_notes);
+    const closingNotes = `أكّد الزبون تشغيل الجهاز بنفسه بتاريخ ${activationDate}${notes ? ` — ${notes}` : ''}`;
+    const { rows: [result] } = await db.query(
+      `INSERT INTO visit_task_results
+         (open_task_id, execution_channel, submission_key, final_decision, reason_code, closing_notes, closed_by)
+       VALUES ($1, 'customer_self', $2, 'activated_successfully', NULL, $3, $4) RETURNING id`,
+      [context.openTaskId, context.submissionKey, closingNotes, performedByUserId],
+    );
+    const visitTaskResultId = Number(result.id);
+
+    const periodic = await activateDeviceAndBootstrapPeriodicMaintenance(db, {
+      installedDeviceId: Number(task.device_id),
+      contractId: task.contract_id != null ? Number(task.contract_id) : null,
+      performedByUserId,
+      activatedOn: activationDate,
+    });
+    const { rows: [side] } = await db.query(
+      `INSERT INTO visit_task_device_activation_results
+         (visit_task_result_id, outcome, customer_trained, training_notes, activation_photos, activated_by_employee_id)
+       VALUES ($1, 'activated_successfully', false, NULL, '[]'::jsonb, NULL) RETURNING id`,
+      [visitTaskResultId],
+    );
+
+    const detachedBooking = booking ? await detachOfficeBooking(db, booking) : null;
+    await db.query(
+      `UPDATE open_tasks
+          SET last_waiting_status = CASE WHEN status IN ('open', 'needs_follow_up') THEN status ELSE last_waiting_status END,
+              status = 'completed', updated_at = NOW()
+        WHERE id = $1`,
+      [context.openTaskId],
+    );
+
+    await db.query(
+      `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
+       VALUES ($1, 'device_activation', $2::jsonb)`,
+      [visitTaskResultId, JSON.stringify({
+        deviceActivationResultId: Number(side.id),
+        activationDate,
+        device: { id: Number(task.device_id), before: deviceBefore, after: await readDevice() },
+        contractWarranties: { before: warrantiesBefore, after: await readContractWarranties() },
+        openTask: { id: context.openTaskId, before: taskBefore, after: await readOpenTaskState() },
+        visitTask: null,
+        createdPeriodicTaskId: periodic.createdTaskId ?? null,
+        technicalStateId: null,
+        detachedBooking,
+      })],
+    );
+    if (!useExternal) await db.query('COMMIT');
+    return {
+      visitTaskResultId, openTaskNewStatus: 'completed', activationDate,
+      firstPeriodicMaintenanceTaskId: periodic.createdTaskId ?? null,
+    };
+  } catch (err) {
+    if (!useExternal) await db.query('ROLLBACK');
+    throw err;
+  } finally {
+    if (!useExternal) (db as PoolClient).release();
+  }
 }
 
 export async function applyDeviceActivationResult(
