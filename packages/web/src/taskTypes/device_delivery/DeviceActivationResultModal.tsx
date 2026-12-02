@@ -10,6 +10,9 @@ import {
   hasAnyTechnicalReading,
   type TechStateForm,
 } from '../../components/devices/TechnicalStateFields';
+import {
+  CorrectionNotice, readingForm, saveCorrection, type DetailCorrection,
+} from '../../components/tasks/ResultCorrectionMode';
 
 type ActivationDecision = 'activated_successfully' | 'activation_failed' | 'device_issue';
 
@@ -29,24 +32,33 @@ export default function DeviceActivationResultModal({
   task,
   onClose,
   onSaved,
+  correction,
 }: {
-  visitId: number;
+  visitId: number | null;
   taskId: number;
   task: any;
   onClose: () => void;
   onSaved: () => void;
+  /** DEC-023 D17: open the recorded result with only the notes (and the reading) editable. */
+  correction?: DetailCorrection;
 }) {
-  const [decision, setDecision] = useState<ActivationDecision>('activated_successfully');
-  const [techState, setTechState] = useState<TechStateForm>({});
+  const correcting = correction != null;
+  const saved = correction?.saved.detail ?? null;
+  // A customer-self activation has no training and no reading: only the notes are open.
+  const customerSelf = correction?.channel === 'customer_self';
+  const readingOpen = correcting && !customerSelf && correction?.reading != null;
+  const [decision, setDecision] = useState<ActivationDecision>(
+    () => ((correction?.saved.decision ?? saved?.outcome) as ActivationDecision | undefined) ?? 'activated_successfully');
+  const [techState, setTechState] = useState<TechStateForm>(() => (correction ? readingForm(correction.reading) : {}));
   const [hasSterilization, setHasSterilization] = useState(true);
-  const [customerTrained, setCustomerTrained] = useState(true);
-  const [trainingNotes, setTrainingNotes] = useState('');
+  const [customerTrained, setCustomerTrained] = useState(saved ? saved.customer_trained === true : true);
+  const [trainingNotes, setTrainingNotes] = useState(correction?.fields.training_notes ?? '');
   const [expectedDate, setExpectedDate] = useState('');
   const [expectedTime, setExpectedTime] = useState('');
   const [reasonCode, setReasonCode] = useState('');
   const [failureReasons, setFailureReasons] = useState<any[]>([]);
   const [rescheduleReasons, setRescheduleReasons] = useState<any[]>([]);
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(correction?.fields.notes ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,6 +87,12 @@ export default function DeviceActivationResultModal({
   const isFailed = decision === 'activation_failed';
   const hasDeviceIssue = decision === 'device_issue';
   const activeReasons = isFailed ? failureReasons : hasDeviceIssue ? rescheduleReasons : [];
+  // The activation reason is stored as the list value in visit_task_results.reason_code.
+  const savedReasonCode = correction?.saved.reasonCode ?? null;
+  const savedReasonLabel = savedReasonCode
+    ? (() => { const item = activeReasons.find((r) => r.value === savedReasonCode); return item ? listLabel(item) : savedReasonCode; })()
+    : (correction?.saved.reasonLabel ?? '—');
+  const trainingOpen = correcting && !customerSelf && isActivated;
 
   useEffect(() => {
     setReasonCode('');
@@ -86,6 +104,23 @@ export default function DeviceActivationResultModal({
 
   async function submit() {
     setError(null);
+    if (correction) {
+      setSaving(true);
+      try {
+        await saveCorrection(
+          correction,
+          { notes, ...(trainingOpen ? { training_notes: trainingNotes } : {}) },
+          readingOpen ? buildTechnicalStatePayload(techState) : null,
+        );
+        onSaved();
+      } catch (err: any) {
+        setError(err?.message ?? 'فشل حفظ التصحيح');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (visitId == null) return;
     if (isActivated && !customerTrained) {
       setError('تأكيد تدريب الزبون مطلوب عند نجاح التشغيل');
       return;
@@ -130,7 +165,7 @@ export default function DeviceActivationResultModal({
       isOpen
       onClose={onClose}
       size="3xl"
-      title={<span className="flex items-center gap-2"><MonitorCheck className="h-5 w-5 text-sky-600" />تسجيل نتيجة تشغيل الجهاز</span>}
+      title={<span className="flex items-center gap-2"><MonitorCheck className="h-5 w-5 text-sky-600" />{correcting ? 'تصحيح نتيجة تشغيل الجهاز' : 'تسجيل نتيجة تشغيل الجهاز'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">
@@ -138,7 +173,7 @@ export default function DeviceActivationResultModal({
           </button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            حفظ النتيجة
+            {correcting ? 'حفظ التصحيح' : 'حفظ النتيجة'}
           </button>
         </>
       }
@@ -151,8 +186,15 @@ export default function DeviceActivationResultModal({
             </div>
           )}
 
-          <div className="grid gap-3 md:grid-cols-3">
-            {DECISION_CARDS.map(({ value, title, desc, Icon, cls }) => {
+          {correction && (
+            <CorrectionNotice reasonLabel={correction.reasonLabel}
+              open={[trainingOpen ? 'ملاحظات التدريب' : null, readingOpen && isActivated ? 'القراءة الفنية' : null, 'الملاحظات']
+                .filter(Boolean).join(' و')} />
+          )}
+
+          <fieldset disabled={correcting}>
+          <div className={`grid gap-3 ${correcting ? '' : 'md:grid-cols-3'}`}>
+            {DECISION_CARDS.filter(card => !correcting || card.value === decision).map(({ value, title, desc, Icon, cls }) => {
               const selected = decision === value;
               return (
                 <button
@@ -170,40 +212,49 @@ export default function DeviceActivationResultModal({
               );
             })}
           </div>
+          </fieldset>
 
-          {isActivated && (
+          {isActivated && (!correcting || readingOpen) && (
             <div className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="mb-3 flex items-center gap-2 text-sm font-black text-slate-800">
                 <Gauge className="h-4 w-4 text-sky-600" />
                 الحالة الفنية للجهاز
                 <span className="text-xs font-bold rounded-full border border-slate-200 bg-slate-50 text-slate-500 px-2 py-0.5">قراءة مرجعية</span>
+                {correcting && <span className="text-xs font-bold text-sky-700">— قابلة للتصحيح</span>}
               </div>
               <TechnicalStateFields value={techState} onChange={setTechState} hasSterilization={hasSterilization} />
             </div>
           )}
 
-          {isActivated && (
+          {isActivated && (!correcting || trainingOpen) && (
             <div className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-4">
-              <Checkbox checked={customerTrained} onCheckedChange={setCustomerTrained} className="text-sm font-bold text-emerald-800">
-                تم تدريب الزبون على استخدام الجهاز
-              </Checkbox>
+              <fieldset disabled={correcting}>
+                <Checkbox checked={customerTrained} onCheckedChange={setCustomerTrained} className="text-sm font-bold text-emerald-800">
+                  تم تدريب الزبون على استخدام الجهاز
+                </Checkbox>
+              </fieldset>
               <label className="block space-y-1.5">
-                <span className="text-xs font-bold text-slate-500">ملاحظات التدريب</span>
+                <span className="text-xs font-bold text-slate-500">ملاحظات التدريب{correcting && <span className="text-sky-700"> — قابلة للتصحيح</span>}</span>
                 <textarea value={trainingNotes} onChange={(e) => setTrainingNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
               </label>
             </div>
           )}
 
           {(isFailed || hasDeviceIssue) && (
-            <div className={`grid gap-4 rounded-lg border border-amber-200 bg-amber-50/60 p-4 ${hasDeviceIssue ? 'md:grid-cols-3' : 'md:grid-cols-1'}`}>
+            <fieldset disabled={correcting}>
+            <div className={`grid gap-4 rounded-lg border border-amber-200 bg-amber-50/60 p-4 ${hasDeviceIssue && !correcting ? 'md:grid-cols-3' : 'md:grid-cols-1'}`}>
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">{isFailed ? 'سبب فشل التشغيل' : 'سبب إعادة جدولة التشغيل'}</span>
-                <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                  <option value="">- اختر سببا -</option>
-                  {activeReasons.map((reason) => <option key={reason.id} value={reason.value}>{listLabel(reason)}</option>)}
-                </select>
+                {correcting ? (
+                  <input readOnly value={savedReasonLabel} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                    <option value="">- اختر سببا -</option>
+                    {activeReasons.map((reason) => <option key={reason.id} value={reason.value}>{listLabel(reason)}</option>)}
+                  </select>
+                )}
               </label>
-              {hasDeviceIssue && (
+              {hasDeviceIssue && !correcting && (
                 <>
                   <label className="space-y-1.5">
                     <span className="text-xs font-bold text-slate-500">تاريخ المتابعة</span>
@@ -216,10 +267,11 @@ export default function DeviceActivationResultModal({
                 </>
               )}
             </div>
+            </fieldset>
           )}
 
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات{correcting && <span className="text-sky-700"> — قابلة للتصحيح</span>}</span>
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
         </div>

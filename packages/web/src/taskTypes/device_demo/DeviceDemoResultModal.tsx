@@ -8,6 +8,7 @@ import type {
 } from '@golden-crm/shared';
 import { api } from '../../lib/api';
 import MarketingVisitOutcomeModal from '../../components/marketing-visits/MarketingVisitOutcomeModal';
+import { saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
 
 interface Props {
   /** Null in office mode (DEC-027 D9). */
@@ -20,6 +21,90 @@ interface Props {
   preOffers?: any[];
   onClose: () => void;
   onSaved: () => void;
+  /** DEC-023 D17 phase 2: show the recorded result locked; only the notes stay open. */
+  correction?: DetailCorrection;
+}
+
+/**
+ * DEC-023 D17 phase 2: the wizard's input rebuilt from the result as recorded —
+ * the task offers and the customer's response to each (customer_device_pre_offers
+ * .response_state, in the effects journal), or the direct sale from the detail
+ * row — so the same wizard opens on it, locked except the notes.
+ */
+function buildCorrectionTask(taskId: number, correction: DetailCorrection): MarketingVisitTask {
+  const { saved } = correction;
+  const detail = saved.detail ?? {};
+  const journal = saved.journal ?? {};
+  const customerOffers: any[] = Array.isArray(journal.customerOffers?.after) ? journal.customerOffers.after : [];
+  const responseOf = (offer: any) => {
+    const source = customerOffers.find(row => Number(row.id) === Number(offer.source_customer_pre_offer_id));
+    const state = source?.response_state;
+    if (state === 'accepted' || state === 'rejected' || state === 'extension_requested') return state;
+    if (offer.sale_reference_number) return 'accepted';
+    if (offer.no_closing_reason) return 'rejected';
+    return null;
+  };
+  const expectedDate = journal.openTask?.after?.expected_date ?? null;
+  const taskOffers: any[] = Array.isArray(journal.taskOffers?.after) ? journal.taskOffers.after : [];
+  const offers = taskOffers.length > 0
+    ? taskOffers.map(offer => ({
+      deviceModelId: Number(offer.device_model_id),
+      offerType: offer.offer_type,
+      quantity: Number(offer.quantity ?? 1),
+      totalAmount: Number(offer.total_amount),
+      firstPaymentAmount: offer.first_payment_amount != null ? Number(offer.first_payment_amount) : null,
+      installmentMonths: offer.installment_months ?? null,
+      discountPercentage: offer.discount_percentage != null ? Number(offer.discount_percentage) : null,
+      appliedDeviceDiscountId: offer.applied_device_discount_id ?? null,
+      closedByEmployeeId: offer.closed_by_employee_id ?? null,
+      noClosingReason: offer.no_closing_reason ?? null,
+      customerResponse: responseOf(offer),
+      rejectionReasonId: null,
+      extensionReasonId: null,
+      extensionDueDate: responseOf(offer) === 'extension_requested' ? expectedDate : null,
+      saleReferenceNumber: offer.sale_reference_number ?? null,
+      sourceCustomerPreOfferId: offer.source_customer_pre_offer_id ?? null,
+    }))
+    // A direct sale keeps its offer on the detail row.
+    : saved.decision === 'device_sold' && detail.offered_device_model_id
+      ? [{
+        deviceModelId: Number(detail.offered_device_model_id),
+        offerType: detail.offer_type,
+        quantity: 1,
+        totalAmount: Number(detail.offer_amount),
+        firstPaymentAmount: null,
+        installmentMonths: detail.installment_months ?? null,
+        discountPercentage: detail.discount_percentage != null ? Number(detail.discount_percentage) : null,
+        appliedDeviceDiscountId: null,
+        closedByEmployeeId: detail.closed_by_employee_id ?? null,
+        noClosingReason: null,
+        customerResponse: 'accepted',
+        rejectionReasonId: null,
+        extensionReasonId: null,
+        extensionDueDate: null,
+        saleReferenceNumber: detail.sale_reference_number ?? journal.saleReferenceNumber ?? null,
+        sourceCustomerPreOfferId: null,
+      }]
+      : [];
+  return {
+    id: String(taskId),
+    visitId: '',
+    taskType: 'device_demo',
+    status: 'completed',
+    result: saved.decision,
+    offers,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    outcome: saved.decision,
+    resultNotes: correction.fields.notes ?? null,
+    soldDeviceModelId: detail.offered_device_model_id ?? null,
+    closedByEmployeeId: detail.closed_by_employee_id ?? null,
+    cancellationReasonId: saved.decision === 'cancelled' ? detail.reason_code_id ?? null : null,
+    rescheduleReasonId: saved.decision === 'rescheduled' ? detail.reason_code_id ?? null : null,
+    followUpDueDate: expectedDate,
+    sourceOpenTaskId: taskId,
+    preOffers: [],
+  } as unknown as MarketingVisitTask;
 }
 
 function toNumber(value: any): number | null {
@@ -271,6 +356,7 @@ export default function DeviceDemoResultModal({
   onClose,
   onSaved,
   confirmedVisitId = null,
+  correction,
 }: Props) {
   const office = visitId == null;
   const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
@@ -293,8 +379,8 @@ export default function DeviceDemoResultModal({
   }, []);
 
   const wizardTask = useMemo(
-    () => buildWizardTask(taskId, task, preOffers),
-    [taskId, task, preOffers],
+    () => (correction ? buildCorrectionTask(taskId, correction) : buildWizardTask(taskId, task, preOffers)),
+    [taskId, task, preOffers, correction],
   );
   const wizardVisit = useMemo(() => {
     const v = buildWizardVisit(visitId, visit, task);
@@ -325,6 +411,21 @@ export default function DeviceDemoResultModal({
     }
   };
 
+  // D17 phase 2: the wizard opens on the recorded result, locked except the notes.
+  const saveNotes = async (notes: string) => {
+    if (!correction) return;
+    setSaving(true);
+    setError('');
+    try {
+      await saveCorrection(correction, { notes });
+      onSaved();
+    } catch (err: any) {
+      setError(err?.message ?? 'فشل حفظ التصحيح');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <MarketingVisitOutcomeModal
       isOpen
@@ -336,7 +437,8 @@ export default function DeviceDemoResultModal({
       error={error}
       onClose={onClose}
       onSubmit={handleSubmit}
-      allowedOutcomes={office ? ['offer_presented', 'device_sold'] : undefined}
+      allowedOutcomes={office && !correction ? ['offer_presented', 'device_sold'] : undefined}
+      correction={correction ? { reasonLabel: correction.reasonLabel, onSave: saveNotes } : undefined}
     />
   );
 }

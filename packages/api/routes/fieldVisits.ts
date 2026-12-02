@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
+import { resolveResultReason, ResultReasonError, useResultReason, type ResolvedResultReason } from '../services/resultReason.js';
 import {
   getTeamReassignmentOptions,
   listVisitTeamChanges,
@@ -3485,15 +3486,22 @@ router.post('/:visitId/tasks/:taskId/revert', requirePermission('field_visits.ed
   const authContext = getAuthContext(req);
   const visitId = Number(req.params.visitId);
   const taskId = Number(req.params.taskId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (![visitId, taskId].every(id => Number.isSafeInteger(id) && id > 0)) {
     return res.status(400).json({ error: 'معرف الزيارة أو المهمة غير صالح' });
   }
-  if (!reason) return res.status(400).json({ error: 'سبب التراجع مطلوب' });
+  // Owner decision 2026-12-02 (migr 521): the reason comes from its list.
+  let revertReason: ResolvedResultReason;
+  try {
+    revertReason = await resolveResultReason(pool, 'revert', req.body);
+  } catch (error) {
+    if (error instanceof ResultReasonError) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
-    const result = await revertVisitTaskResult(db, visitId, taskId, reason, authContext.userId,
+    await useResultReason(db, revertReason);
+    const result = await revertVisitTaskResult(db, visitId, taskId, revertReason.text, authContext.userId,
       branchId => authorize(authContext, { permission: 'field_visits.edit_results', branchId }).allowed);
     await db.query('COMMIT');
     return res.json({ success: true, ...result });

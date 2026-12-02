@@ -16,30 +16,57 @@ import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
 import Modal from '../../components/ui/Modal';
 import type { TaskResultModalProps } from '../../components/tasks/types';
+import { CorrectionNotice, saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
 
 type Mode = 'delivered' | 'reschedule' | 'cancel';
 
+const MODE_BY_DECISION: Record<string, Mode> = { delivered: 'delivered', rescheduled: 'reschedule', cancelled: 'cancel' };
+// A delivery stores its recipient inside the result notes: «تم تسليم الكرت إلى: X — notes».
+const RECIPIENT_PREFIX = 'تم تسليم الكرت إلى: ';
+const CUSTOMER_RECIPIENT = 'الزبون';
+
+function splitDeliveredNotes(stored: string): { recipient: string; notes: string } | null {
+  if (!stored.startsWith(RECIPIENT_PREFIX)) return null;
+  const rest = stored.slice(RECIPIENT_PREFIX.length);
+  const cut = rest.indexOf(' — ');
+  return cut < 0 ? { recipient: rest, notes: '' } : { recipient: rest.slice(0, cut), notes: rest.slice(cut + 3) };
+}
+
 // DEC-027 D10: with no visit the same window records the card delivery from the
 // office — «تسليم الكل» only, to the customer or a named person.
-export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task, onClose, onSaved, confirmedVisitId = null }:
-  Omit<TaskResultModalProps, 'visitId'> & { visitId: number | null; confirmedVisitId?: number | null }) {
-  const office = visitId == null;
+// DEC-023 D17 phase 2: with `correction` it shows the recorded result (from its
+// effects journal) locked; only the notes stay open.
+export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task, onClose, onSaved, confirmedVisitId = null, correction }:
+  Omit<TaskResultModalProps, 'visitId'> & { visitId: number | null; confirmedVisitId?: number | null; correction?: DetailCorrection }) {
+  const correcting = correction != null;
+  const journal = correction?.saved.journal ?? null;
+  const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
   const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
   const openTaskId = task?.sourceOpenTaskId ?? task?.source_open_task_id ?? task?.id;
 
-  const [mode, setMode] = useState<Mode>('delivered');
-  const [cards, setCards] = useState<any[]>([]);
-  const [recipientType, setRecipientType] = useState<'customer' | 'other'>('customer');
-  const [recipientName, setRecipientName] = useState('');
+  const savedMode: Mode | null = correction ? MODE_BY_DECISION[correction.saved.decision] ?? 'delivered' : null;
+  // The recipient is only recoverable from the notes the delivery wrote; the rest of them stays editable.
+  const [savedDelivery] = useState(() => (correction && savedMode === 'delivered'
+    ? splitDeliveredNotes(correction.fields.notes ?? '') : null));
+  const [mode, setMode] = useState<Mode>(savedMode ?? 'delivered');
+  const [cards, setCards] = useState<any[]>(() => (Array.isArray(journal?.cards) ? journal.cards : []));
+  const [recipientType, setRecipientType] = useState<'customer' | 'other'>(
+    () => (savedDelivery && savedDelivery.recipient !== CUSTOMER_RECIPIENT ? 'other' : 'customer'));
+  const [recipientName, setRecipientName] = useState(
+    () => (savedDelivery && savedDelivery.recipient !== CUSTOMER_RECIPIENT ? savedDelivery.recipient : ''));
   const [followReasons, setFollowReasons] = useState<any[]>([]);
   const [rejectReasons, setRejectReasons] = useState<any[]>([]);
   const [reason, setReason] = useState('');
-  const [expectedDate, setExpectedDate] = useState('');
-  const [notes, setNotes] = useState('');
+  const [expectedDate, setExpectedDate] = useState(() => {
+    const saved = journal?.openTask?.after?.expected_date;
+    return saved ? String(saved).slice(0, 10) : '';
+  });
+  const [notes, setNotes] = useState(() => (savedDelivery ? savedDelivery.notes : correction?.fields.notes ?? ''));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (correcting) return;
     if (openTaskId) {
       api.openTasks.getInstalledDevices(Number(openTaskId))
         .then((rows: any[]) => setCards(Array.isArray(rows) ? rows.filter((r) => r.activeGoldenWarrantyId) : []))
@@ -47,10 +74,26 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
     }
     api.systemLists.getItemsByCode('golden_card_followup_reasons').then((r: any) => setFollowReasons(Array.isArray(r) ? r : [])).catch(() => {});
     api.systemLists.getItemsByCode('golden_card_rejection_reasons').then((r: any) => setRejectReasons(Array.isArray(r) ? r : [])).catch(() => {});
-  }, [openTaskId]);
+  }, [openTaskId, correcting]);
 
   async function submit() {
     setError('');
+    if (correction) {
+      setSaving(true);
+      try {
+        // Keep the recipient part the delivery wrote; only the user's notes after it change.
+        const value = savedDelivery
+          ? `${RECIPIENT_PREFIX}${savedDelivery.recipient}${notes.trim() ? ` — ${notes.trim()}` : ''}`
+          : notes;
+        await saveCorrection(correction, { notes: value });
+        onSaved();
+      } catch (e: any) {
+        setError(e?.message ?? 'فشل حفظ التصحيح');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     let body: any;
     if (mode === 'delivered') {
       if (recipientType === 'other' && !recipientName.trim()) { setError('اسم المستلِم مطلوب عند التسليم لشخص آخر'); return; }
@@ -65,7 +108,7 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
     }
     setSaving(true);
     try {
-      if (office) await api.openTasks.recordOfficeCardDelivery(taskId, { ...body, submissionKey, confirmedVisitId });
+      if (visitId == null) await api.openTasks.recordOfficeCardDelivery(taskId, { ...body, submissionKey, confirmedVisitId });
       else await api.fieldVisits.recordTaskResult(visitId, taskId, body);
       onSaved();
     } catch (e: any) {
@@ -80,20 +123,23 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
     { key: 'reschedule', label: 'إعادة جدولة', Icon: CalendarClock, cls: 'border-amber-300 bg-amber-50 text-amber-800' },
     { key: 'cancel', label: 'إلغاء التسليم', Icon: CircleX, cls: 'border-rose-300 bg-rose-50 text-rose-800' },
   ];
-  const chooser = office ? allChoices.filter(choice => choice.key === 'delivered') : allChoices;
+  const chooser = correcting ? allChoices.filter(choice => choice.key === mode)
+    : office ? allChoices.filter(choice => choice.key === 'delivered') : allChoices;
+  // A delivery that predates the recipient prefix (or an edited one) shows no recipient rather than a guessed one.
+  const recipientUnknown = correcting && mode === 'delivered' && savedDelivery == null;
 
   return (
     <Modal
       isOpen
       onClose={onClose}
       size="2xl"
-      title={<span className="flex items-center gap-2"><CreditCard className="h-5 w-5 text-amber-600" />{office ? 'تسليم كروت الكفالة من المكتب' : 'نتيجة تسليم كروت الكفالة'}</span>}
+      title={<span className="flex items-center gap-2"><CreditCard className="h-5 w-5 text-amber-600" />{correcting ? 'تصحيح نتيجة تسليم كروت الكفالة' : office ? 'تسليم كروت الكفالة من المكتب' : 'نتيجة تسليم كروت الكفالة'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">إلغاء</button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-500 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            {mode === 'delivered' ? 'تأكيد تسليم الكل' : 'حفظ'}
+            {correcting ? 'حفظ التصحيح' : mode === 'delivered' ? 'تأكيد تسليم الكل' : 'حفظ'}
           </button>
         </>
       }
@@ -101,18 +147,21 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
         <div className="space-y-4 px-5 py-4">
           {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
 
+          {correction && <CorrectionNotice reasonLabel={correction.reasonLabel} open="الملاحظات" />}
+
           <div className="rounded-lg border border-amber-100 bg-amber-50/50 px-3 py-2 text-xs text-amber-800">
             كروت المهمة: {cards.length} — النتيجة تنطبق على الكل.
           </div>
 
-          {office && (
+          {office && !correcting && (
             <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800">
               <Store className="mt-0.5 h-4 w-4 shrink-0" />
               <span>يُستلَم الكرت في مكتب الفرع. يُسجَّل التسليم باسمك، ويمكن التراجع عنه خلال مهلة التصحيح.</span>
             </div>
           )}
 
-          <div className={`grid gap-2 ${office ? 'grid-cols-1' : 'grid-cols-3'}`}>
+          <fieldset disabled={correcting} className="space-y-4">
+          <div className={`grid gap-2 ${office || correcting ? 'grid-cols-1' : 'grid-cols-3'}`}>
             {chooser.map(({ key, label, Icon, cls }) => (
               <button key={key} type="button" onClick={() => { setMode(key); setReason(''); }}
                 className={`rounded-lg border-2 p-3 text-center transition ${mode === key ? cls : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
@@ -121,7 +170,11 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
             ))}
           </div>
 
-          {mode === 'delivered' && (
+          {recipientUnknown && (
+            <p className="text-xs text-slate-500">المستلِم غير مسجَّل بصيغة يمكن قراءتها؛ تجده ضمن الملاحظات أدناه.</p>
+          )}
+
+          {mode === 'delivered' && !recipientUnknown && (
             <div className="space-y-3">
               <div className="flex items-center gap-4 text-sm">
                 <span className="font-bold text-slate-600">المستلِم:</span>
@@ -131,7 +184,7 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
               {recipientType === 'other' && (
                 <input type="text" value={recipientName} onChange={(e) => setRecipientName(e.target.value)} placeholder="اسم المستلِم" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
               )}
-              <p className="text-xs text-slate-400">التاريخ تلقائي (لحظة التسجيل).</p>
+              {!correcting && <p className="text-xs text-slate-400">التاريخ تلقائي (لحظة التسجيل).</p>}
             </div>
           )}
 
@@ -139,13 +192,18 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
             <div className="space-y-3">
               <label className="block space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">{mode === 'reschedule' ? 'سبب إعادة الجدولة *' : 'سبب الرفض *'}</span>
-                <Select
-                  value={reason}
-                  onChange={setReason}
-                  className="w-full"
-                  placeholder="— اختر —"
-                  options={(mode === 'reschedule' ? followReasons : rejectReasons).map((r: any) => ({ value: r.value, label: r.value }))}
-                />
+                {correcting ? (
+                  <input readOnly value={correction.saved.reasonCode ?? correction.saved.reasonLabel ?? '—'}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <Select
+                    value={reason}
+                    onChange={setReason}
+                    className="w-full"
+                    placeholder="— اختر —"
+                    options={(mode === 'reschedule' ? followReasons : rejectReasons).map((r: any) => ({ value: r.value, label: r.value }))}
+                  />
+                )}
               </label>
               {mode === 'reschedule' && (
                 <label className="block space-y-1.5">
@@ -155,9 +213,10 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
               )}
             </div>
           )}
+          </fieldset>
 
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات{correcting && ' — قابلة للتصحيح'}</span>
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
         </div>

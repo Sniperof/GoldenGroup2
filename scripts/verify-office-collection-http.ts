@@ -142,8 +142,18 @@ export async function verifyOfficeCollectionHttp(db: PoolClient) {
     assert.equal(notices.find((notice: { visitId: string }) => notice.visitId === String(visit))?.scheduledTime, '10:00');
     assert.deepEqual(await request(noticePath, otherCollector, 200), []);
     const reversalPath = `${officePath}/${result.visitTaskResultId}/reverse`;
-    await request(reversalPath, viewer, 403, { reason: 'HTTP verification' });
-    await request(reversalPath, collector, 200, { reason: 'HTTP verification' });
+    const { rows: [{ id: revertReasonId }] } = await db.query(
+      "SELECT id FROM system_lists WHERE category = 'result_revert_reasons' AND value = 'wrong_amount'",
+    );
+    await request(reversalPath, viewer, 403, { reasonId: revertReasonId });
+    // The reason comes from its list (migr 521): free text is refused.
+    await request(reversalPath, collector, 400, { reason: 'HTTP verification' });
+    await request(reversalPath, collector, 200, { reasonId: revertReasonId, reasonNote: 'HTTP verification' });
+    const { rows: [{ stamped }] } = await db.query(
+      `SELECT count(*)::int AS stamped FROM task_activity_log
+        WHERE event_type = 'result_reverted' AND reason_id = $1 AND reason LIKE '% — HTTP verification'`, [revertReasonId],
+    );
+    assert.ok(stamped >= 1, 'the revert log row carries the list reason');
     const [reversedTask] = await request(clientPath, collector, 200);
     assert.equal(reversedTask.status, 'open');
     assert.ok(reversedTask.officeCollection.result.reversedAt);

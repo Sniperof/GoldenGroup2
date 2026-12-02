@@ -14,6 +14,9 @@ import GoldenWarrantyCardDeliveryModal from '../../taskTypes/golden_warranty_car
 import GoldenWarrantyOfferModal from '../../taskTypes/golden_warranty_offer/GoldenWarrantyOfferModal';
 import DeviceDemoResultModal from '../../taskTypes/device_demo/DeviceDemoResultModal';
 import CustomerSelfActivationModal from '../../taskTypes/device_activation/CustomerSelfActivationModal';
+import CorrectResultButton from './CorrectResultButton';
+import ResultReasonModal from './ResultReasonModal';
+import type { ResultReasonInput } from '../../lib/api';
 
 type OfficeModal = ComponentType<{
   visitId: null;
@@ -68,20 +71,18 @@ function OfficeResultCard({ task, result, title, detail, confirmMessage, reverse
   revertLabel?: string;
   detail?: string | null;
   confirmMessage: string;
-  reverse: (reason: string) => Promise<unknown>;
+  reverse: (reason: ResultReasonInput) => Promise<unknown>;
 }) {
   const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   if (!result || task.lastAttempt?.channel !== channel) return null;
 
-  const submit = async () => {
-    if (!reason.trim()) { setError('سبب التراجع مطلوب'); return; }
-    if (!await confirmDialog({ message: confirmMessage, tone: 'danger' })) return;
+  // The reason window (migr 521) shows what will happen; choosing confirms.
+  const submit = async (reason: ResultReasonInput) => {
     setBusy(true); setError('');
     try {
-      await reverse(reason.trim());
+      await reverse(reason);
       window.location.reload();
     } catch (e: any) {
       setError(e?.message ?? 'فشل التراجع');
@@ -98,30 +99,22 @@ function OfficeResultCard({ task, result, title, detail, confirmMessage, reverse
           {detail && <div className="text-xs text-slate-500">{detail}</div>}
         </div>
         {result.canReverse && !open && (
+          <div className="mr-auto flex flex-wrap items-center gap-2">
+          {/* D17: the same key and window as the revert. */}
+          <CorrectResultButton openTaskId={Number(task.id)} resultId={Number(result.id)} onDone={() => window.location.reload()} />
           <button type="button" onClick={() => setOpen(true)}
-            className="mr-auto inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100">
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100">
             <RotateCcw className="h-3.5 w-3.5" /> {revertLabel}
           </button>
+          </div>
         )}
         {!result.canReverse && !result.reversedAt && (
           <span className="mr-auto text-[11px] text-slate-400">التراجع غير متاح (خارج المهلة أو بلا صلاحية)</span>
         )}
       </div>
-      {open && (
-        <div className="space-y-2 rounded-lg border border-rose-200 bg-white p-3">
-          <label className="block text-xs font-bold text-rose-800">سبب التراجع *</label>
-          <textarea value={reason} onChange={e => setReason(e.target.value)} rows={2}
-            className="w-full rounded-lg border border-rose-200 px-3 py-2 text-sm" />
-          {error && <div className="text-xs font-bold text-rose-700">{error}</div>}
-          <div className="flex gap-2">
-            <button type="button" onClick={submit} disabled={busy}
-              className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-60">
-              {busy ? 'جارٍ التراجع…' : 'تأكيد التراجع'}
-            </button>
-            <button type="button" onClick={() => setOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600">إلغاء</button>
-          </div>
-        </div>
-      )}
+      <ResultReasonModal isOpen={open} kind="revert" title={revertLabel} description={confirmMessage}
+        confirmLabel="تأكيد التراجع" tone="danger" busy={busy} error={error}
+        onCancel={() => { setOpen(false); setError(''); }} onConfirm={reason => void submit(reason)} />
     </div>
   );
 }

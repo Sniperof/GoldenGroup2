@@ -10,6 +10,9 @@ import type { TaskDetailData, TaskTypeExtension } from '../../components/tasks/t
 import OfficeCollectionButton from '../../components/tasks/OfficeCollectionButton';
 import { Indicator } from '../../components/tasks/page/TaskOpsStrip';
 import { Avatar, Field, FieldGrid } from '../../components/tasks/page/primitives';
+import CorrectResultButton from '../../components/tasks/CorrectResultButton';
+import ResultReasonModal from '../../components/tasks/ResultReasonModal';
+import type { ResultReasonInput } from '../../lib/api';
 
 const RECEIVABLE_SOURCE_TYPE_LABELS: Record<string, string> = {
   contract: 'عقد',
@@ -32,7 +35,6 @@ function ReverseCollectionAction({ taskId, reversal, officeResultId }: { taskId:
   const { user, hasPermission } = useAuthStore();
   const canReverse = user?.isSuperAdmin === true || hasPermission('collections.reverse');
   const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   if (!reversal) return null;
@@ -40,37 +42,28 @@ function ReverseCollectionAction({ taskId, reversal, officeResultId }: { taskId:
     return <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">تم عكس هذا التحصيل.</div>;
   }
   if (!reversal.reversible || !canReverse) return null;
-  const submit = async () => {
-    if (!reason.trim()) { setError('سبب عكس التحصيل مطلوب'); return; }
-    if (!await confirmDialog({ message: 'تأكيد عكس التحصيل؟ تُسجَّل قيود معاكسة ويعود القسط غير مسدَّد، ثم تُسجَّل النتيجة الصحيحة من جديد.', tone: 'danger' })) return;
+  // The reason window (migr 521) shows what will happen; choosing confirms.
+  const submit = async (reason: ResultReasonInput) => {
     setBusy(true); setError('');
     try {
-      if (officeResultId) await api.openTasks.reverseOfficeCollection(taskId, officeResultId, reason.trim());
-      else await api.openTasks.reverseCollection(taskId, reason.trim());
+      if (officeResultId) await api.openTasks.reverseOfficeCollection(taskId, officeResultId, reason);
+      else await api.openTasks.reverseCollection(taskId, reason);
       window.location.reload();
     } catch (e: any) {
       setError(e?.message ?? 'فشل عكس التحصيل');
     } finally { setBusy(false); }
   };
-  return !open ? (
-    <button type="button" onClick={() => setOpen(true)}
-      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100">
-      <RotateCcw className="h-3.5 w-3.5" /> عكس التحصيل
-    </button>
-  ) : (
-    <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50/50 p-3">
-      <label className="block text-xs font-bold text-rose-800">سبب عكس التحصيل *</label>
-      <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2}
-        className="w-full rounded-lg border border-rose-200 px-3 py-2 text-sm" />
-      {error && <div className="text-xs font-bold text-rose-700">{error}</div>}
-      <div className="flex gap-2">
-        <button type="button" onClick={submit} disabled={busy}
-          className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-60">
-          {busy ? 'جارٍ العكس…' : 'تأكيد العكس'}
-        </button>
-        <button type="button" onClick={() => setOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600">إلغاء</button>
-      </div>
-    </div>
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100">
+        <RotateCcw className="h-3.5 w-3.5" /> عكس التحصيل
+      </button>
+      <ResultReasonModal isOpen={open} kind="revert" title="عكس التحصيل"
+        description="تُسجَّل قيود معاكسة ويعود القسط غير مسدَّد، ثم تُسجَّل النتيجة الصحيحة من جديد."
+        confirmLabel="تأكيد العكس" tone="danger" busy={busy} error={error}
+        onCancel={() => { setOpen(false); setError(''); }} onConfirm={reason => void submit(reason)} />
+    </>
   );
 }
 
@@ -153,7 +146,10 @@ function collectionResultActions({ task }: TaskDetailData) {
           <div className="text-lg font-black text-slate-800">{syp(office.paidAmountSyp)}</div>
           <div className="text-xs text-slate-500">{office.recordedBy ?? '—'} · {formatDateTime(office.recordedAt)}</div>
         </div>
-        <div className="mr-auto">
+        <div className="mr-auto flex flex-wrap items-center gap-2">
+          {office.canCorrect && (
+            <CorrectResultButton openTaskId={Number(task.id)} resultId={Number(office.id)} onDone={() => window.location.reload()} />
+          )}
           <ReverseCollectionAction taskId={Number(task.id)} officeResultId={office.id}
             reversal={{ reversedAt: office.reversedAt, reversible: office.canReverse }} />
         </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, CircleCheck, CircleX, CreditCard, Loader2, Wallet } from '../../components/ui/icons';
-import { api } from '../../lib/api';
+import { CalendarClock, CircleCheck, CircleX, CreditCard, Loader2, Lock, Wallet } from '../../components/ui/icons';
+import { api, type ResultReasonInput } from '../../lib/api';
 import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
 import type { TaskResultModalProps } from '../../components/tasks/types';
@@ -49,25 +49,72 @@ function money(n: number): string {
   return n.toLocaleString('ar-SY');
 }
 
-type CollectionModalProps = TaskResultModalProps | (Omit<TaskResultModalProps, 'visitId'> & {
+/** The result as recorded (GET /open-tasks/:id/results/:resultId/correction → saved). */
+export interface SavedCollectionResult {
+  decision: string;
+  amountBeforeSyp: number | null;
+  paidAmountSyp: number | null;
+  remainingAfterSyp: number | null;
+  dueTodaySyp: number | null;
+  dayRate: number | null;
+  reasonLabel: string | null;
+  nextExpectedDate: string | null;
+  nextPriority: string | null;
+  payments: Array<{
+    category: string; instrument: string; currency: string; amountValue: number | null;
+    exchangeRate: number | null; amountSyp: number | null; referenceNumber: string | null; barterDescription: string | null;
+  }>;
+}
+
+/**
+ * DEC-023 D17, phase 2 (owner decision 2026-12-02): the same window shows the
+ * recorded result frozen; only the notes stay open, and saving corrects them
+ * with the reason chosen beforehand. Everything else goes through the revert.
+ */
+export interface CollectionCorrection {
+  openTaskId: number;
+  resultId: number;
+  reason: ResultReasonInput;
+  reasonLabel: string;
+  saved: SavedCollectionResult;
+  notes: string | null;
+}
+
+type CollectionModalProps = (TaskResultModalProps | (Omit<TaskResultModalProps, 'visitId'> & {
   visitId?: undefined;
   confirmedVisitId?: number | null;
-});
+})) & { correction?: CollectionCorrection };
+
+function savedEntries(saved: SavedCollectionResult): PaymentEntry[] {
+  return saved.payments.map(payment => ({
+    ...newEntry(),
+    method: payment.category as PaymentEntry['method'],
+    paymentInstrument: (payment.instrument || '') as PaymentEntry['paymentInstrument'],
+    amountValue: payment.amountValue == null ? '' : String(payment.amountValue),
+    currency: payment.currency === 'usd' ? 'usd' : 'syp',
+    exchangeRate: payment.exchangeRate == null ? '' : String(payment.exchangeRate),
+    referenceNumber: payment.referenceNumber ?? '',
+    barterDescription: payment.barterDescription ?? '',
+  }));
+}
 
 export default function InstallmentCollectionResultModal(props: CollectionModalProps) {
-  const { visitId, taskId, task, onClose, onSaved } = props;
-  const office = visitId == null;
+  const { visitId, taskId, task, onClose, onSaved, correction } = props;
+  const correcting = correction != null;
+  const saved = correction?.saved ?? null;
+  const office = visitId == null && !correcting;
   const confirmedVisitId = 'confirmedVisitId' in props ? props.confirmedVisitId : null;
   const [submissionKey] = useState(() => office ? crypto.randomUUID() : null);
-  const [mode, setMode] = useState<Mode>('paid_full');
-  const [entries, setEntries] = useState<PaymentEntry[]>([newEntry()]);
+  const [mode, setMode] = useState<Mode>(() => (saved?.decision as Mode) ?? 'paid_full');
+  const [entries, setEntries] = useState<PaymentEntry[]>(() => (saved ? savedEntries(saved) : [newEntry()]));
   const [partialReasons, setPartialReasons] = useState<any[]>([]);
   const [rescheduleReasons, setRescheduleReasons] = useState<any[]>([]);
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);
   const [reasonId, setReasonId] = useState('');
-  const [nextExpectedDate, setNextExpectedDate] = useState('');
-  const [nextPriority, setNextPriority] = useState<'high' | 'medium' | 'low'>('medium');
-  const [notes, setNotes] = useState('');
+  const [nextExpectedDate, setNextExpectedDate] = useState(saved?.nextExpectedDate ?? '');
+  const [nextPriority, setNextPriority] = useState<'high' | 'medium' | 'low'>(
+    () => (saved?.nextPriority as 'high' | 'medium' | 'low' | null) ?? 'medium');
+  const [notes, setNotes] = useState(correction?.notes ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -75,14 +122,14 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
   // execution date), read from the server — refreshed right before submit.
   const [serverDue, setServerDue] = useState<{ rate: number | null; usdDue: UsdDue | null; collectionDay: string; remainingBalance?: number } | null>(null);
   useEffect(() => {
-    if (!taskId) return;
+    if (!taskId || correcting) return;
     const quote = visitId == null ? api.openTasks.officeCollectionQuote(taskId) : api.fieldVisits.taskUsdDue(visitId, taskId);
     quote.then(setServerDue).catch((err: Error) => {
       setServerDue(null);
       if (visitId == null) setError(err.message);
     });
-  }, [visitId, taskId]);
-  const usdDue: UsdDue | null = serverDue ? serverDue.usdDue : (task?.usdDue ?? null);
+  }, [visitId, taskId, correcting]);
+  const usdDue: UsdDue | null = correcting ? null : serverDue ? serverDue.usdDue : (task?.usdDue ?? null);
   const usdLinked = usdDue != null;
   const usdRateMissing = usdLinked && !(usdDue!.dayRate && usdDue!.dayRate > 0);
   // USD cash is priced at the central rate of the collection day (golden-warranty
@@ -95,6 +142,7 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
   // المطلوب = الذمة (الرصيد المتبقي على القسط). للقسط المربوط بالدولار:
   // المتبقي بالدولار × سعر اليوم مقرّباً — لا القيمة المجمّدة على المهمة.
   const expectedAmount = useMemo(() => {
+    if (saved) return saved.dueTodaySyp ?? saved.amountBeforeSyp;
     if (usdDue) return usdDue.dueTodaySyp;
     if (office) return serverDue?.remainingBalance ?? null;
     return num(
@@ -104,7 +152,7 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
       ?? task?.remainingBalance
       ?? task?.remaining_balance,
     );
-  }, [task, usdDue, office, serverDue]);
+  }, [task, usdDue, office, serverDue, saved]);
 
   const isPayment = mode === 'paid_full' || mode === 'paid_partial';
   const totalPaid = useMemo(() => entries.reduce((s, e) => s + partSyp(e, fixedUsdRate), 0), [entries, fixedUsdRate]);
@@ -127,7 +175,7 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
     api.systemLists.getItemsByCode('collection_refusal_reasons').then((r: any) => setRefusalReasons(Array.isArray(r) ? r : [])).catch(() => setRefusalReasons([]));
   }, []);
 
-  useEffect(() => { setReasonId(''); }, [mode]);
+  useEffect(() => { if (!correcting) setReasonId(''); }, [mode, correcting]);
 
   const chooser: Array<{ key: Mode; label: string; Icon: any; cls: string }> = [
     { key: 'paid_full', label: 'دفع كامل', Icon: CircleCheck, cls: 'border-emerald-300 bg-emerald-50 text-emerald-800' },
@@ -142,7 +190,25 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
     : mode === 'refused_to_pay' ? refusalReasons
     : [];
 
+  async function saveCorrection() {
+    if (!correction) return;
+    setError('');
+    if (notes.trim() === (correction.notes ?? '').trim()) { setError('لا يوجد تغيير للحفظ'); return; }
+    setSaving(true);
+    try {
+      await api.openTasks.correctResult(correction.openTaskId, correction.resultId, {
+        ...correction.reason, changes: { notes }, reading: null,
+      });
+      onSaved();
+    } catch (e: any) {
+      setError(e?.message ?? 'فشل حفظ التصحيح');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function submit() {
+    if (correcting) { await saveCorrection(); return; }
     setError('');
     const body: any = {
       final_decision: mode,
@@ -251,14 +317,14 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
       isOpen
       onClose={onClose}
       size="2xl"
-      title={<span className="flex items-center gap-2"><CreditCard className="h-5 w-5 text-emerald-600" />{office ? 'تحصيل من المكتب' : 'نتيجة تسديد الذمة'}</span>}
+      title={<span className="flex items-center gap-2"><CreditCard className="h-5 w-5 text-emerald-600" />{correcting ? 'تصحيح نتيجة تسديد الذمة' : office ? 'تحصيل من المكتب' : 'نتيجة تسديد الذمة'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">إلغاء</button>
           <button onClick={submit} disabled={saving || (office && !serverDue)}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold text-white disabled:opacity-60 ${correcting ? 'bg-sky-600 hover:bg-sky-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            تسجيل النتيجة
+            {correcting ? 'حفظ التصحيح' : 'تسجيل النتيجة'}
           </button>
         </>
       }
@@ -266,9 +332,20 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
         <div className="space-y-4 px-5 py-4">
           {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
 
+          {correction && (
+            <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <div className="font-bold">النتيجة كما سُجّلت. الحقول المقفلة تُعدَّل بالتراجع عن النتيجة، وتبقى الملاحظات وحدها قابلة للتصحيح.</div>
+                <div className="text-xs text-sky-700">سبب التصحيح: {correction.reasonLabel}</div>
+              </div>
+            </div>
+          )}
+
+          <fieldset disabled={correcting} className="space-y-4">
           {/* الذمة واضحة */}
           <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between">
-            <span className="text-sm font-bold text-emerald-700">{usdLinked ? 'المستحق اليوم (مربوط بالدولار)' : 'المطلوب (رصيد الذمة)'}</span>
+            <span className="text-sm font-bold text-emerald-700">{correcting ? 'المطلوب وقت التسجيل' : usdLinked ? 'المستحق اليوم (مربوط بالدولار)' : 'المطلوب (رصيد الذمة)'}</span>
             <span className="text-lg font-black text-emerald-900">{expectedAmount != null ? money(expectedAmount) : '—'} ل.س</span>
           </div>
 
@@ -292,7 +369,7 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
           )}
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {chooser.filter(({ key }) => !office || key === 'paid_full' || key === 'paid_partial').map(({ key, label, Icon, cls }) => (
+            {chooser.filter(({ key }) => (correcting ? key === mode : !office || key === 'paid_full' || key === 'paid_partial')).map(({ key, label, Icon, cls }) => (
               <button key={key} type="button" onClick={() => setMode(key)}
                 className={`rounded-lg border-2 p-3 text-center transition ${mode === key ? cls : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
                 <Icon className="mx-auto mb-1 h-5 w-5" />
@@ -306,10 +383,11 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
               <PaymentEntriesList
                 entries={entries}
                 onChange={setEntries}
+                disabled={correcting}
                 grandTotal={expectedAmount ?? undefined}
                 capturePaymentInstrument
-                fixedUsdRate={fixedUsdRate}
-                requireCentralRate={usdLocked}
+                fixedUsdRate={correcting ? null : fixedUsdRate}
+                requireCentralRate={!correcting && usdLocked}
                 label="دفعات الزبون (يد / حوالة / مقايضة — ل.س أو $)"
               />
 
@@ -339,11 +417,16 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
               <span className="text-xs font-bold text-slate-500">
                 {mode === 'paid_partial' ? 'سبب الدفعة الجزئية *' : mode === 'rescheduled' ? 'سبب إعادة الجدولة *' : 'سبب رفض الدفع *'}
               </span>
-              <select value={reasonId} onChange={(e) => setReasonId(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                <option value="">— اختر —</option>
-                {activeReasons.map((r: any) => <option key={r.id} value={r.id}>{r.label || r.value}</option>)}
-              </select>
+              {correcting ? (
+                <input readOnly value={saved?.reasonLabel ?? '—'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+              ) : (
+                <select value={reasonId} onChange={(e) => setReasonId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                  <option value="">— اختر —</option>
+                  {activeReasons.map((r: any) => <option key={r.id} value={r.id}>{r.label || r.value}</option>)}
+                </select>
+              )}
             </label>
           )}
 
@@ -366,8 +449,10 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
             </div>
           )}
 
+          </fieldset>
+
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات{correcting && <span className="text-sky-700"> — قابلة للتصحيح</span>}</span>
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>

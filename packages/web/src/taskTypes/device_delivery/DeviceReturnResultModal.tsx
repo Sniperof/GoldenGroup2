@@ -3,6 +3,9 @@ import { AlertCircle, CheckCircle2, Clock, Loader2, PackageCheck, X, XCircle } f
 import { api } from '../../lib/api';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
+import {
+  CorrectionNotice, saveCorrection, type DetailCorrection,
+} from '../../components/tasks/ResultCorrectionMode';
 
 type ReturnDecision =
   | 'returned_successfully'
@@ -24,17 +27,26 @@ export default function DeviceReturnResultModal({
   taskId,
   onClose,
   onSaved,
+  correction,
 }: {
-  visitId: number;
+  visitId: number | null;
   taskId: number;
   task: any;
   onClose: () => void;
   onSaved: () => void;
+  /** DEC-023 D17: open the recorded result with only the notes editable. */
+  correction?: DetailCorrection;
 }) {
-  const [decision, setDecision] = useState<ReturnDecision>('returned_successfully');
-  const [customerAcknowledged, setCustomerAcknowledged] = useState(true);
-  const [technicalNotes, setTechnicalNotes] = useState('');
-  const [expectedDate, setExpectedDate] = useState('');
+  const correcting = correction != null;
+  const saved = correction?.saved.detail ?? null;
+  const [decision, setDecision] = useState<ReturnDecision>(
+    () => (correction?.saved.decision as ReturnDecision | undefined) ?? 'returned_successfully');
+  const [customerAcknowledged, setCustomerAcknowledged] = useState(saved ? saved.customer_acknowledged === true : true);
+  const [technicalNotes, setTechnicalNotes] = useState(correction?.fields.technical_notes ?? '');
+  // The window records no result notes; in correction they are shown when another channel set them.
+  const [notes, setNotes] = useState(correction?.fields.notes ?? '');
+  const showResultNotes = correcting && (correction?.fields.notes ?? '').trim() !== '';
+  const [expectedDate, setExpectedDate] = useState(saved?.rescheduled_at ? String(saved.rescheduled_at).slice(0, 10) : '');
   const [expectedTime, setExpectedTime] = useState('');
   const [refusalReasonId, setRefusalReasonId] = useState('');
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
@@ -59,6 +71,19 @@ export default function DeviceReturnResultModal({
 
   async function submit() {
     setError(null);
+    if (correction) {
+      setSaving(true);
+      try {
+        await saveCorrection(correction, { notes, technical_notes: technicalNotes });
+        onSaved();
+      } catch (err: any) {
+        setError(err?.message ?? 'فشل حفظ التصحيح');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (visitId == null) return;
     if (decision === 'returned_successfully' && !customerAcknowledged) {
       setError('تأكيد الزبون مطلوب عند نجاح الإرجاع');
       return;
@@ -103,7 +128,7 @@ export default function DeviceReturnResultModal({
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <div className="flex items-center gap-2">
             <PackageCheck className="h-5 w-5 text-slate-700" />
-            <h2 className="text-base font-black text-slate-900">تسجيل نتيجة إرجاع الجهاز</h2>
+            <h2 className="text-base font-black text-slate-900">{correcting ? 'تصحيح نتيجة إرجاع الجهاز' : 'تسجيل نتيجة إرجاع الجهاز'}</h2>
           </div>
           <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
             <X className="h-5 w-5" />
@@ -118,8 +143,14 @@ export default function DeviceReturnResultModal({
             </div>
           )}
 
-          <div className="grid gap-3 md:grid-cols-3">
-            {DECISION_CARDS.map(({ value, title, desc, Icon, cls }) => {
+          {correction && (
+            <CorrectionNotice reasonLabel={correction.reasonLabel}
+              open={showResultNotes ? 'الملاحظات والملاحظات الفنية' : 'الملاحظات الفنية'} />
+          )}
+
+          <fieldset disabled={correcting} className="space-y-4">
+          <div className={`grid gap-3 ${correcting ? '' : 'md:grid-cols-3'}`}>
+            {DECISION_CARDS.filter(card => !correcting || card.value === decision).map(({ value, title, desc, Icon, cls }) => {
               const selected = decision === value;
               return (
                 <button
@@ -142,27 +173,37 @@ export default function DeviceReturnResultModal({
             <div className="grid gap-3 rounded-lg border border-amber-200 bg-amber-50/60 p-4 md:grid-cols-3">
               <label className="space-y-1.5 md:col-span-3">
                 <span className="text-xs font-bold text-slate-500">سبب إعادة الجدولة</span>
-                <select value={rescheduleReasonId} onChange={(e) => setRescheduleReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                  {rescheduleReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
-                </select>
+                {correcting ? (
+                  <input readOnly value={correction.saved.reasonLabels.reschedule_reason_id ?? correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <select value={rescheduleReasonId} onChange={(e) => setRescheduleReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                    {rescheduleReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
+                  </select>
+                )}
               </label>
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">تاريخ الموعد الجديد</span>
                 <DateField value={expectedDate} onChange={setExpectedDate} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
               </label>
-              <label className="space-y-1.5">
-                <span className="text-xs font-bold text-slate-500">وقت الموعد</span>
-                <input type="time" value={expectedTime} onChange={(e) => setExpectedTime(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-              </label>
+              {!correcting && (
+                <label className="space-y-1.5">
+                  <span className="text-xs font-bold text-slate-500">وقت الموعد</span>
+                  <input type="time" value={expectedTime} onChange={(e) => setExpectedTime(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
+                </label>
+              )}
             </div>
           )}
 
           {decision === 'customer_refused_return' && (
             <label className="block space-y-1.5 rounded-lg border border-rose-200 bg-rose-50/60 p-4">
               <span className="text-xs font-bold text-slate-500">سبب رفض الإرجاع</span>
-              <select value={refusalReasonId} onChange={(e) => setRefusalReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                {refusalReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
-              </select>
+              {correcting ? (
+                <input readOnly value={correction.saved.reasonLabels.refusal_reason_id ?? correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+              ) : (
+                <select value={refusalReasonId} onChange={(e) => setRefusalReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                  {refusalReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
+                </select>
+              )}
             </label>
           )}
 
@@ -171,11 +212,19 @@ export default function DeviceReturnResultModal({
               تم تأكيد الزبون على استلام الجهاز
             </Checkbox>
           )}
+          </fieldset>
 
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات فنية</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات فنية{correcting && <span className="text-sky-700"> — قابلة للتصحيح</span>}</span>
             <textarea value={technicalNotes} onChange={(e) => setTechnicalNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
+
+          {showResultNotes && (
+            <label className="block space-y-1.5">
+              <span className="text-xs font-bold text-slate-500">ملاحظات<span className="text-sky-700"> — قابلة للتصحيح</span></span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+            </label>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-4">
@@ -184,7 +233,7 @@ export default function DeviceReturnResultModal({
           </button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            حفظ النتيجة
+            {correcting ? 'حفظ التصحيح' : 'حفظ النتيجة'}
           </button>
         </div>
       </div>

@@ -28,6 +28,7 @@ const EVENT_TYPE_LABELS: Record<string, string> = {
   result_recorded: 'تسجيل النتيجة',
   result_edited: 'تعديل النتيجة',
   result_reverted: 'تراجع عن النتيجة',
+  result_corrected: 'تصحيح النتيجة',
 };
 
 const EVENT_ICONS: Record<string, { icon: LucideIcon; tone: string }> = {
@@ -48,6 +49,7 @@ const EVENT_ICONS: Record<string, { icon: LucideIcon; tone: string }> = {
   result_recorded: { icon: ClipboardCheck, tone: 'bg-teal-100 text-teal-700' },
   result_edited: { icon: PencilLine, tone: 'bg-orange-100 text-orange-700' },
   result_reverted: { icon: RotateCcw, tone: 'bg-rose-100 text-rose-700' },
+  result_corrected: { icon: PencilLine, tone: 'bg-sky-100 text-sky-700' },
 };
 
 /** Who did it, when no user is attached to the row. */

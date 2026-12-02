@@ -1130,6 +1130,25 @@ const CATEGORIES: CategoryMeta[] = [
       { label: 'عَرض جهاز للزبون', route: 'الزبائن ← عرض جهاز', icon: <Cpu className="w-3 h-3" /> },
     ],
   },
+  {
+    id: 'result_revert_reasons',
+    label: 'أسباب التراجع عن نتيجة مهمة',
+    description: 'سبب إلزامي يُختار قبل التراجع عن نتيجة مسجّلة (من الزيارة أو المكتب)، ومنها عكس التحصيل. يُحفَظ في سجل المهمة. اختيار «أخرى» يتطلب ملاحظة.',
+    impact: 'medium',
+    usedIn: [
+      { label: 'تراجع من هنا', route: 'الزيارات ← تفاصيل الزيارة ← مهمة مكتملة', icon: <RotateCcw className="w-3 h-3" /> },
+      { label: 'التراجع عن نتيجة المكتب', route: 'المهام ← صفحة المهمة ← التنفيذ والنتيجة', icon: <RotateCcw className="w-3 h-3" /> },
+    ],
+  },
+  {
+    id: 'result_correction_reasons',
+    label: 'أسباب تصحيح نتيجة مهمة',
+    description: 'سبب إلزامي يُختار قبل التصحيح البسيط لنتيجة مسجّلة (ملاحظات، اسم المستلم، القراءة الفنية...) دون تراجع. يُحفَظ في سجل المهمة. اختيار «أخرى» يتطلب ملاحظة.',
+    impact: 'medium',
+    usedIn: [
+      { label: 'تصحيح النتيجة', route: 'الزيارات ← تفاصيل الزيارة / المهام ← صفحة المهمة', icon: <RotateCcw className="w-3 h-3" /> },
+    ],
+  },
 ];
 
 const MAJOR_PREFIX = 'major:';
@@ -1158,12 +1177,15 @@ const LIST_GROUPS: ListGroup[] = [
   { id: 'collection',    label: 'التَحصيل' },
   { id: 'gifts',         label: 'الهَدايا' },
   { id: 'golden',        label: 'الضَمان الذَهبي (العَرض والبِطاقة)' },
+  { id: 'task_results',  label: 'تعديل نتائج المهام' },
   { id: 'custom',        label: 'فئات مخصّصة' },
 ];
 
 // Maps each known category to its sidebar group. Unmapped (admin-created)
 // categories fall back to the "custom" group via groupOf().
 const CATEGORY_GROUP: Record<string, string> = {
+  result_revert_reasons: 'task_results', result_correction_reasons: 'task_results',
+
   occupation: 'hr', job_title: 'hr', certificate: 'hr', work_type: 'hr',
   nationality: 'hr', marital_status: 'hr', gender: 'hr', driving_license: 'hr',
   employee_status_change_reasons: 'hr',

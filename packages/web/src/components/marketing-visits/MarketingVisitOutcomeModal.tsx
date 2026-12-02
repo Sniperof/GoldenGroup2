@@ -27,6 +27,7 @@ import type {
 } from '@golden-crm/shared';
 import { api } from '../../lib/api';
 import { createUiId } from '../../lib/uiId';
+import { CorrectionNotice } from '../tasks/ResultCorrectionMode';
 
 interface MarketingVisitOutcomeModalProps {
   isOpen: boolean;
@@ -40,6 +41,12 @@ interface MarketingVisitOutcomeModalProps {
   onSubmit: (payload: MarketingVisitTaskOutcomeRequest) => Promise<void>;
   /** Limits the outcome choices (DEC-027 D9: office allows offers or a direct sale). */
   allowedOutcomes?: Array<'device_sold' | 'offer_presented' | 'needs_reschedule' | 'cancelled'>;
+  /**
+   * DEC-023 D17 phase 2: the saved result (passed through `task`) is shown
+   * locked; the steps can be browsed, only the notes stay open, and saving
+   * corrects them instead of recording a result.
+   */
+  correction?: { reasonLabel: string; onSave: (notes: string) => Promise<void> };
 }
 
 type WizardStep = 0 | 1 | 2 | 3 | 4;
@@ -291,7 +298,9 @@ export default function MarketingVisitOutcomeModal({
   onClose,
   onSubmit,
   allowedOutcomes,
+  correction,
 }: MarketingVisitOutcomeModalProps) {
+  const locked = correction != null;
   const [wizardState, setWizardState] = useState<WizardState>({
     step: 0,
     overallOutcome: '',
@@ -490,6 +499,12 @@ export default function MarketingVisitOutcomeModal({
       setFollowUpDueDate('');
       setNotes('');
     }
+    if (correction && isEditMode) {
+      setWizardState((current) => ({
+        ...current,
+        step: current.overallOutcome === 'offer_presented' || current.overallOutcome === 'device_sold' ? 4 : 0,
+      }));
+    }
     setOfferEditor(null);
     setOfferEditorError('');
     setValidationError('');
@@ -513,6 +528,7 @@ export default function MarketingVisitOutcomeModal({
         .then(setClosers)
         .catch(() => setClosers([]));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, visit, task, deviceModels]);
 
   useEffect(() => {
@@ -808,7 +824,7 @@ export default function MarketingVisitOutcomeModal({
 
   const handleNext = () => {
     if (!useOfferUI) return;
-    const errorMessage = validateOfferFlowStep(wizardState.step);
+    const errorMessage = locked ? null : validateOfferFlowStep(wizardState.step);
     if (errorMessage) {
       setValidationError(errorMessage);
       return;
@@ -997,7 +1013,7 @@ export default function MarketingVisitOutcomeModal({
       isOpen={isOpen}
       onClose={onClose}
       size="5xl"
-      title="سجّل نتيجة المهمة"
+      title={locked ? 'تصحيح نتيجة العرض الفني' : 'سجّل نتيجة المهمة'}
       subtitle={`${visit.customerName || '—'} · ${visit.scheduledDate || '—'}`}
       bodyClassName="bg-slate-50/50"
       footer={
@@ -1036,8 +1052,20 @@ export default function MarketingVisitOutcomeModal({
               </button>
             )}
 
+            {locked && (
+              <button
+                type="button"
+                onClick={() => void correction!.onSave(useOfferUI ? wizardState.notes : notes)}
+                disabled={saving}
+                className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                حفظ التصحيح
+              </button>
+            )}
+
             {/* Submit: offer_presented step 4 */}
-            {isOfferFlow && wizardState.step === 4 && (
+            {!locked && isOfferFlow && wizardState.step === 4 && (
               <button
                 type="button"
                 onClick={handleOfferFlowSubmit}
@@ -1050,7 +1078,7 @@ export default function MarketingVisitOutcomeModal({
             )}
 
             {/* Submit: device_sold step 4 */}
-            {isDeviceSoldFlow && wizardState.step === 4 && (
+            {!locked && isDeviceSoldFlow && wizardState.step === 4 && (
               <button
                 type="button"
                 onClick={handleDeviceSoldSubmit}
@@ -1063,7 +1091,7 @@ export default function MarketingVisitOutcomeModal({
             )}
 
             {/* Submit: needs_reschedule / cancelled (simple outcomes) */}
-            {!useOfferUI && wizardState.overallOutcome && (
+            {!locked && !useOfferUI && wizardState.overallOutcome && (
               <button
                 type="button"
                 onClick={handleSimpleSubmit}
@@ -1098,6 +1126,10 @@ export default function MarketingVisitOutcomeModal({
 
         <div className="p-6">
           <div className="space-y-6">
+            {correction && (
+              <CorrectionNotice reasonLabel={correction.reasonLabel} open="الملاحظات (في الخطوة الأخيرة للعروض)" />
+            )}
+            <fieldset disabled={locked} className="contents">
             {/* Step 0: outcome selector — hidden once user enters a multi-step flow */}
             {wizardState.step === 0 && (
               <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
@@ -1162,6 +1194,8 @@ export default function MarketingVisitOutcomeModal({
             )}
 
             {/* device_sold now uses the multi-device offer flow (steps 1+) — old single-dropdown removed */}
+            </fieldset>
+            <fieldset disabled={locked} className="contents">
 
             {!isOfferFlow && wizardState.overallOutcome === 'needs_reschedule' && (
               <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
@@ -1209,10 +1243,14 @@ export default function MarketingVisitOutcomeModal({
               </section>
             )}
 
+            </fieldset>
+
             {!isOfferFlow && wizardState.overallOutcome && (
               <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5">
                 <label className="text-sm font-bold text-slate-700">
-                  ملاحظات <span className="text-xs font-normal text-slate-400">(اختياري)</span>
+                  ملاحظات {locked
+                    ? <span className="text-xs font-normal text-sky-700">— قابلة للتصحيح</span>
+                    : <span className="text-xs font-normal text-slate-400">(اختياري)</span>}
                 </label>
                 <textarea
                   value={notes}
@@ -1224,6 +1262,7 @@ export default function MarketingVisitOutcomeModal({
               </section>
             )}
 
+            <fieldset disabled={locked} className="contents">
             {useOfferUI && wizardState.step === 1 && (
               <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
                 <div className="flex items-center justify-between gap-3">
@@ -1498,6 +1537,8 @@ export default function MarketingVisitOutcomeModal({
               </section>
             )}
 
+            </fieldset>
+
             {useOfferUI && wizardState.step === 4 && (
               <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
                 <div>
@@ -1547,7 +1588,7 @@ export default function MarketingVisitOutcomeModal({
                           {offer.customerResponse === 'accepted'
                             ? offer.saleReferenceNumber
                               ? <span className="font-mono font-black tracking-widest text-emerald-700">#{offer.saleReferenceNumber}</span>
-                              : <span className="text-xs text-slate-400 italic">سيُولَّد عند الحفظ</span>
+                              : <span className="text-xs text-slate-400 italic">{locked ? '—' : 'سيُولَّد عند الحفظ'}</span>
                             : <span className="text-slate-400">—</span>}
                         </DataTable.Td>
                       </DataTable.Row>
@@ -1557,7 +1598,9 @@ export default function MarketingVisitOutcomeModal({
 
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-slate-700">
-                    ملاحظات <span className="text-xs font-normal text-slate-400">(اختياري)</span>
+                    ملاحظات {locked
+                      ? <span className="text-xs font-normal text-sky-700">— قابلة للتصحيح</span>
+                      : <span className="text-xs font-normal text-slate-400">(اختياري)</span>}
                   </label>
                   <textarea
                     value={wizardState.notes}

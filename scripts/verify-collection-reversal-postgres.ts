@@ -25,6 +25,7 @@ import { loadOfficeCollectionPlanningNotices } from '../packages/api/services/of
 import { verifyOfficeCollectionHttp } from './verify-office-collection-http.js';
 import { verifyVisitEditHttp } from './verify-visit-edit-http.js';
 import { finishVisitEditSession, loadRevertChain, revertVisitTaskResult } from '../packages/api/services/visitResultRevert.js';
+import { correctTaskResult, describeResultCorrection } from '../packages/api/services/resultCorrection.js';
 
 const url = new URL(DATABASE_URL);
 const name = process.env.TASK_RESULT_VERIFY_DB ?? '';
@@ -1095,6 +1096,10 @@ try {
     "SELECT 1 FROM information_schema.columns WHERE table_name = 'device_technical_states' AND column_name = 'voided_at'",
   );
   if (!has519) await db.query(readFileSync('migrations/519_technical_state_void.sql', 'utf8'));
+  const { rowCount: has520 } = await db.query(
+    "SELECT 1 FROM pg_constraint WHERE conname = 'task_activity_log_event_type_check' AND pg_get_constraintdef(oid) LIKE '%result_corrected%'",
+  );
+  if (!has520) await db.query(readFileSync('migrations/520_result_simple_correction.sql', 'utf8'));
   const { rows: [editPermission] } = await db.query(
     "SELECT allowed_scopes FROM permissions WHERE key = 'field_visits.edit_results'",
   );
@@ -1276,7 +1281,18 @@ try {
   );
   assert.notEqual(vcRedo.visitTaskResultId, vcResult.visitTaskResultId);
   assert.equal(vcRedone.remaining, 500);
-  console.log('PostgreSQL: visit collection revert (refund, ledger nets to zero, follow-up cancelled) and redo passed');
+  // Phase 2 (2026-12-02): the correction form carries the collection as recorded, notes only open.
+  const vcForm = await describeResultCorrection(db, vcTask, Number(vcRedo.visitTaskResultId), { visit: () => true, office: () => false });
+  assert.deepEqual(vcForm.fields.map(field => field.key), ['notes']);
+  const vcSaved = vcForm.saved!;
+  assert.deepEqual(
+    { decision: vcSaved.decision, before: vcSaved.amountBeforeSyp, paid: vcSaved.paidAmountSyp, next: vcSaved.nextExpectedDate,
+      priority: vcSaved.nextPriority, hasReason: vcSaved.reasonLabel != null },
+    { decision: 'paid_partial', before: 1000, paid: 500, next: '2030-01-01', priority: 'medium', hasReason: true },
+  );
+  assert.deepEqual(vcSaved.payments.map(payment => [payment.category, payment.instrument, payment.currency, payment.amountSyp]),
+    [['hand', 'cash', 'syp', 500]]);
+  console.log('PostgreSQL: visit collection revert (refund, ledger nets to zero, follow-up cancelled), redo and the recorded result for correction passed');
 
   // ── DEC-023 D1/D2: the chain delivery → installation → activation in one visit ──
   await db.query('SET LOCAL session_replication_role = replica');
@@ -1524,6 +1540,24 @@ try {
   // After the revert the employee records the right date as a new result.
   const selfRedo = await applyCustomerSelfActivationResult({ ...selfContext, submissionKey: randomUUID() }, { activation_date: stated }, user, db);
   assert.notEqual(selfRedo.visitTaskResultId, selfDone.visitTaskResultId);
+  const officeOnly = { visit: () => false, office: () => true };
+  const selfForm = await describeResultCorrection(db, selfTask, Number(selfRedo.visitTaskResultId), officeOnly);
+  assert.equal(selfForm.allowed, true);
+  assert.equal(selfForm.reading, null);
+  assert.equal((selfForm.saved as any).decision, 'activated_successfully');
+  await assert.rejects(correctTaskResult(db, {
+    openTaskId: selfTask, resultId: Number(selfRedo.visitTaskResultId), userId: user, reason: 'x',
+    changes: { notes: 'y' }, authorizer: { visit: () => true, office: () => false },
+  }), { status: 403 });
+  await correctTaskResult(db, {
+    openTaskId: selfTask, resultId: Number(selfRedo.visitTaskResultId), userId: user, reason: 'ملاحظة المكتب',
+    changes: { notes: 'أكد الزبون بالهاتف' }, authorizer: officeOnly,
+  });
+  const { rows: [selfCorrected] } = await db.query(
+    `SELECT r.closing_notes, (SELECT count(*)::int FROM task_activity_log WHERE task_id = $2 AND event_type = 'result_corrected') AS events
+       FROM visit_task_results r WHERE r.id = $1`, [selfRedo.visitTaskResultId, selfTask],
+  );
+  assert.deepEqual(selfCorrected, { closing_notes: 'أكد الزبون بالهاتف', events: 1 });
   console.log(`PostgreSQL: customer-self activation (date rules, branch, resend, warranty from the stated date, periodic task ${selfDone.firstPeriodicMaintenanceTaskId ?? 'not generated'}), revert and redo passed`);
 
   // ── DEC-023: device stages (checkup, disconnection, retrieval, return, transfer) ──
@@ -1661,6 +1695,34 @@ try {
   // D: transfer of ownership is refused, with the reason.
   await expectConflict(() => revertStage(transferD.attempt), /نقل الملكية/);
 
+  // D17: the checkup reading is corrected in place, on the row this result created.
+  const visitOnly = { visit: () => true, office: () => false };
+  const checkForm = await describeResultCorrection(db, checkE.taskId, Number(checked.visitTaskResultId), visitOnly);
+  // One note in the checkup window: the result notes and technical_notes are one field.
+  assert.deepEqual(checkForm.fields.map(field => field.key), ['notes']);
+  assert.equal(checkForm.reading?.values.waterSourceTds, '180');
+  // Phase 2: every type returns its result as recorded (decision, detail row, journal).
+  const checkSaved = checkForm.saved as any;
+  assert.equal(checkSaved.decision, 'checked_successfully');
+  assert.equal(Number(checkSaved.detail.technical_state_id), checkForm.reading?.id);
+  assert.equal(checkSaved.journal?.technicalStateId, checkForm.reading?.id);
+  await assert.rejects(correctTaskResult(db, {
+    openTaskId: checkE.taskId, resultId: Number(checked.visitTaskResultId), userId: user, reason: 'x',
+    changes: {}, reading: { notAColumn: 1 }, authorizer: visitOnly,
+  }), { status: 400 });
+  await correctTaskResult(db, {
+    openTaskId: checkE.taskId, resultId: Number(checked.visitTaskResultId), userId: user, reason: 'رقم مقلوب',
+    changes: { notes: 'فحص سليم' }, reading: { waterSourceTds: 810 }, authorizer: visitOnly,
+  });
+  const { rows: [checkCorrected] } = await db.query(
+    `SELECT (SELECT water_source_tds::int FROM device_technical_states WHERE id = $1) AS tds,
+            (SELECT technical_notes FROM visit_task_device_checkup_results WHERE visit_task_result_id = $2) AS notes,
+            (SELECT count(*)::int FROM device_technical_states WHERE installed_device_id = $3) AS readings,
+            (SELECT count(*)::int FROM task_activity_log WHERE task_id = $4 AND event_type = 'result_corrected') AS events`,
+    [checkForm.reading?.id, checked.visitTaskResultId, deviceE, checkE.taskId],
+  );
+  assert.deepEqual(checkCorrected, { tds: 810, notes: 'فحص سليم', readings: 1, events: 2 });
+
   // E: checkup reverted → the task waits again; the reading stays, marked void (CHECK + D5, migr 519).
   await revertStage(checkE.attempt);
   const { rows: [eBack] } = await db.query(
@@ -1671,8 +1733,10 @@ try {
   );
   assert.deepEqual(eBack, { attempt: 'in_progress', states: 1, voided: 1 });
   assert.ok(checked.visitTaskResultId);
-  console.log('PostgreSQL: device stages — disconnection, retrieval (warranty, possession, cancelled task restored), return, address transfer and checkup reverted (reading marked void); ownership transfer refused passed');
+  console.log('PostgreSQL: device stages — disconnection, retrieval (warranty, possession, cancelled task restored), return, address transfer and checkup reading corrected (D17) then reverted (reading marked void); ownership transfer refused passed');
   await db.query('ROLLBACK');
+  // Owner decision 2026-12-02: revert / correction reasons come from lists (migr 521).
+  await db.query(readFileSync('migrations/521_result_reason_lists.sql', 'utf8'));
   await verifyOfficeCollectionHttp(db);
   await verifyVisitEditHttp(db);
 } finally {

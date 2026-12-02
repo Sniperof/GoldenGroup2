@@ -3330,11 +3330,13 @@ router.post('/:id/reverse-collection', requirePermission('collections.reverse'),
   if (!Number.isInteger(openTaskId) || openTaskId <= 0) {
     return res.status(400).json({ error: 'معرف المهمة غير صالح' });
   }
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (!reason) return res.status(400).json({ error: 'سبب عكس التحصيل مطلوب' });
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const pgClient = await pool.connect();
   try {
     await pgClient.query('BEGIN');
+    await useResultReason(pgClient, revertReason);
     const target = await loadReversalTarget(pgClient, openTaskId);
     if (target && !authorize(authContext, { permission: 'collections.reverse', branchId: target.branch_id }).allowed) {
       await pgClient.query('ROLLBACK');
@@ -3404,13 +3406,16 @@ router.post('/:id/office-collection/:resultId/reverse', requirePermission('colle
   const context = getAuthContext(req);
   const taskId = Number(req.params.id);
   const resultId = Number(req.params.resultId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
-    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب العكس مطلوبة' });
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
   }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await useResultReason(db, revertReason);
     const result = await reverseOfficeInstallmentCollection(db, taskId, {
       resultId, authorizeBranch: branchId => canReverseOfficeCollection(context, branchId),
     }, reason, context.userId);
@@ -3453,13 +3458,16 @@ router.post('/:id/office-delivery/:resultId/reverse', requirePermission('tasks.r
   const context = getAuthContext(req);
   const taskId = Number(req.params.id);
   const resultId = Number(req.params.resultId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
-    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
   }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await useResultReason(db, revertReason);
     const result = await reverseOfficeDeviceDelivery(db, taskId, {
       resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
     }, reason, context.userId);
@@ -3502,13 +3510,16 @@ router.post('/:id/office-gift-delivery/:resultId/reverse', requirePermission('ta
   const context = getAuthContext(req);
   const taskId = Number(req.params.id);
   const resultId = Number(req.params.resultId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
-    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
   }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await useResultReason(db, revertReason);
     const result = await reverseOfficeGiftDelivery(db, taskId, {
       resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
     }, reason, context.userId);
@@ -3552,13 +3563,16 @@ router.post('/:id/office-card-delivery/:resultId/reverse', requirePermission('ta
   const context = getAuthContext(req);
   const taskId = Number(req.params.id);
   const resultId = Number(req.params.resultId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
-    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
   }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await useResultReason(db, revertReason);
     const result = await reverseOfficeGoldenCardDelivery(db, taskId, {
       resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
     }, reason, context.userId);
@@ -3601,13 +3615,16 @@ router.post('/:id/office-golden-offer/:resultId/reverse', requirePermission('tas
   const context = getAuthContext(req);
   const taskId = Number(req.params.id);
   const resultId = Number(req.params.resultId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
-    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
   }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await useResultReason(db, revertReason);
     const result = await reverseOfficeGoldenOffer(db, taskId, {
       resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
     }, reason, context.userId);
@@ -3650,13 +3667,16 @@ router.post('/:id/office-activation/:resultId/reverse', requirePermission('tasks
   const context = getAuthContext(req);
   const taskId = Number(req.params.id);
   const resultId = Number(req.params.resultId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
-    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
   }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await useResultReason(db, revertReason);
     const result = await reverseVisitDeviceActivation(db, taskId, {
       resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
     }, reason, context.userId);
@@ -3699,13 +3719,16 @@ router.post('/:id/office-demo/:resultId/reverse', requirePermission('tasks.resul
   const context = getAuthContext(req);
   const taskId = Number(req.params.id);
   const resultId = Number(req.params.resultId);
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) || !reason) {
-    return res.status(400).json({ error: 'معرف المهمة والنتيجة وسبب التراجع مطلوبة' });
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
   }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await useResultReason(db, revertReason);
     const result = await reverseOfficeDeviceDemo(db, taskId, {
       resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
     }, reason, context.userId);
@@ -3909,6 +3932,10 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
           reversedAt: officeResult.reverted_at,
           canReverse: Boolean(sameOfficeBranch && !officeResult.reverted_at
             && canReverseOfficeCollection(authContext, branchId)
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+          // DEC-023 D17: the note is corrected with the key that recorded it.
+          canCorrect: Boolean(sameOfficeBranch && !officeResult.reverted_at
+            && canRecordOfficeCollection(authContext, branchId)
             && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
         } : null,
       };
@@ -6362,6 +6389,26 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
 //   GET /:id/derived-outcome  — computed outcome label
 
 import { computeDerivedOutcome } from '../services/serviceRequests/derivedOutcomeCalc.js';
+import {
+  correctTaskResult, describeResultCorrection, ResultCorrectionError, type CorrectionAuthorizer,
+} from '../services/resultCorrection.js';
+import {
+  listResultReasons, resolveResultReason, ResultReasonError, useResultReason,
+  type ResolvedResultReason, type ResultReasonKind,
+} from '../services/resultReason.js';
+
+/** Owner decision 2026-12-02 (migr 521): the reason comes from its list; a 400 is sent otherwise. */
+async function resolveReasonOr400(kind: ResultReasonKind, req: any, res: any): Promise<ResolvedResultReason | null> {
+  try {
+    return await resolveResultReason(pool, kind, req.body);
+  } catch (error) {
+    if (error instanceof ResultReasonError) {
+      res.status(error.status).json({ error: error.message });
+      return null;
+    }
+    throw error;
+  }
+}
 
 router.get('/:id/problems', requirePermission('open_tasks.view'), async (req, res) => {
   const id = Number(req.params.id);
@@ -6395,6 +6442,80 @@ router.get('/:id/problems', requirePermission('open_tasks.view'), async (req, re
 router.get('/:id/derived-outcome', requirePermission('open_tasks.view'), async (req, res) => {
   const breakdown = await computeDerivedOutcome(Number(req.params.id));
   res.json(breakdown);
+});
+
+// ============================================================================
+// DEC-023 D17: simple correction of a recorded result (visit or office).
+const correctionAuthorizer = (context: ReturnType<typeof getAuthContext>): CorrectionAuthorizer => ({
+  visit: branchId => authorize(context, { permission: 'field_visits.edit_results', branchId }).allowed,
+  office: (taskType, branchId) => (taskType === 'installment_collection'
+    ? canRecordOfficeCollection(context, branchId)
+    : canRecordOfficeTaskResult(context, branchId)),
+});
+
+// Any key that can correct some result; the service checks the exact one and its branch.
+const CORRECTION_KEYS = ['field_visits.edit_results', 'tasks.results.record_office', 'collections.record_office'];
+
+// The reason lists are read by whoever can correct or revert some result.
+router.get('/result-reasons/:kind', requirePermission(...CORRECTION_KEYS, 'collections.reverse'), async (req, res) => {
+  const kind = req.params.kind;
+  if (kind !== 'revert' && kind !== 'correction') return res.status(404).json({ error: 'قائمة غير معروفة' });
+  try {
+    return res.json({ reasons: await listResultReasons(pool, kind) });
+  } catch (error) {
+    console.error('[open-tasks] result reasons failed', error);
+    return res.status(500).json({ error: 'فشل تحميل قائمة الأسباب' });
+  }
+});
+
+const correctionIds = (req: any) => {
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  return [taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) ? { taskId, resultId } : null;
+};
+
+router.get('/:id/results/:resultId/correction', requirePermission(...CORRECTION_KEYS), async (req, res) => {
+  const ids = correctionIds(req);
+  if (!ids) return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  try {
+    return res.json(await describeResultCorrection(pool, ids.taskId, ids.resultId, correctionAuthorizer(getAuthContext(req))));
+  } catch (error) {
+    if (error instanceof ResultCorrectionError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] result correction read failed', error);
+    return res.status(500).json({ error: 'فشل تحميل حقول التصحيح' });
+  }
+});
+
+router.post('/:id/results/:resultId/correction', requirePermission(...CORRECTION_KEYS), async (req, res) => {
+  const ids = correctionIds(req);
+  if (!ids) return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  const context = getAuthContext(req);
+  const body = req.body ?? {};
+  const correctionReason = await resolveReasonOr400('correction', req, res);
+  if (!correctionReason) return;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, correctionReason);
+    const result = await correctTaskResult(db, {
+      openTaskId: ids.taskId,
+      resultId: ids.resultId,
+      userId: context.userId,
+      reason: correctionReason.text,
+      changes: body.changes && typeof body.changes === 'object' ? body.changes : {},
+      reading: body.reading && typeof body.reading === 'object' ? body.reading : null,
+      authorizer: correctionAuthorizer(context),
+    });
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof ResultCorrectionError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] result correction failed', error);
+    return res.status(500).json({ error: 'فشل حفظ التصحيح' });
+  } finally {
+    db.release();
+  }
 });
 
 export default router;

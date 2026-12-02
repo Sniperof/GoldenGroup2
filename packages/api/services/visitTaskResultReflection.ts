@@ -708,7 +708,7 @@ async function assertSystemListValue(
   return parsed;
 }
 
-const TECH_STATE_COLUMN_MAP: Record<string, string> = {
+export const TECH_STATE_COLUMN_MAP: Record<string, string> = {
   waterSourceType: 'water_source_type', waterSourceTds: 'water_source_tds',
   waterPressure: 'water_pressure', hasPressureRegulator: 'has_pressure_regulator',
   tapTdsBefore: 'tap_tds_before', pumpPressure: 'pump_pressure',

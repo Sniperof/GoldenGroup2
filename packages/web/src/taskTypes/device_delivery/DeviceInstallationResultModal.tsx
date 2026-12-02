@@ -7,6 +7,9 @@ import Checkbox from '../../components/ui/Checkbox';
 import { api } from '../../lib/api';
 import GeoSmartSearch, { formatGeoUnitLastLevels, type GeoSelection } from '../../components/GeoSmartSearch';
 import MapPicker from '../../components/MapPicker';
+import {
+  CorrectionNotice, saveCorrection, savedPosition, type DetailCorrection,
+} from '../../components/tasks/ResultCorrectionMode';
 import PaymentEntriesList, { newEntry, type PaymentEntry } from '../../components/emergency/PaymentEntriesList';
 
 type InstallationDecision = 'installed_successfully' | 'installation_incomplete' | 'refused_installation';
@@ -56,11 +59,11 @@ function deepestGeoId(selection: GeoSelection) {
   return selection.neighborhoodId || selection.subId || selection.regionId || selection.govId || '';
 }
 
-function makeAddress(initialGeoUnitId?: number | null, detailedAddress = ''): AddressDraft {
+function makeAddress(initialGeoUnitId?: number | null, detailedAddress = '', mapPosition: [number, number] | null = null): AddressDraft {
   return {
     geoSelection: initialGeoUnitId ? { ...emptyGeoSelection, neighborhoodId: String(initialGeoUnitId) } : { ...emptyGeoSelection },
     detailedAddress,
-    mapPosition: null,
+    mapPosition,
     showMap: false,
   };
 }
@@ -128,6 +131,36 @@ function AddressFields({
   );
 }
 
+/** A part as stored in installation_parts, back into the form's draft. */
+function savedPart(raw: any): InstallationPartDraft {
+  return {
+    ...emptyPart(),
+    source: raw?.source ?? 'company_stock',
+    placement_state: raw?.placement_state ?? 'installed',
+    spare_part_id: raw?.spare_part_id != null ? String(raw.spare_part_id) : '',
+    part_name: raw?.part_name ?? '',
+    part_code: raw?.part_code ?? '',
+    maintenance_type: raw?.maintenance_type ?? '',
+    quantity: String(raw?.quantity ?? 1),
+    unit_price: String(raw?.unit_price ?? 0),
+    customer_stock_origin: raw?.customer_stock_origin ?? '',
+    notes: raw?.notes ?? '',
+  };
+}
+
+function savedPayments(payment: any): PaymentEntry[] {
+  const entries = Array.isArray(payment?.payment_entries) ? payment.payment_entries : [];
+  return entries.map((entry: any) => ({
+    ...newEntry(),
+    method: entry?.method ?? '',
+    amountValue: entry?.amount_value != null ? String(entry.amount_value) : '',
+    currency: entry?.currency === 'usd' ? 'usd' : 'syp',
+    exchangeRate: entry?.exchange_rate != null ? String(entry.exchange_rate) : '',
+    transferCompanyId: entry?.transfer_company_id != null ? String(entry.transfer_company_id) : '',
+    barterDescription: entry?.barter_description ?? '',
+  }));
+}
+
 function emptyPart(): InstallationPartDraft {
   return {
     source: 'company_stock',
@@ -160,13 +193,18 @@ export default function DeviceInstallationResultModal({
   task,
   onClose,
   onSaved,
+  correction,
 }: {
-  visitId: number;
+  visitId: number | null;
   taskId: number;
   task: any;
   onClose: () => void;
   onSaved: () => void;
+  /** DEC-023 D17 phase 2: show the recorded result locked; receiver name and notes stay open. */
+  correction?: DetailCorrection;
 }) {
+  const correcting = correction != null;
+  const saved = correction?.saved.detail ?? null;
   const currentGeoUnitId = Number(task?.currentDeviceGeoUnitId ?? task?.current_device_geo_unit_id) || null;
   const currentAddressText =
     task?.currentDeviceAddress ??
@@ -176,25 +214,32 @@ export default function DeviceInstallationResultModal({
     task?.contractSnapshot?.installationAddress?.addressText ??
     '';
 
-  const [decision, setDecision] = useState<InstallationDecision>('installed_successfully');
-  const [finalAddress, setFinalAddress] = useState<AddressDraft>(() => makeAddress(currentGeoUnitId, currentAddressText));
-  const [activationDueDate, setActivationDueDate] = useState('');
+  const [decision, setDecision] = useState<InstallationDecision>(
+    () => (correction?.saved.decision as InstallationDecision | undefined) ?? 'installed_successfully');
+  const [finalAddress, setFinalAddress] = useState<AddressDraft>(() => (saved
+    ? makeAddress(saved.final_installation_geo_unit_id, saved.final_installation_address_text ?? '',
+      savedPosition(saved.final_installation_lat, saved.final_installation_lng))
+    : makeAddress(currentGeoUnitId, currentAddressText)));
+  const [activationDueDate, setActivationDueDate] = useState(saved?.activation_due_date ?? '');
   const [expectedDate, setExpectedDate] = useState('');
   const [incompleteReasonId, setIncompleteReasonId] = useState('');
   const [refusalReasonId, setRefusalReasonId] = useState('');
-  const [customerAcknowledged, setCustomerAcknowledged] = useState(true);
-  const [receiverName, setReceiverName] = useState('');
-  const [receiverSignature, setReceiverSignature] = useState('');
-  const [notes, setNotes] = useState('');
+  const [customerAcknowledged, setCustomerAcknowledged] = useState(saved ? saved.customer_acknowledged === true : true);
+  const [receiverName, setReceiverName] = useState(correction?.fields.receiver_name ?? '');
+  const [receiverSignature, setReceiverSignature] = useState(saved?.receiver_signature ?? '');
+  const [notes, setNotes] = useState(correction?.fields.notes ?? '');
   const [geoUnits, setGeoUnits] = useState<any[]>([]);
   const [incompleteReasons, setIncompleteReasons] = useState<any[]>([]);
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);
   const [spareParts, setSpareParts] = useState<any[]>([]);
   const [customerStock, setCustomerStock] = useState<any[]>([]);
-  const [parts, setParts] = useState<InstallationPartDraft[]>([]);
-  const [paymentType, setPaymentType] = useState<'cash' | 'installment' | ''>('cash');
-  const [paymentEntries, setPaymentEntries] = useState<PaymentEntry[]>([newEntry()]);
-  const [invoiceNotes, setInvoiceNotes] = useState('');
+  const [parts, setParts] = useState<InstallationPartDraft[]>(
+    () => (Array.isArray(saved?.installation_parts) ? saved.installation_parts.map(savedPart) : []));
+  const [paymentType, setPaymentType] = useState<'cash' | 'installment' | ''>(
+    () => (saved ? (saved.installation_payment?.payment_type ?? '') : 'cash'));
+  const [paymentEntries, setPaymentEntries] = useState<PaymentEntry[]>(
+    () => (saved ? savedPayments(saved.installation_payment) : [newEntry()]));
+  const [invoiceNotes, setInvoiceNotes] = useState(saved?.installation_payment?.invoice_notes ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -278,6 +323,21 @@ export default function DeviceInstallationResultModal({
 
   async function submit() {
     setError(null);
+    if (correction) {
+      setSaving(true);
+      try {
+        await saveCorrection(correction, {
+          notes, ...(decision === 'installed_successfully' ? { receiver_name: receiverName } : {}),
+        });
+        onSaved();
+      } catch (err: any) {
+        setError(err?.message ?? 'فشل حفظ التصحيح');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (visitId == null) return;
     const finalGeoUnitId = deepestGeoId(finalAddress.geoSelection);
     const finalAddressText = finalAddress.detailedAddress.trim();
 
@@ -367,7 +427,7 @@ export default function DeviceInstallationResultModal({
       isOpen
       onClose={onClose}
       size="3xl"
-      title={<span className="flex items-center gap-2"><Wrench className="h-5 w-5 text-sky-600" />تسجيل نتيجة تركيب الجهاز</span>}
+      title={<span className="flex items-center gap-2"><Wrench className="h-5 w-5 text-sky-600" />{correcting ? 'تصحيح نتيجة تركيب الجهاز' : 'تسجيل نتيجة تركيب الجهاز'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">
@@ -375,7 +435,7 @@ export default function DeviceInstallationResultModal({
           </button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            حفظ النتيجة
+            {correcting ? 'حفظ التصحيح' : 'حفظ النتيجة'}
           </button>
         </>
       }
@@ -388,8 +448,14 @@ export default function DeviceInstallationResultModal({
             </div>
           )}
 
-          <div className="grid gap-3 md:grid-cols-3">
-            {DECISION_CARDS.map(({ value, title, desc, Icon, cls }) => {
+          {correction && (
+            <CorrectionNotice reasonLabel={correction.reasonLabel}
+              open={decision === 'installed_successfully' ? 'اسم المستلم والملاحظات' : 'الملاحظات'} />
+          )}
+
+          <fieldset disabled={correcting}>
+          <div className={`grid gap-3 ${correcting ? '' : 'md:grid-cols-3'}`}>
+            {DECISION_CARDS.filter(card => !correcting || card.value === decision).map(({ value, title, desc, Icon, cls }) => {
               const selected = decision === value;
               return (
                 <button
@@ -407,11 +473,15 @@ export default function DeviceInstallationResultModal({
               );
             })}
           </div>
+          </fieldset>
 
           {decision === 'installed_successfully' && (
             <>
-              <AddressFields geoUnits={activeGeoUnits} value={finalAddress} onChange={setFinalAddress} />
+              <fieldset disabled={correcting}>
+                <AddressFields geoUnits={activeGeoUnits} value={finalAddress} onChange={setFinalAddress} />
+              </fieldset>
               <div className="grid gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 md:grid-cols-2">
+                <fieldset disabled={correcting} className="contents">
                 <label className="space-y-1.5">
                   <span className="flex items-center gap-1 text-xs font-bold text-slate-500">
                     <Zap className="h-3.5 w-3.5" />
@@ -422,15 +492,19 @@ export default function DeviceInstallationResultModal({
                 <Checkbox checked={customerAcknowledged} onCheckedChange={setCustomerAcknowledged} className="pt-6 text-sm font-semibold text-slate-700">
                   إقرار الزبون بإتمام التركيب
                 </Checkbox>
+                </fieldset>
                 <label className="space-y-1.5">
-                  <span className="text-xs font-bold text-slate-500">اسم المستلم *</span>
+                  <span className="text-xs font-bold text-slate-500">اسم المستلم *{correcting && <span className="text-sky-700"> — قابل للتصحيح</span>}</span>
                   <input value={receiverName} onChange={(e) => setReceiverName(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
                 </label>
+                <fieldset disabled={correcting} className="contents">
                 <label className="space-y-1.5">
                   <span className="text-xs font-bold text-slate-500">توقيع المستلم *</span>
                   <input value={receiverSignature} onChange={(e) => setReceiverSignature(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
                 </label>
+                </fieldset>
               </div>
+              <fieldset disabled={correcting} className="space-y-4">
               <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -687,21 +761,28 @@ export default function DeviceInstallationResultModal({
                   />
                 </label>
               </div>
+              </fieldset>
             </>
           )}
+
+          <fieldset disabled={correcting} className="space-y-4">
 
           {decision === 'installation_incomplete' && (
             <div className="grid gap-4 rounded-lg border border-amber-200 bg-amber-50/60 p-4 md:grid-cols-2">
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">سبب عدم الاكتمال</span>
-                <Select
-                  value={incompleteReasonId}
-                  onChange={(v) => setIncompleteReasonId(v)}
-                  className="w-full"
-                  placeholder="اختر السبب"
-                  ariaLabel="سبب عدم الاكتمال"
-                  options={incompleteReasons.map((reason) => ({ value: String(reason.id), label: reason.value }))}
-                />
+                {correcting ? (
+                  <input readOnly value={correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <Select
+                    value={incompleteReasonId}
+                    onChange={(v) => setIncompleteReasonId(v)}
+                    className="w-full"
+                    placeholder="اختر السبب"
+                    ariaLabel="سبب عدم الاكتمال"
+                    options={incompleteReasons.map((reason) => ({ value: String(reason.id), label: reason.value }))}
+                  />
+                )}
               </label>
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">تاريخ المتابعة</span>
@@ -714,20 +795,26 @@ export default function DeviceInstallationResultModal({
             <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-4">
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">سبب الرفض</span>
-                <Select
-                  value={refusalReasonId}
-                  onChange={(v) => setRefusalReasonId(v)}
-                  className="w-full"
-                  placeholder="اختر السبب"
-                  ariaLabel="سبب الرفض"
-                  options={refusalReasons.map((reason) => ({ value: String(reason.id), label: reason.value }))}
-                />
+                {correcting ? (
+                  <input readOnly value={correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <Select
+                    value={refusalReasonId}
+                    onChange={(v) => setRefusalReasonId(v)}
+                    className="w-full"
+                    placeholder="اختر السبب"
+                    ariaLabel="سبب الرفض"
+                    options={refusalReasons.map((reason) => ({ value: String(reason.id), label: reason.value }))}
+                  />
+                )}
               </label>
             </div>
           )}
 
+          </fieldset>
+
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات{correcting && <span className="text-sky-700"> — قابلة للتصحيح</span>}</span>
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
         </div>

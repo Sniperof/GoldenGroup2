@@ -4,6 +4,7 @@ import { api } from '../../lib/api';
 import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
+import { CorrectionNotice, saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
 
 type DisconnectionDecision = 'disconnected_successfully' | 'rescheduled' | 'disconnection_failed';
 
@@ -53,26 +54,39 @@ export default function DeviceDisconnectionResultModal({
   taskId,
   onClose,
   onSaved,
+  correction,
 }: {
-  visitId: number;
+  visitId: number | null;
   taskId: number;
   task: any;
   onClose: () => void;
   onSaved: () => void;
+  /** DEC-023 D17 phase 2: show the recorded result locked; the notes stay open. */
+  correction?: DetailCorrection;
 }) {
-  const [decision, setDecision] = useState<DisconnectionDecision>('disconnected_successfully');
-  const [deviceLeftOnSite, setDeviceLeftOnSite] = useState(true);
-  const [waterDisconnected, setWaterDisconnected] = useState(true);
-  const [electricityDisconnected, setElectricityDisconnected] = useState(false);
-  const [accessoriesRemoved, setAccessoriesRemoved] = useState(false);
-  const [customerAcknowledged, setCustomerAcknowledged] = useState(true);
-  const [requiresRetrieval, setRequiresRetrieval] = useState(false);
-  const [retrievalReason, setRetrievalReason] = useState('workshop_repair');
+  const correcting = correction != null;
+  const saved = correction?.saved.detail ?? null;
+  const [decision, setDecision] = useState<DisconnectionDecision>(
+    () => (correction?.saved.decision ?? saved?.outcome ?? 'disconnected_successfully') as DisconnectionDecision);
+  const [deviceLeftOnSite, setDeviceLeftOnSite] = useState(saved ? saved.device_left_on_site === true : true);
+  const [waterDisconnected, setWaterDisconnected] = useState(saved ? saved.water_disconnected === true : true);
+  const [electricityDisconnected, setElectricityDisconnected] = useState(saved ? saved.electricity_disconnected === true : false);
+  const [accessoriesRemoved, setAccessoriesRemoved] = useState(saved ? saved.accessories_removed === true : false);
+  const [customerAcknowledged, setCustomerAcknowledged] = useState(saved ? saved.customer_acknowledged === true : true);
+  const [requiresRetrieval, setRequiresRetrieval] = useState(saved ? saved.requires_retrieval_task === true : false);
+  const [retrievalReason, setRetrievalReason] = useState<string>(saved ? saved.retrieval_reason ?? '' : 'workshop_repair');
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
   const [failureReasonId, setFailureReasonId] = useState('');
-  const [expectedDate, setExpectedDate] = useState('');
+  const [expectedDate, setExpectedDate] = useState<string>(() => (saved?.rescheduled_at ? String(saved.rescheduled_at).slice(0, 10) : ''));
   const [expectedTime, setExpectedTime] = useState('');
-  const [technicalNotes, setTechnicalNotes] = useState('');
+  const [technicalNotes, setTechnicalNotes] = useState(correction?.fields.technical_notes ?? '');
+  // The window records one note (technical_notes) and no closing notes; a closing
+  // note exists only when another path wrote one (the emergency workshop retrieval
+  // writes the same text to both). Equal copies stay one field; a different one gets its own box.
+  const savedNotes = (correction?.fields.notes ?? '').trim();
+  const notesLinked = savedNotes !== '' && savedNotes === (correction?.fields.technical_notes ?? '').trim();
+  const showClosingNotes = correcting && savedNotes !== '' && !notesLinked;
+  const [closingNotes, setClosingNotes] = useState(correction?.fields.notes ?? '');
   const [retrievalReasonOptions, setRetrievalReasonOptions] = useState<any[]>([]);
   const [rescheduleReasons, setRescheduleReasons] = useState<any[]>([]);
   const [failureReasons, setFailureReasons] = useState<any[]>([]);
@@ -96,8 +110,27 @@ export default function DeviceDisconnectionResultModal({
   const isFailed = decision === 'disconnection_failed';
   const retrievalReasons = retrievalReasonOptions.length ? retrievalReasonOptions : FALLBACK_RETRIEVAL_REASONS;
 
+  const decisionCards = correcting ? DECISION_CARDS.filter(card => card.value === decision) : DECISION_CARDS;
+  const retrievalReasonLabel = retrievalReasons.find((reason: any) => reason.value === retrievalReason);
+
   async function submit() {
     setError(null);
+    if (correction) {
+      setSaving(true);
+      try {
+        await saveCorrection(correction, {
+          technical_notes: technicalNotes,
+          ...(notesLinked ? { notes: technicalNotes } : showClosingNotes ? { notes: closingNotes } : {}),
+        });
+        onSaved();
+      } catch (err: any) {
+        setError(err?.message ?? 'فشل حفظ التصحيح');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (visitId == null) return;
 
     if (isSuccess && !waterDisconnected && !electricityDisconnected && !accessoriesRemoved) {
       setError('وثق إجراء فني واحد على الأقل عند نجاح الفك');
@@ -151,7 +184,7 @@ export default function DeviceDisconnectionResultModal({
       isOpen
       onClose={onClose}
       size="3xl"
-      title={<span className="flex items-center gap-2"><Unplug className="h-5 w-5 text-slate-700" />تسجيل نتيجة فك الجهاز</span>}
+      title={<span className="flex items-center gap-2"><Unplug className="h-5 w-5 text-slate-700" />{correcting ? 'تصحيح نتيجة فك الجهاز' : 'تسجيل نتيجة فك الجهاز'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">
@@ -159,7 +192,7 @@ export default function DeviceDisconnectionResultModal({
           </button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            حفظ النتيجة
+            {correcting ? 'حفظ التصحيح' : 'حفظ النتيجة'}
           </button>
         </>
       }
@@ -172,8 +205,14 @@ export default function DeviceDisconnectionResultModal({
             </div>
           )}
 
-          <div className="grid gap-3 md:grid-cols-3">
-            {DECISION_CARDS.map(({ value, title, desc, Icon, cls }) => {
+          {correction && (
+            <CorrectionNotice reasonLabel={correction.reasonLabel}
+              open={showClosingNotes ? 'الملاحظات والملاحظات الفنية' : 'الملاحظات الفنية'} />
+          )}
+
+          <fieldset disabled={correcting} className="space-y-4">
+          <div className={`grid gap-3 ${correcting ? '' : 'md:grid-cols-3'}`}>
+            {decisionCards.map(({ value, title, desc, Icon, cls }) => {
               const selected = decision === value;
               return (
                 <button
@@ -218,9 +257,13 @@ export default function DeviceDisconnectionResultModal({
               {requiresRetrieval && (
                 <label className="block space-y-1.5 rounded-lg border border-sky-200 bg-sky-50/60 p-4">
                   <span className="text-xs font-bold text-slate-500">سبب السحب اللاحق</span>
-                  <select value={retrievalReason} onChange={(e) => setRetrievalReason(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                    {retrievalReasons.map((reason) => <option key={reason.value ?? reason.id} value={reason.value}>{listLabel(reason)}</option>)}
-                  </select>
+                  {correcting ? (
+                    <input readOnly value={retrievalReasonLabel ? listLabel(retrievalReasonLabel) : retrievalReason || '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                  ) : (
+                    <select value={retrievalReason} onChange={(e) => setRetrievalReason(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                      {retrievalReasons.map((reason) => <option key={reason.value ?? reason.id} value={reason.value}>{listLabel(reason)}</option>)}
+                    </select>
+                  )}
                 </label>
               )}
             </>
@@ -230,34 +273,52 @@ export default function DeviceDisconnectionResultModal({
             <div className="grid gap-4 rounded-lg border border-amber-200 bg-amber-50/60 p-4 md:grid-cols-2">
               <label className="space-y-1.5 md:col-span-2">
                 <span className="text-xs font-bold text-slate-500">سبب إعادة الجدولة</span>
-                <select value={rescheduleReasonId} onChange={(e) => setRescheduleReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                  <option value="">اختر السبب</option>
-                  {rescheduleReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
-                </select>
+                {correcting ? (
+                  <input readOnly value={correction.saved.reasonLabels.reschedule_reason_id ?? correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <select value={rescheduleReasonId} onChange={(e) => setRescheduleReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                    <option value="">اختر السبب</option>
+                    {rescheduleReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
+                  </select>
+                )}
               </label>
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">تاريخ الموعد الجديد</span>
                 <DateField value={expectedDate} onChange={setExpectedDate} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
               </label>
-              <label className="space-y-1.5">
-                <span className="text-xs font-bold text-slate-500">وقت الموعد الجديد</span>
-                <input type="time" value={expectedTime} onChange={(e) => setExpectedTime(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-              </label>
+              {!correcting && (
+                <label className="space-y-1.5">
+                  <span className="text-xs font-bold text-slate-500">وقت الموعد الجديد</span>
+                  <input type="time" value={expectedTime} onChange={(e) => setExpectedTime(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
+                </label>
+              )}
             </div>
           )}
 
           {isFailed && (
             <label className="block space-y-1.5 rounded-lg border border-rose-200 bg-rose-50/60 p-4">
               <span className="text-xs font-bold text-slate-500">سبب فشل الفك</span>
-              <select value={failureReasonId} onChange={(e) => setFailureReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                <option value="">اختر السبب</option>
-                {failureReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
-              </select>
+              {correcting ? (
+                <input readOnly value={correction.saved.reasonLabels.failure_reason_id ?? correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+              ) : (
+                <select value={failureReasonId} onChange={(e) => setFailureReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                  <option value="">اختر السبب</option>
+                  {failureReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
+                </select>
+              )}
+            </label>
+          )}
+          </fieldset>
+
+          {showClosingNotes && (
+            <label className="block space-y-1.5">
+              <span className="text-xs font-bold text-slate-500">ملاحظات<span className="text-sky-700"> — قابلة للتصحيح</span></span>
+              <textarea value={closingNotes} onChange={(e) => setClosingNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
             </label>
           )}
 
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات فنية</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات فنية{correcting && <span className="text-sky-700"> — قابلة للتصحيح</span>}</span>
             <textarea value={technicalNotes} onChange={(e) => setTechnicalNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
 

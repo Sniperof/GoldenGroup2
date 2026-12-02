@@ -1109,6 +1109,10 @@ function toQueryString(qs: URLSearchParams) {
   return value ? `?${value}` : '';
 }
 
+/** A reason chosen from result_revert_reasons / result_correction_reasons (migr 521). */
+export interface ResultReasonInput { reasonId: number; reasonNote: string }
+export interface ResultReasonOption { id: number; value: string; label: string; requiresNote: boolean }
+
 export const api = {
   reports: {
     catalog: () => request<{ groups: ReportCatalogGroup[] }>('/reports/catalog'),
@@ -1903,8 +1907,8 @@ export const api = {
     collectableInstallments: (clientId: number) => request<any[]>(`/open-tasks/client/${clientId}/collectable-installments`),
     get: (id: number) => request<any>(`/open-tasks/${id}`),
     /** D3: «عكس التحصيل» of the latest paid result (permission collections.reverse). */
-    reverseCollection: (id: number, reason: string) =>
-      request<any>(`/open-tasks/${id}/reverse-collection`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    reverseCollection: (id: number, reason: ResultReasonInput) =>
+      request<any>(`/open-tasks/${id}/reverse-collection`, { method: 'POST', body: JSON.stringify(reason) }),
     officeCollectionQuote: (id: number) =>
       request<{ collectionDay: string; rate: number | null; usdDue: any | null; remainingBalance: number }>(
         `/open-tasks/${id}/office-collection/quote`,
@@ -1915,42 +1919,61 @@ export const api = {
       request<unknown>(`/open-tasks/${id}/office-delivery`, { method: 'POST', body: JSON.stringify(data) }),
     recordOfficeGiftDelivery: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-gift-delivery`, { method: 'POST', body: JSON.stringify(data) }),
-    reverseOfficeGiftDelivery: (id: number, resultId: number, reason: string) =>
+    reverseOfficeGiftDelivery: (id: number, resultId: number, reason: ResultReasonInput) =>
       request<unknown>(`/open-tasks/${id}/office-gift-delivery/${resultId}/reverse`, {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify(reason),
       }),
     recordOfficeCardDelivery: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-card-delivery`, { method: 'POST', body: JSON.stringify(data) }),
-    reverseOfficeCardDelivery: (id: number, resultId: number, reason: string) =>
+    reverseOfficeCardDelivery: (id: number, resultId: number, reason: ResultReasonInput) =>
       request<unknown>(`/open-tasks/${id}/office-card-delivery/${resultId}/reverse`, {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify(reason),
       }),
     recordOfficeGoldenOffer: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-golden-offer`, { method: 'POST', body: JSON.stringify(data) }),
-    reverseOfficeGoldenOffer: (id: number, resultId: number, reason: string) =>
+    reverseOfficeGoldenOffer: (id: number, resultId: number, reason: ResultReasonInput) =>
       request<unknown>(`/open-tasks/${id}/office-golden-offer/${resultId}/reverse`, {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify(reason),
       }),
     // DEC-027 D8: activation confirmed from the customer.
     recordCustomerSelfActivation: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-activation`, { method: 'POST', body: JSON.stringify(data) }),
-    reverseCustomerSelfActivation: (id: number, resultId: number, reason: string) =>
+    reverseCustomerSelfActivation: (id: number, resultId: number, reason: ResultReasonInput) =>
       request<unknown>(`/open-tasks/${id}/office-activation/${resultId}/reverse`, {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify(reason),
       }),
     recordOfficeDemo: (id: number, data: unknown) =>
       request<unknown>(`/open-tasks/${id}/office-demo`, { method: 'POST', body: JSON.stringify(data) }),
-    reverseOfficeDemo: (id: number, resultId: number, reason: string) =>
+    /** Owner decision 2026-12-02: the admin-managed reason lists for revert / correction. */
+    resultReasons: (kind: 'revert' | 'correction') =>
+      request<{ reasons: ResultReasonOption[] }>(`/open-tasks/result-reasons/${kind}`),
+    // DEC-023 D17: simple correction of a recorded result (visit or office).
+    resultCorrection: (id: number, resultId: number) =>
+      request<{
+        resultId: number; taskType: string; channel: string; allowed: boolean; blockedReason: string | null;
+        fields: Array<{ key: string; label: string; kind: 'text' | 'required_text' | 'choice';
+          options: Array<{ value: string; label: string }> | null; value: string | null }>;
+        reading: { id: number; values: Record<string, unknown> } | null;
+        /** The recorded result, for types whose own window shows it frozen (collection). */
+        saved: unknown | null;
+      }>(`/open-tasks/${id}/results/${resultId}/correction`),
+    correctResult: (id: number, resultId: number, data: {
+      reasonId: number; reasonNote: string; changes: Record<string, string>; reading: Record<string, unknown> | null;
+    }) =>
+      request<{ success: boolean; corrected: string[] }>(`/open-tasks/${id}/results/${resultId}/correction`, {
+        method: 'POST', body: JSON.stringify(data),
+      }),
+    reverseOfficeDemo: (id: number, resultId: number, reason: ResultReasonInput) =>
       request<unknown>(`/open-tasks/${id}/office-demo/${resultId}/reverse`, {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify(reason),
       }),
-    reverseOfficeDelivery: (id: number, resultId: number, reason: string) =>
+    reverseOfficeDelivery: (id: number, resultId: number, reason: ResultReasonInput) =>
       request<unknown>(`/open-tasks/${id}/office-delivery/${resultId}/reverse`, {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify(reason),
       }),
-    reverseOfficeCollection: (id: number, resultId: number, reason: string) =>
+    reverseOfficeCollection: (id: number, resultId: number, reason: ResultReasonInput) =>
       request<unknown>(`/open-tasks/${id}/office-collection/${resultId}/reverse`, {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify(reason),
       }),
     update: (id: number, data: any) => request<any>(`/open-tasks/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     cancel: (id: number, reasonId: number) =>
@@ -2423,10 +2446,10 @@ export const api = {
         `/field-visits/${visitId}/tasks/${visitTaskId}/revert-chain`,
       ),
     /** DEC-023: «تراجع من هنا» — revert a task result (and its chain) of a completed visit. */
-    revertTaskResult: (visitId: number, visitTaskId: number, reason: string) =>
+    revertTaskResult: (visitId: number, visitTaskId: number, reason: ResultReasonInput) =>
       request<{ success: boolean; visitTaskResultId: number; operationId?: number; editSessionId: number }>(
         `/field-visits/${visitId}/tasks/${visitTaskId}/revert`,
-        { method: 'POST', body: JSON.stringify({ reason }) },
+        { method: 'POST', body: JSON.stringify(reason) },
       ),
     /** DEC-023 D6: leave edit mode once every task has a result again. */
     finishEditSession: (visitId: number) =>

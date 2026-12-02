@@ -20,8 +20,10 @@ import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
 import WarrantyPaymentEntries, { warrantyEntrySyp, warrantyPaymentPayload, type WarrantyPaymentRow } from '../../components/warranty/WarrantyPaymentEntries';
+import { CorrectionNotice, saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
 
 type Mode = 'activate' | 'later' | 'reject';
+const MODE_BY_DECISION: Record<string, Mode> = { activated: 'activate', rescheduled: 'later', cancelled: 'reject' };
 type PaymentType = 'cash' | 'installment';
 interface InstallmentDraft { installmentNumber: number; dueDate: string; amountSyp: string; }
 interface DeviceRow {
@@ -51,25 +53,35 @@ function addMonths(dateStr: string, months: number): string {
 
 // DEC-027 D10: with no visit the same window activates the offer from the
 // office — activation only; nothing receipt-related is built for office work.
-export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClose, onSaved, confirmedVisitId = null }:
-  Omit<TaskResultModalProps, 'visitId'> & { visitId: number | null; confirmedVisitId?: number | null }) {
-  const office = visitId == null;
+// DEC-023 D17 phase 2: with `correction` it shows the recorded result locked; only
+// the notes stay open. The journal names the warranties created but not their
+// terms, so an activation is shown as a read-only summary, not as the input rows.
+export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClose, onSaved, confirmedVisitId = null, correction }:
+  Omit<TaskResultModalProps, 'visitId'> & { visitId: number | null; confirmedVisitId?: number | null; correction?: DetailCorrection }) {
+  const correcting = correction != null;
+  const journal = correction?.saved.journal ?? null;
+  const savedWarranties: any[] = Array.isArray(journal?.warranties) ? journal.warranties : [];
+  const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
   const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
   const openTaskId = task?.sourceOpenTaskId ?? task?.source_open_task_id ?? task?.id;
   const today = new Date().toISOString().slice(0, 10);
 
-  const [mode, setMode] = useState<Mode>('activate');
+  const [mode, setMode] = useState<Mode>(() => (correction ? MODE_BY_DECISION[correction.saved.decision] ?? 'activate' : 'activate'));
   const [devices, setDevices] = useState<DeviceRow[]>([]);
   const [receiptDate, setReceiptDate] = useState(today);
   const [laterReasons, setLaterReasons] = useState<any[]>([]);
   const [rejectReasons, setRejectReasons] = useState<any[]>([]);
   const [reason, setReason] = useState('');
-  const [expectedDate, setExpectedDate] = useState('');
-  const [notes, setNotes] = useState('');
+  const [expectedDate, setExpectedDate] = useState(() => {
+    const saved = journal?.openTask?.after?.expected_date;
+    return saved ? String(saved).slice(0, 10) : '';
+  });
+  const [notes, setNotes] = useState(correction?.fields.notes ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    // When correcting, the task's devices are read only to name the warranties in the summary.
     if (openTaskId) {
       api.openTasks.getInstalledDevices(Number(openTaskId))
         .then((rows: any[]) => setDevices((Array.isArray(rows) ? rows : []).map((r) => ({
@@ -91,9 +103,10 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
         }))))
         .catch(() => setDevices([]));
     }
+    if (correcting) return;
     api.systemLists.getItemsByCode('golden_offer_followup_reasons').then((r: any) => setLaterReasons(Array.isArray(r) ? r : [])).catch(() => {});
     api.systemLists.getItemsByCode('golden_offer_rejection_reasons').then((r: any) => setRejectReasons(Array.isArray(r) ? r : [])).catch(() => {});
-  }, [openTaskId]);
+  }, [openTaskId, correcting]);
 
   const activatedCount = useMemo(() => devices.filter((d) => d.selected).length, [devices]);
   const updateDevice = (i: number, patch: Partial<DeviceRow>) =>
@@ -128,6 +141,18 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
 
   async function submit() {
     setError('');
+    if (correction) {
+      setSaving(true);
+      try {
+        await saveCorrection(correction, { notes });
+        onSaved();
+      } catch (e: any) {
+        setError(e?.message ?? 'فشل حفظ التصحيح');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     let body: any;
     if (mode === 'activate') {
       const chosen = devices.filter((d) => d.selected);
@@ -172,7 +197,7 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
     }
     setSaving(true);
     try {
-      if (office) await api.openTasks.recordOfficeGoldenOffer(taskId, { ...body, submissionKey, confirmedVisitId });
+      if (visitId == null) await api.openTasks.recordOfficeGoldenOffer(taskId, { ...body, submissionKey, confirmedVisitId });
       else await api.fieldVisits.recordTaskResult(visitId, taskId, body);
       onSaved();
     } catch (e: any) {
@@ -187,20 +212,25 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
     { key: 'later', label: 'تفعيل لاحقاً', Icon: CalendarClock, cls: 'border-amber-300 bg-amber-50 text-amber-800' },
     { key: 'reject', label: 'رفض التفعيل', Icon: CircleX, cls: 'border-rose-300 bg-rose-50 text-rose-800' },
   ];
-  const chooser = office ? allChoices.filter(choice => choice.key === 'activate') : allChoices;
+  const chooser = correcting ? allChoices.filter(choice => choice.key === mode)
+    : office ? allChoices.filter(choice => choice.key === 'activate') : allChoices;
+  const deviceLabel = (deviceId: number) => {
+    const row = devices.find((d) => Number(d.installedDeviceId) === Number(deviceId));
+    return row ? `${row.deviceModelName} — ${row.serialNumber ?? `#${row.installedDeviceId}`}` : `جهاز #${deviceId}`;
+  };
 
   return (
     <Modal
       isOpen
       onClose={onClose}
       size="3xl"
-      title={<span className="flex items-center gap-2"><Award className="h-5 w-5 text-amber-600" />{office ? 'تفعيل الكفالة الذهبية من المكتب' : 'نتيجة عرض الكفالة الذهبية'}</span>}
+      title={<span className="flex items-center gap-2"><Award className="h-5 w-5 text-amber-600" />{correcting ? 'تصحيح نتيجة عرض الكفالة الذهبية' : office ? 'تفعيل الكفالة الذهبية من المكتب' : 'نتيجة عرض الكفالة الذهبية'}</span>}
       footer={
         <>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">إلغاء</button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-500 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            {mode === 'activate' ? (office ? 'تفعيل الكفالة' : 'تفعيل وتسليم الوصل') : mode === 'later' ? 'حفظ (تفعيل لاحقاً)' : 'حفظ (رفض)'}
+            {correcting ? 'حفظ التصحيح' : mode === 'activate' ? (office ? 'تفعيل الكفالة' : 'تفعيل وتسليم الوصل') : mode === 'later' ? 'حفظ (تفعيل لاحقاً)' : 'حفظ (رفض)'}
           </button>
         </>
       }
@@ -208,14 +238,17 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
         <div className="space-y-4 px-5 py-4">
           {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
 
-          {office && (
+          {correction && <CorrectionNotice reasonLabel={correction.reasonLabel} open="الملاحظات" />}
+
+          {office && !correcting && (
             <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800">
               <Store className="mt-0.5 h-4 w-4 shrink-0" />
               <span>يُفعَّل العرض في مكتب الفرع وتُسجَّل الدفعات المقبوضة باسمك. يمكن التراجع خلال مهلة التصحيح ما لم يُبنَ على الكفالة شيء.</span>
             </div>
           )}
 
-          <div className={`grid gap-2 ${office ? 'grid-cols-1' : 'grid-cols-3'}`}>
+          <fieldset disabled={correcting}>
+          <div className={`grid gap-2 ${office || correcting ? 'grid-cols-1' : 'grid-cols-3'}`}>
             {chooser.map(({ key, label, Icon, cls }) => (
               <button key={key} type="button" onClick={() => { setMode(key); setReason(''); }}
                 className={`rounded-lg border-2 p-3 text-center transition ${mode === key ? cls : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
@@ -223,8 +256,29 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
               </button>
             ))}
           </div>
+          </fieldset>
 
-          {mode === 'activate' && (
+          {mode === 'activate' && correcting && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50">
+              <div className="border-b border-slate-200 px-3 py-2 text-xs font-bold text-slate-600">
+                الكفالات التي أنشأها التفعيل: {savedWarranties.length}
+              </div>
+              {savedWarranties.length === 0 && <p className="px-3 py-2 text-sm text-slate-400">لا تفاصيل مسجّلة لهذا التفعيل.</p>}
+              {savedWarranties.map((w) => (
+                <div key={w.warrantyId} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-3 py-2 text-sm last:border-0">
+                  <span className="font-medium">{deviceLabel(w.deviceId)}</span>
+                  <span className="text-slate-500">كفالة #{w.warrantyId}</span>
+                  <span className="text-slate-500">النهاية: {w.deviceGoldenEnd?.after ?? '—'}</span>
+                  <span className="text-slate-500">
+                    {Array.isArray(w.installmentIds) && w.installmentIds.length > 0 ? `تقسيط (${w.installmentIds.length} أقساط)` : 'نقدي'}
+                  </span>
+                  <span className="text-slate-500">الدفعات المقبوضة: {Array.isArray(w.paymentIds) ? w.paymentIds.length : 0}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {mode === 'activate' && !correcting && (
             <>
               <label className="flex items-center gap-3 text-sm">
                 <span className="font-bold text-slate-600">{office ? 'تاريخ البداية' : 'تاريخ الوصل (بداية)'}</span>
@@ -366,16 +420,21 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
           )}
 
           {(mode === 'later' || mode === 'reject') && (
-            <div className="space-y-3">
+            <fieldset disabled={correcting} className="space-y-3">
               <label className="block space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">{mode === 'later' ? 'سبب التفعيل لاحقاً *' : 'سبب الرفض *'}</span>
-                <Select
-                  value={reason}
-                  onChange={setReason}
-                  className="w-full"
-                  placeholder="— اختر —"
-                  options={(mode === 'later' ? laterReasons : rejectReasons).map((r: any) => ({ value: r.value, label: r.value }))}
-                />
+                {correcting ? (
+                  <input readOnly value={correction.saved.reasonCode ?? correction.saved.reasonLabel ?? '—'}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <Select
+                    value={reason}
+                    onChange={setReason}
+                    className="w-full"
+                    placeholder="— اختر —"
+                    options={(mode === 'later' ? laterReasons : rejectReasons).map((r: any) => ({ value: r.value, label: r.value }))}
+                  />
+                )}
               </label>
               {mode === 'later' && (
                 <label className="block space-y-1.5">
@@ -383,11 +442,11 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
                   <DateField value={expectedDate} onChange={setExpectedDate} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
                 </label>
               )}
-            </div>
+            </fieldset>
           )}
 
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات{correcting && ' — قابلة للتصحيح'}</span>
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
         </div>

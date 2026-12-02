@@ -22,6 +22,9 @@ import VisitTaskResultModalHost, {
 } from '../../components/fieldVisits/VisitTaskResultModalHost';
 import ClientSnapshot from '../../components/ClientSnapshot';
 import MaintenanceFinanceBlock from '../../components/fieldVisits/MaintenanceFinanceBlock';
+import CorrectResultButton from '../../components/tasks/CorrectResultButton';
+import ResultReasonModal from '../../components/tasks/ResultReasonModal';
+import type { ResultReasonInput } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { taskDecisionLabel } from '../../lib/taskDecisionLabels';
 
@@ -328,6 +331,9 @@ export default function VisitDetailPage() {
     };
 
     // DEC-023: undo this task's result (and what it did), then enter it again.
+    const [revertTarget, setRevertTarget] = useState<{ task: any; message: string } | null>(null);
+    const [revertError, setRevertError] = useState('');
+
     const handleRevert = async (task: any) => {
         // D1/D2: show the chain the system will revert, newest first.
         let chain: Array<{ label: string | null; taskType: string }> = [];
@@ -336,20 +342,25 @@ export default function VisitDetailPage() {
         const chainText = chain.length > 1
             ? `سيتراجع النظام بالترتيب: ${chain.map(link => link.label ?? link.taskType).join(' ← ')}. `
             : '';
-        const reason = await promptDialog({
-            title: `التراجع عن نتيجة «${task.arabic_label ?? task.task_type}»`,
-            message: `${chainText}سيعكس النظام كل ما فعلته ${chain.length > 1 ? 'هذه النتائج' : 'هذه النتيجة'}، وتبقى المهام الموجودة قبل الزيارة فيها بانتظار نتيجة جديدة، والمهام التي أنشأتها النتائج تُلغى. النتائج القديمة تبقى في السجل. اكتب سبب التراجع:`,
-            multiline: true,
-            required: true,
-            confirmText: 'تراجع',
+        // The reason is chosen from its list (migr 521) in a window that shows the chain.
+        setRevertError('');
+        setRevertTarget({
+            task,
+            message: `${chainText}سيعكس النظام كل ما فعلته ${chain.length > 1 ? 'هذه النتائج' : 'هذه النتيجة'}، وتبقى المهام الموجودة قبل الزيارة فيها بانتظار نتيجة جديدة، والمهام التي أنشأتها النتائج تُلغى. النتائج القديمة تبقى في السجل.`,
         });
-        if (!reason || !reason.trim()) return;
+    };
+
+    const confirmRevert = async (reason: ResultReasonInput) => {
+        if (!revertTarget) return;
+        const task = revertTarget.task;
         setActionLoading(`revert-${task.id}`);
+        setRevertError('');
         try {
-            await api.fieldVisits.revertTaskResult(visitId, Number(task.id), reason.trim());
+            await api.fieldVisits.revertTaskResult(visitId, Number(task.id), reason);
+            setRevertTarget(null);
             await load();
         } catch (err: any) {
-            void alertDialog(err?.message ?? 'فشل التراجع عن النتيجة');
+            setRevertError(err?.message ?? 'فشل التراجع عن النتيجة');
         } finally { setActionLoading(null); }
     };
 
@@ -899,6 +910,11 @@ export default function VisitDetailPage() {
                                                 إنشاء عقد للزبون
                                             </button>
                                         )}
+                                        {/* D17: same permission and window as the revert, no edit mode. */}
+                                        {canRevert && task.result_id != null && task.source_open_task_id != null && (
+                                            <CorrectResultButton openTaskId={Number(task.source_open_task_id)}
+                                                resultId={Number(task.result_id)} onDone={() => void load()} />
+                                        )}
                                         {canRevert && (
                                             <button onClick={() => handleRevert(task)} disabled={actionLoading === `revert-${task.id}`}
                                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 disabled:opacity-60 transition-colors">
@@ -996,6 +1012,11 @@ export default function VisitDetailPage() {
                         onClose={() => setPullOpen(false)} onPulled={() => { setPullOpen(false); load(); }} />
                 </>
             )}
+            <ResultReasonModal isOpen={revertTarget != null} kind="revert"
+                title={`التراجع عن نتيجة «${revertTarget?.task.arabic_label ?? revertTarget?.task.task_type ?? ''}»`}
+                description={revertTarget?.message} confirmLabel="تراجع" tone="danger"
+                busy={revertTarget != null && actionLoading === `revert-${revertTarget.task.id}`} error={revertError}
+                onCancel={() => setRevertTarget(null)} onConfirm={reason => void confirmRevert(reason)} />
             {resultTask && (
                 <VisitTaskResultModalHost
                     visit={visit}
