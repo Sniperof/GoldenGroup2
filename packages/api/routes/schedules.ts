@@ -253,8 +253,10 @@ router.get('/:date/team-moves', requirePermission('planning.manage'), async (req
     const team = teams.find(t => t.key === key);
     return team ? teamDisplayLabel(team, null, team.type?.name) : key;
   };
+  const visibleKeys = new Set(visible.map(team => team.key));
   res.json({
     date,
+    closedTeamKeys: [...facts.closedTeamKeys].filter(key => visibleKeys.has(key)),
     employees: employeeIds.map(employeeId => {
       const decision = decideTeamMove(employeeId, teamKeysOfEmployee(teams, employeeId), facts);
       return {
