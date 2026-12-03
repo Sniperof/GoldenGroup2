@@ -21,6 +21,7 @@ import {
 } from '../policies/fieldVisitPolicy.js';
 import { supervisorAlertAccessPlan } from '../policies/supervisorAlertPolicy.js';
 import { checkAndCompleteVisit } from '../services/visitCompletion.js';
+import { refuseNewWorkOnClosedTeam } from '../services/closedTeamGuard.js';
 import {
   assertVisitEditable, finishVisitEditSession, loadRevertChain, loadVisitEditState, revertVisitTaskResult,
   VISIT_REVERTIBLE_TASK_TYPES, VisitResultRevertError,
@@ -2584,7 +2585,9 @@ router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.e
 
     // 1. Load and verify the field_visit is in_progress
     const { rows: visitRows } = await client.query(
-      `SELECT id, client_id, branch_id, status, team_responsible_user_id
+      `SELECT id, client_id, branch_id, status, team_responsible_user_id,
+              to_char(scheduled_date, 'YYYY-MM-DD') AS "scheduledDate",
+              NULLIF(COALESCE(reassigned_team_snapshot->>'teamKey', team_snapshot->>'teamKey'), '') AS "teamKey"
          FROM field_visits
         WHERE id = $1
         LIMIT 1`,
@@ -2595,6 +2598,19 @@ router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.e
       return res.status(404).json({ error: 'الزيارة غير موجودة' });
     }
     const visit = visitRows[0];
+    // DEC-028 D5/D6: no task is pulled into a visit of a team whose plan ended
+    // (emergency excepted). Pulls inside a result-edit session are corrections.
+    if (visit.status === 'in_progress' && visit.scheduledDate) {
+      const closedRefusal = await refuseNewWorkOnClosedTeam(client, {
+        date: visit.scheduledDate,
+        teamKey: visit.teamKey,
+        taskTypes: [taskType],
+      });
+      if (closedRefusal) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: closedRefusal, code: 'TEAM_PLAN_ENDED' });
+      }
+    }
     // DEC-023 D4/D6: inside an edit session the editor pulls into THIS visit
     // the task a re-entered result created, then records its result.
     const editPull = visit.status !== 'in_progress';

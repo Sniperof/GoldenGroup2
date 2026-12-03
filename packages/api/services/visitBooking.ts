@@ -30,6 +30,7 @@ import {
 } from './daySchedule.js';
 import { refreshVisitType } from './visitClassification.js';
 import { loadClosedTeamKeys, pickCurrentTeamKey } from './teamMove.js';
+import { refuseNewWorkOnClosedTeam } from './closedTeamGuard.js';
 import { syncContactTargetSiblingItems } from './taskListItemSync.js';
 
 export type VisitOriginType =
@@ -378,6 +379,14 @@ export async function bookVisit(input: BookVisitInput): Promise<BookVisitResult>
     // 2. Validate every selected open_task
     const taskById = await validateSelectedTasks(db, input);
 
+    // DEC-028 D5/D6: a team whose plan ended takes no new visit (emergency excepted).
+    const closedRefusal = await refuseNewWorkOnClosedTeam(db, {
+      date: input.scheduledDate,
+      teamKey: input.teamKey,
+      taskTypes: input.selectedTasks.map(selected => taskById.get(selected.openTaskId)?.task_type ?? ''),
+    });
+    if (closedRefusal) throw new BookingError(409, closedRefusal);
+
     // 3. Resolve team snapshot + responsible user
     const teamInfo = await loadTeamSnapshot(db, input.scheduledDate, input.teamKey);
     const responsibleHrUserId = await resolveHrUserId(db, teamInfo.responsibleEmployeeId);
@@ -640,6 +649,9 @@ async function resolveInstantVisitContext(
     throw new BookingError(409, 'لا يمكنك بدء زيارة فورية اليوم لأنك غير مدرج ضمن جدول فريق فعّال.');
   }
   await assertD18(db, { scheduledDate: today, teamKey });
+  // DEC-028 D5: an instant visit starts empty, so no emergency exception applies.
+  const closedRefusal = await refuseNewWorkOnClosedTeam(db, { date: today, teamKey, taskTypes: [] });
+  if (closedRefusal) throw new BookingError(409, closedRefusal);
   const zoneIds = await resolveTeamZoneIds(today, teamKey, db);
   if (zoneIds.length === 0) {
     throw new BookingError(409, 'لا توجد مناطق محفوظة لمسار فريقك اليوم — لا يمكن بدء زيارة فورية.');

@@ -69,3 +69,9 @@ test('D9: the current team is the one whose plan has not ended', async () => {
   assert.equal(pickCurrentTeamKey(['team_0', 'team_3'], new Set(['team_0', 'team_3'])), 'team_3');
   assert.equal(pickCurrentTeamKey([], new Set()), null);
 });
+
+test('D4: employees who moved in are read from the team join times', async () => {
+  const { movedInEmployeeIds } = await import('./teamPlanningScope.js');
+  assert.deepEqual(movedInEmployeeIds({ joinedAt: { '11': '2026-12-03T12:00:00.000Z' } }), [11]);
+  assert.deepEqual(movedInEmployeeIds({}), []);
+});
