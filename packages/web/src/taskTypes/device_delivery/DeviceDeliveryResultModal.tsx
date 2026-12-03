@@ -5,6 +5,7 @@ import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import GeoSmartSearch, { formatGeoUnitLastLevels, type GeoSelection } from '../../components/GeoSmartSearch';
 import MapPicker from '../../components/MapPicker';
 import {
@@ -140,7 +141,7 @@ export default function DeviceDeliveryResultModal({
   const correcting = correction != null;
   const saved = correction?.saved.detail ?? null;
   const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const defaultAddress =
     task?.deliveryAddress ??
     task?.delivery_address ??

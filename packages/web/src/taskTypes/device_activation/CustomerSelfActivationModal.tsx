@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import Modal, { ModalFooter } from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 
 const today = () => {
   const d = new Date();
@@ -19,7 +20,7 @@ export default function CustomerSelfActivationModal({ taskId, task, confirmedVis
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const submissionKey = useMemo(() => crypto.randomUUID(), []);
+  const submissionKey = useMemo(() => createUiId(), []);
   const maxDate = today();
   const minDate: string | undefined = task.officeActivation?.installationDate ?? undefined;
   const [activationDate, setActivationDate] = useState(maxDate);

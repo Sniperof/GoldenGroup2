@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarClock, CircleCheck, CircleX, Gift, Loader2, Store, X } from '../../components/ui/icons';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import type { TaskResultModalProps } from '../../components/tasks/types';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
@@ -17,7 +18,7 @@ export default function GiftDeliveryResultModal({ visitId, taskId, task, onClose
   // One detail row per gift; the decision, acknowledgement and date are the same on each.
   const savedRow = correction?.saved.details[0] ?? correction?.saved.detail ?? null;
   const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const [mode, setMode] = useState<Mode>(() => (correction?.saved.decision as Mode | undefined) ?? 'delivered_successfully');
   const [acknowledged, setAcknowledged] = useState(() => savedRow?.customer_acknowledged === true);
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);

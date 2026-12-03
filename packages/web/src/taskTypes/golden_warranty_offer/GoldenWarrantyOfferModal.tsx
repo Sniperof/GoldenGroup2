@@ -13,6 +13,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Award, CalendarClock, ChevronDown, ChevronLeft, CircleCheck, CircleX, CreditCard, Loader2, Store, Trash2, Wrench } from '../../components/ui/icons';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import Modal from '../../components/ui/Modal';
 import type { TaskResultModalProps } from '../../components/tasks/types';
 import { TechnicalStateFields, buildTechnicalStatePayload, hasAnyTechnicalReading, type TechStateForm } from '../../components/devices/TechnicalStateFields';
@@ -68,7 +69,7 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
   const savedWarranties: any[] = Array.isArray(journal?.warranties) ? journal.warranties : [];
   const savedTerms = new Map((correction?.saved.warranties ?? []).map(w => [w.warrantyId, w]));
   const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const openTaskId = task?.sourceOpenTaskId ?? task?.source_open_task_id ?? task?.id;
   const today = new Date().toISOString().slice(0, 10);
 

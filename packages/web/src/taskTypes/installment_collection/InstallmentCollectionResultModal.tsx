@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CalendarClock, CircleCheck, CircleX, CreditCard, Loader2, Lock, Wallet } from '../../components/ui/icons';
 import { api, type ResultReasonInput } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
 import type { TaskResultModalProps } from '../../components/tasks/types';
@@ -104,7 +105,7 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
   const saved = correction?.saved ?? null;
   const office = visitId == null && !correcting;
   const confirmedVisitId = 'confirmedVisitId' in props ? props.confirmedVisitId : null;
-  const [submissionKey] = useState(() => office ? crypto.randomUUID() : null);
+  const [submissionKey] = useState(() => office ? createUiId() : null);
   const [mode, setMode] = useState<Mode>(() => (saved?.decision as Mode) ?? 'paid_full');
   const [entries, setEntries] = useState<PaymentEntry[]>(() => (saved ? savedEntries(saved) : [newEntry()]));
   const [partialReasons, setPartialReasons] = useState<any[]>([]);

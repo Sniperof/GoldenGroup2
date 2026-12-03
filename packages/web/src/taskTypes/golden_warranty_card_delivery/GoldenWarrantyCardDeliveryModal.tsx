@@ -12,6 +12,7 @@
 import { useEffect, useState } from 'react';
 import { CreditCard, CalendarClock, CircleCheck, CircleX, Loader2, Store } from '../../components/ui/icons';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
 import Modal from '../../components/ui/Modal';
@@ -41,7 +42,7 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
   const correcting = correction != null;
   const journal = correction?.saved.journal ?? null;
   const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const openTaskId = task?.sourceOpenTaskId ?? task?.source_open_task_id ?? task?.id;
 
   const savedMode: Mode | null = correction ? MODE_BY_DECISION[correction.saved.decision] ?? 'delivered' : null;

@@ -7,6 +7,7 @@ import type {
   MarketingVisitTaskOutcomeRequest,
 } from '@golden-crm/shared';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import MarketingVisitOutcomeModal from '../../components/marketing-visits/MarketingVisitOutcomeModal';
 import { saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
 
@@ -362,7 +363,7 @@ export default function DeviceDemoResultModal({
   correction,
 }: Props) {
   const office = visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [deviceModels, setDeviceModels] = useState<DeviceModel[]>([]);
   const [saving, setSaving] = useState(false);
