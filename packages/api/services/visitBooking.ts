@@ -269,6 +269,10 @@ export function buildVisitTeamSnapshot(team: ResolvedTeam): Record<string, unkno
   const snapshot: Record<string, unknown> = {
     teamKey: team.key,
     teamType: team.teamType,
+    // Owner decision 2026-12-03: the type's name and slot names as they were
+    // at booking, so a later edit of the type does not rename past visits.
+    teamTypeName: team.type?.name ?? null,
+    slots: team.type?.slots.map(slot => ({ slotKey: slot.slotKey, label: slot.label, slotFunction: slot.slotFunction })) ?? null,
     leadEmployeeId: team.leadEmployeeId,
     fieldEmployeeIds: team.fieldEmployeeIds,
     members: team.members,

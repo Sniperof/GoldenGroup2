@@ -33,6 +33,7 @@ import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchListScope } from '../../hooks/useBranchListScope';
 import { usePermissions } from '../../hooks/usePermissions';
 import { OPEN_TASK_TYPE_LABELS, isHiddenOperationalTaskType } from '@golden-crm/shared';
+import { travellingSlots, typedTeam } from '../../components/teams/TeamView';
 
 type VisitView = 'daily' | 'branch' | 'team' | 'documentation' | 'tasks';
 
@@ -49,6 +50,7 @@ interface VisitRow {
   branchId: number;
   branchName?: string | null;
   teamSnapshot?: any;
+  teamView?: any;
   /** Resolved team object built by the list endpoint (DEC-007 D47):
    *  { supervisor:{id,name}, technician:{id,name}, trainee:{id,name},
    *    teamName: "فريق <اسم المسؤول>", reassigned: boolean }. */
@@ -314,6 +316,9 @@ function ResponsibleCell({ row }: { row: VisitRow }) {
 /** Returns the responsible person's name for a visit — supervisor first, technician fallback.
  *  DEC-007 D47: standard team → supervisor; emergency → technician. */
 function responsibleName(row: VisitRow): string {
+  // DEC-026: the lead of the team that goes, whatever its type.
+  const lead = typedTeam(row.teamView)?.lead?.name;
+  if (lead) return compact(lead);
   const team = row.team || null;
   const snap = row.teamSnapshot || {};
   return compact(team?.supervisor?.name ?? snap.supervisor?.name ?? snap.supervisorName)
@@ -392,14 +397,16 @@ function TeamCell({ row }: { row: VisitRow }) {
   const supervisor = compact(team?.supervisor?.name ?? row.teamSnapshot?.supervisor?.name ?? row.teamSnapshot?.supervisorName);
   const technician = compact(team?.technician?.name ?? row.teamSnapshot?.technician?.name ?? row.teamSnapshot?.technicianName);
   const trainee    = compact(team?.trainee?.name    ?? row.teamSnapshot?.trainee?.name    ?? row.teamSnapshot?.traineeName);
-  const teamName = compact(team?.teamName)
+  const typedLead = typedTeam(row.teamView)?.lead?.name;
+  const teamName = (typedLead ? `فريق ${compact(typedLead)}` : '') || compact(team?.teamName)
     || (supervisor ? `فريق ${supervisor}` : technician ? `فريق ${technician}` : '');
 
   if (!teamName && !supervisor && !technician && !trainee) {
     return <span className="text-slate-400">—</span>;
   }
 
-  const labels = [
+  const typed = typedTeam(row.teamView);
+  const labels = typed ? travellingSlots(typed).map(slot => `${slot.label}: ${slot.members.map(m => m.name).join('، ')}`) : [
     supervisor ? `مشرف: ${supervisor}` : '',
     technician ? `فني: ${technician}` : '',
     trainee ? `متدرب: ${trainee}` : '',

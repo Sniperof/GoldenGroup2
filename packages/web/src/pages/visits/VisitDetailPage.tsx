@@ -27,6 +27,7 @@ import ResultReasonModal from '../../components/tasks/ResultReasonModal';
 import type { ResultReasonInput } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { taskDecisionLabel } from '../../lib/taskDecisionLabels';
+import { TeamSlotsCard, teamSlotsLabel, typedTeam } from '../../components/teams/TeamView';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -445,7 +446,8 @@ export default function VisitDetailPage() {
     const replacedTeam = reassigned ? team.original : null;
     const teamChanges: any[] = Array.isArray(team.changes) ? team.changes : [];
     const canReassignTeam = hasPermission('field_visits.reassign_team') && visit.status === 'scheduled';
-    const teamMembersLabel = (t: any) => [
+    // DEC-026: a team is shown by its own slots; the fixed roles are for older snapshots.
+    const teamMembersLabel = (t: any) => typedTeam(t) ? teamSlotsLabel(typedTeam(t)!) : [
         t?.supervisor?.name ? `مشرف: ${t.supervisor.name}` : null,
         t?.technician?.name ? `فني: ${t.technician.name}` : null,
         t?.trainee?.name ? `متدرّب: ${t.trainee.name}` : null,
@@ -458,6 +460,8 @@ export default function VisitDetailPage() {
     const gpsHref = gps?.lat && gps?.lng ? `https://www.google.com/maps?q=${gps.lat},${gps.lng}` : null;
 
     function TeamCard({ data, label, muted }: { data: any; label: string; muted?: boolean }) {
+        const typed = typedTeam(data);
+        if (typed) return <TeamSlotsCard team={typed} label={label} muted={muted} />;
         const roles = [
             { key: 'supervisor', title: 'المشرف', icon: UserCheck },
             { key: 'technician', title: 'الفني', icon: Wrench },

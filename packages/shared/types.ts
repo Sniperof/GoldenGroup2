@@ -1948,6 +1948,13 @@ export interface OpenTask {
     trainee?: { id: number; name: string };
     assignedAt: string;
   } | null;
+  /** DEC-026: the team by its own slots, names frozen at booking (lists; services/teamDisplay.ts). */
+  teamView?: {
+    typeKey: string;
+    typeName: string | null;
+    slots: Array<{ slotKey: string; label: string; slotFunction: 'lead' | 'field' | 'caller'; members: Array<{ id: number; name: string }> }>;
+    lead: { id: number; name: string } | null;
+  } | null;
   // Joined fields (from API)
   clientName?: string;
   clientMobile?: string;

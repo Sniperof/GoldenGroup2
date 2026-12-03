@@ -15,6 +15,7 @@ import Select from '../components/ui/Select';
 import PageHeader from '../components/ui/PageHeader';
 import SmartTable from '../components/SmartTable';
 import type { ColumnDef } from '../components/SmartTable';
+import { travellingSlots, typedTeam } from '../components/teams/TeamView';
 
 const STATUS_COLORS: Record<string, string> = {
   open: 'bg-sky-50 text-sky-700 border border-sky-200',
@@ -178,7 +179,16 @@ export default function OpenTasks() {
     },
     {
       key: 'team', label: 'الفريق', sortable: false,
-      render: (task) => task.teamSnapshot ? (
+      render: (task) => typedTeam(task.teamView) ? (
+        // DEC-026: each slot under its own name.
+        <div className="flex flex-wrap gap-1">
+          {travellingSlots(typedTeam(task.teamView)!).map(slot => (
+            <span key={slot.slotKey} className={`rounded px-1.5 py-0.5 text-xs ${slot.slotFunction === 'lead' ? 'bg-purple-50 text-purple-700' : 'bg-emerald-50 text-emerald-700'}`}>
+              {slot.label}: {slot.members.map(m => m.name).join('، ')}
+            </span>
+          ))}
+        </div>
+      ) : task.teamSnapshot ? (
         <div className="flex flex-wrap gap-1">
           {task.teamSnapshot.supervisor && (
             <span className="rounded bg-purple-50 px-1.5 py-0.5 text-xs text-purple-700">م:{task.teamSnapshot.supervisor.name}</span>

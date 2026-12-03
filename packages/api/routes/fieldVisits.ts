@@ -40,6 +40,8 @@ import { refreshVisitType } from '../services/visitClassification.js';
 import { getOpenTaskLinkageIssue } from '../services/openTaskLinkagePolicy.js';
 import { loadVisitMaintenanceFinance } from '../services/visitMaintenanceFinance.js';
 import { attachReceivableUsdDues, getRateOn, getVisitCollectionDay } from '../services/fxRates.js';
+import { loadTeamTypeCatalog } from '../services/daySchedule.js';
+import { describeTeamSnapshot, describeTeamSnapshots, loadEmployeeNames, teamSnapshotEmployeeIds } from '../services/teamDisplay.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -1184,12 +1186,10 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
       return res.json([]);
     }
     if (mineOnly && employeeId != null) {
-      conditions.push(`(
-        COALESCE(fv.reassigned_supervisor_id, NULLIF((fv.team_snapshot->>'supervisorEmployeeId')::text, '')::int) = $${idx++}
-        OR COALESCE(fv.reassigned_technician_id, NULLIF((fv.team_snapshot->>'technicianEmployeeId')::text, '')::int) = $${idx++}
-        OR COALESCE(fv.reassigned_trainee_id, NULLIF((fv.team_snapshot->>'traineeEmployeeId')::text, '')::int) = $${idx++}
-      )`);
-      params.push(employeeId, employeeId, employeeId);
+      // DEC-026: a member of any travelling slot of the team that goes (migr 507).
+      conditions.push(`${idx++} = ANY(public.field_visit_member_ids(fv.team_snapshot, fv.reassigned_supervisor_id,
+          fv.reassigned_technician_id, fv.reassigned_trainee_id, fv.reassigned_team_snapshot))`);
+      params.push(employeeId);
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -1207,6 +1207,7 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
          fv.client_id AS "clientId",
          fv.branch_id AS "branchId",
          fv.team_snapshot AS "teamSnapshot",
+         fv.reassigned_team_snapshot AS "reassignedTeamSnapshot",
          -- Resolved team (DEC-007 D47): combines names from team_snapshot IDs
          -- with reassignment overrides. teamName is "فريق + اسم المسؤول" -
          -- supervisor for standard teams, technician for emergency.
@@ -1326,7 +1327,9 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
        ORDER BY fv.scheduled_date DESC, fv.scheduled_time ASC, fv.created_at DESC`,
       params,
     );
-    return res.json(rows.map((row: any) => ({ ...row, ownership: mapCustomerOwnership(row) })));
+    // DEC-026: the team that goes, by its own slots (teamDisplay.ts).
+    const teamViews = await describeTeamSnapshots(rows.map((row: any) => row.reassignedTeamSnapshot ?? row.teamSnapshot));
+    return res.json(rows.map((row: any, i: number) => ({ ...row, teamView: teamViews[i], ownership: mapCustomerOwnership(row) })));
   } catch (err: any) {
     console.error('[field-visits] GET / error:', err);
     res.status(500).json({ error: 'فشل في تحميل الزيارات' });
@@ -1377,7 +1380,7 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
       return res.json([]);
     }
 
-    const params: any[] = [date, employeeId, employeeId, employeeId, authContext.userId];
+    const params: any[] = [date, employeeId, authContext.userId];
     let statusClause = '';
     if (status !== null) {
       params.push(status);
@@ -1405,6 +1408,8 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
          sup.name   AS "supervisorName",
          tech.name  AS "technicianName",
          train.name AS "traineeName",
+         fv.team_snapshot AS "teamSnapshot",
+         fv.reassigned_team_snapshot AS "reassignedTeamSnapshot",
          (vsa.visit_id IS NOT NULL) AS "hasPendingStartAlert",
          COUNT(DISTINCT vt.id)::int AS "taskCount",
          COALESCE(
@@ -1425,22 +1430,21 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
        LEFT JOIN employees train ON train.id = COALESCE(fv.reassigned_trainee_id, NULLIF((fv.team_snapshot->>'traineeEmployeeId')::text, '')::int)
        LEFT JOIN visit_scheduled_alerts vsa
          ON vsa.visit_id = fv.id
-        AND vsa.responsible_user_id = $5
+        AND vsa.responsible_user_id = $3
         AND vsa.resolved_at IS NULL
        LEFT JOIN visit_tasks vt ON vt.field_visit_id = fv.id
        WHERE fv.scheduled_date = $1
-         AND (
-           COALESCE(fv.reassigned_supervisor_id, NULLIF((fv.team_snapshot->>'supervisorEmployeeId')::text, '')::int) = $2
-           OR COALESCE(fv.reassigned_technician_id, NULLIF((fv.team_snapshot->>'technicianEmployeeId')::text, '')::int) = $3
-           OR COALESCE(fv.reassigned_trainee_id, NULLIF((fv.team_snapshot->>'traineeEmployeeId')::text, '')::int) = $4
-         )
+         -- DEC-026: a member of any travelling slot of the team that goes (migr 507).
+         AND $2 = ANY(public.field_visit_member_ids(fv.team_snapshot, fv.reassigned_supervisor_id,
+               fv.reassigned_technician_id, fv.reassigned_trainee_id, fv.reassigned_team_snapshot))
          ${statusClause}
        GROUP BY fv.id, c.id, neigh.id, neigh.name, neigh.level, neigh_parent.id, neigh_parent.name,
                 district.id, district.name, sup.name, tech.name, train.name, vsa.visit_id
        ORDER BY fv.scheduled_date DESC, fv.scheduled_time ASC, fv.created_at DESC`,
       params,
     );
-    return res.json(rows);
+    const teamViews = await describeTeamSnapshots(rows.map((row: any) => row.reassignedTeamSnapshot ?? row.teamSnapshot));
+    return res.json(rows.map((row: any, i: number) => ({ ...row, teamView: teamViews[i] })));
   } catch (err: any) {
     console.error('[field-visits] GET /my-visits error:', err);
     return res.status(500).json({ error: 'فشل في تحميل زياراتي' });
@@ -2054,45 +2058,29 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
     }));
 
     // ── Resolve team member names (VDP §4) ─────────────────────────────────
-    // team_snapshot / reassigned_team_snapshot store employee IDs only.
-    const teamIds = new Set<number>();
-    const collectIds = (snap: any) => {
-      if (!snap) return;
-      for (const k of ['supervisorEmployeeId', 'technicianEmployeeId', 'traineeEmployeeId']) {
-        if (snap[k]) teamIds.add(Number(snap[k]));
-      }
-    };
-    collectIds(fv.team_snapshot);
-    collectIds(fv.reassigned_team_snapshot);
-    const empNames = new Map<number, string>();
-    if (teamIds.size > 0) {
-      const { rows: empRows } = await pool.query(
-        'SELECT id, name FROM employees WHERE id = ANY($1::int[])',
-        [[...teamIds]],
-      );
-      empRows.forEach((e: any) => empNames.set(Number(e.id), e.name));
-    }
+    // team_snapshot / reassigned_team_snapshot store employee IDs by slot
+    // (DEC-026); each team is shown by its own slots (teamDisplay.ts).
+    // History of «الفريق الرديف» changes (migration 478) is shown the same way.
+    const teamChangeRows = await listVisitTeamChanges(Number(fv.id));
+    const teamSnapshots = [fv.team_snapshot, fv.reassigned_team_snapshot,
+      ...teamChangeRows.flatMap((c: any) => [c.fromTeam, c.toTeam])];
+    const [teamCatalog, empNames] = await Promise.all([
+      loadTeamTypeCatalog(pool),
+      loadEmployeeNames(pool, teamSnapshots.flatMap(teamSnapshotEmployeeIds)),
+    ]);
     const buildTeam = (snap: any) => {
-      if (!snap) return null;
+      const view = describeTeamSnapshot(snap, teamCatalog, empNames);
+      if (!view) return null;
       const member = (id: any) =>
         id ? { id: Number(id), name: empNames.get(Number(id)) ?? `#${id}` } : null;
       return {
+        ...view,
+        // The fixed roles, kept for readers of the old shape.
         supervisor: member(snap.supervisorEmployeeId),
         technician: member(snap.technicianEmployeeId),
         trainee: member(snap.traineeEmployeeId),
       };
     };
-    // History of «الفريق الرديف» changes (migration 478), names resolved like the cards.
-    const teamChangeRows = await listVisitTeamChanges(Number(fv.id));
-    teamChangeRows.forEach((c: any) => { collectIds(c.fromTeam); collectIds(c.toTeam); });
-    const missingIds = [...teamIds].filter((id) => !empNames.has(id));
-    if (missingIds.length > 0) {
-      const { rows: moreRows } = await pool.query(
-        'SELECT id, name FROM employees WHERE id = ANY($1::int[])',
-        [missingIds],
-      );
-      moreRows.forEach((e: any) => empNames.set(Number(e.id), e.name));
-    }
     const team = {
       original: buildTeam(fv.team_snapshot),
       reassigned: buildTeam(fv.reassigned_team_snapshot),
