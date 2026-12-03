@@ -15,6 +15,7 @@ import {
   updateReferralGiftPromise,
 } from '../services/referralGiftPromises.js';
 import { loadGiftSourceStatus } from '../services/referralCredit.js';
+import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -648,6 +649,10 @@ router.get('/records/paged', requirePermission('contract_gifts.view'), async (re
   if (accessPlan.scope === 'NONE') {
     return res.status(403).json({ error: 'غير مسموح' });
   }
+  // The switcher's branch (?branchId) narrows the list like the task tables do;
+  // a branch outside a BRANCH/ASSIGNED holder's reach is refused, not ignored.
+  const view = resolveBranchView(authContext, 'contract_gifts.view', readRequestedBranchId(req.query.branchId));
+  if (!view.ok) return sendBranchViewRefusal(res, view);
 
   const pageSize = Math.min(100, normalizePositiveInt(req.query.pageSize) ?? 25);
   const page = normalizePositiveInt(req.query.page) ?? 1;

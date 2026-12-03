@@ -15,6 +15,7 @@ import {
 } from '../../data/gifts';
 import { api } from '../../lib/api';
 import PageJump from '../../components/ui/PageJump';
+import { useBranchListScope } from '../../hooks/useBranchListScope';
 
 const PAGE_SIZE = 25;
 
@@ -61,6 +62,9 @@ export default function GiftsManagement() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  // Follow the external branch switcher like the task tables; no branch picked
+  // means every branch the user can reach (the server scopes).
+  const { effectiveBranchId } = useBranchListScope();
 
   // Debounce the search box; any filter change returns to page 1.
   useEffect(() => {
@@ -82,6 +86,7 @@ export default function GiftsManagement() {
       status: status === 'all' ? undefined : status,
       conditionStatus: condition === 'all' ? undefined : condition,
       search: search || undefined,
+      branchId: effectiveBranchId,
       page,
       pageSize: PAGE_SIZE,
     })
@@ -101,7 +106,7 @@ export default function GiftsManagement() {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [condition, status, search, page, reloadToken]);
+  }, [condition, status, search, page, effectiveBranchId, reloadToken]);
 
   const refreshRecords = () => setReloadToken(token => token + 1);
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));

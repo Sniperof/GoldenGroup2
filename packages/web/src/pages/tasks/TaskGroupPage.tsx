@@ -377,7 +377,22 @@ function getLocation(row: any, geoMap: Map<number, GeoUnit>): string {
     ? [snap.governorate, snap.district, snap.subArea, snap.neighborhood]
     : [row.clientGovernorate, row.clientDistrict, row.clientNeighborhood];
   const location = buildCompactCustomerLocation(hierarchy, geoMap);
-  return location || '—';
+  // Most migrated clients carry no structured geo, only the legacy free-text
+  // address — fall back to it like the clients list does.
+  return location || compactDetailedAddress(row.clientDetailedAddress) || '—';
+}
+
+/** First segment of a free-text address, without the migration's "LEGACY:" tag. */
+function compactDetailedAddress(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/^\s*LEGACY:\s*/i, '').split('|')[0].trim();
+}
+
+function fullDetailedAddress(row: any): string | undefined {
+  const text = typeof row.clientDetailedAddress === 'string'
+    ? row.clientDetailedAddress.replace(/^\s*LEGACY:\s*/i, '').trim()
+    : '';
+  return text || undefined;
 }
 
 function getTaskTypeLabel(taskType: string): string {
@@ -591,7 +606,7 @@ export default function TaskGroupPage() {
       },
     },
     { key: 'classification', label: 'تصنيف الزبون', render: (row) => <ClientClassificationCell value={row.clientClassification} /> },
-    { key: 'location', label: 'العنوان', render: (row) => <span className="text-slate-600 whitespace-nowrap">{getLocation(row, geoMap)}</span> },
+    { key: 'location', label: 'العنوان', render: (row) => <span className="text-slate-600 whitespace-nowrap" title={fullDetailedAddress(row)}>{getLocation(row, geoMap)}</span> },
     { key: 'mobile', label: 'رقم الموبايل الأساسي', render: (row) => <span className="text-slate-600" dir="ltr">{getPrimaryMobile(row)}</span> },
     { key: 'ownership', label: 'الملكية', render: (row) => <OwnershipCell ownership={row.ownership} /> },
     {
