@@ -319,7 +319,48 @@ async function loadSavedDetail(db: Db, resultId: number, taskType: string) {
     detail: details[0] ?? null,
     details,
     journal: journal?.payload ?? null,
+    warranties: taskType === 'golden_warranty_offer' ? await loadActivatedWarranties(db, journal?.payload) : [],
   };
+}
+
+/**
+ * A golden offer activation's terms, read from the warranties it created (the
+ * journal names them and their payments): what the activation form had entered.
+ */
+async function loadActivatedWarranties(db: Db, journal: any) {
+  const recorded: any[] = Array.isArray(journal?.warranties) ? journal.warranties : [];
+  const ids = recorded.map(item => Number(item.warrantyId)).filter(Number.isFinite);
+  if (ids.length === 0) return [];
+  const paymentIds = recorded.flatMap(item => (Array.isArray(item.paymentIds) ? item.paymentIds : []))
+    .map(Number).filter(Number.isFinite);
+  const { rows: warranties } = await db.query(
+    `SELECT id, device_id, start_date::text, end_date::text, months, total_value, payment_type, installments_count, status
+       FROM device_warranties WHERE id = ANY($1::int[]) ORDER BY id`,
+    [ids],
+  );
+  const { rows: payments } = paymentIds.length === 0 ? { rows: [] as any[] } : await db.query(
+    `SELECT id, warranty_id, method, currency, amount_value, amount_syp, barter_name, barter_value_syp
+       FROM device_warranty_payments WHERE id = ANY($1::int[]) ORDER BY id`,
+    [paymentIds],
+  );
+  return warranties.map(row => ({
+    warrantyId: Number(row.id),
+    deviceId: Number(row.device_id),
+    startDate: row.start_date,
+    endDate: row.end_date,
+    months: row.months != null ? Number(row.months) : null,
+    totalValue: row.total_value != null ? Number(row.total_value) : null,
+    paymentType: row.payment_type ?? null,
+    installmentsCount: row.installments_count != null ? Number(row.installments_count) : null,
+    status: row.status ?? null,
+    payments: payments.filter(payment => Number(payment.warranty_id) === Number(row.id)).map(payment => ({
+      method: payment.method,
+      currency: payment.currency,
+      amountValue: payment.amount_value != null ? Number(payment.amount_value) : null,
+      amountSyp: payment.amount_syp != null ? Number(payment.amount_syp) : null,
+      barterName: payment.barter_name ?? null,
+    })),
+  }));
 }
 
 async function loadSaved(db: Db, result: LoadedResult) {

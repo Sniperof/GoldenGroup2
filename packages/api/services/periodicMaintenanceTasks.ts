@@ -1058,6 +1058,22 @@ export async function supersedePeriodicWithinEmergency(
     actorUserId?: number | null;
   },
 ): Promise<PeriodicSupersessionResult> {
+  // A re-save of the same emergency result: the periodic task is already closed
+  // by it, so it is no longer a candidate — nothing more to do (it used to fail
+  // with periodic_attachment_candidate_not_available, an HTTP 500).
+  const { rows: [already] } = await db.query(
+    `SELECT 1 FROM open_task_periodic_payload p
+       JOIN open_tasks ot ON ot.id = p.open_task_id
+      WHERE p.open_task_id = $1 AND p.superseded_by_open_task_id = $2
+        AND p.superseded_reason = 'superseded_within_emergency' AND ot.status = 'closed'`,
+    [input.periodicTaskId, input.emergencyTaskId],
+  );
+  if (already) {
+    return {
+      supersededTaskId: input.periodicTaskId,
+      nextPeriodicTask: { createdTaskId: null, skippedReason: 'already_superseded', dueDate: null, intervalDays: null },
+    };
+  }
   const candidate = await findPeriodicAttachmentCandidate(db, input.installedDeviceId);
   if (!candidate || candidate.taskId !== input.periodicTaskId) {
     throw new Error('periodic_attachment_candidate_not_available');

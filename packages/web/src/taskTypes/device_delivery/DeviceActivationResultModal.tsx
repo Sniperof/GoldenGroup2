@@ -11,7 +11,7 @@ import {
   type TechStateForm,
 } from '../../components/devices/TechnicalStateFields';
 import {
-  CorrectionNotice, readingForm, saveCorrection, type DetailCorrection,
+  CorrectionNotice, readingForm, saveCorrection, type DetailCorrection, savedFollowUp,
 } from '../../components/tasks/ResultCorrectionMode';
 
 type ActivationDecision = 'activated_successfully' | 'activation_failed' | 'device_issue';
@@ -53,8 +53,8 @@ export default function DeviceActivationResultModal({
   const [hasSterilization, setHasSterilization] = useState(true);
   const [customerTrained, setCustomerTrained] = useState(saved ? saved.customer_trained === true : true);
   const [trainingNotes, setTrainingNotes] = useState(correction?.fields.training_notes ?? '');
-  const [expectedDate, setExpectedDate] = useState('');
-  const [expectedTime, setExpectedTime] = useState('');
+  const [expectedDate, setExpectedDate] = useState(() => savedFollowUp(correction).date);
+  const [expectedTime, setExpectedTime] = useState(() => savedFollowUp(correction).time);
   const [reasonCode, setReasonCode] = useState('');
   const [failureReasons, setFailureReasons] = useState<any[]>([]);
   const [rescheduleReasons, setRescheduleReasons] = useState<any[]>([]);

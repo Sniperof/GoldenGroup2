@@ -27,6 +27,7 @@ import ResultReasonModal from '../../components/tasks/ResultReasonModal';
 import type { ResultReasonInput } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { taskDecisionLabel } from '../../lib/taskDecisionLabels';
+import { TeamSlotsCard, teamSlotsLabel, typedTeam } from '../../components/teams/TeamView';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -333,6 +334,10 @@ export default function VisitDetailPage() {
     // DEC-023: undo this task's result (and what it did), then enter it again.
     const [revertTarget, setRevertTarget] = useState<{ task: any; message: string } | null>(null);
     const [revertError, setRevertError] = useState('');
+    // Owner decision 2026-12-03: until the maintenance revert exists, its result is
+    // saved again after completion by the results editor, with a reason chosen first.
+    const [editReasonTask, setEditReasonTask] = useState<any | null>(null);
+    const [resultEditReason, setResultEditReason] = useState<ResultReasonInput | null>(null);
 
     const handleRevert = async (task: any) => {
         // D1/D2: show the chain the system will revert, newest first.
@@ -441,7 +446,8 @@ export default function VisitDetailPage() {
     const replacedTeam = reassigned ? team.original : null;
     const teamChanges: any[] = Array.isArray(team.changes) ? team.changes : [];
     const canReassignTeam = hasPermission('field_visits.reassign_team') && visit.status === 'scheduled';
-    const teamMembersLabel = (t: any) => [
+    // DEC-026: a team is shown by its own slots; the fixed roles are for older snapshots.
+    const teamMembersLabel = (t: any) => typedTeam(t) ? teamSlotsLabel(typedTeam(t)!) : [
         t?.supervisor?.name ? `مشرف: ${t.supervisor.name}` : null,
         t?.technician?.name ? `فني: ${t.technician.name}` : null,
         t?.trainee?.name ? `متدرّب: ${t.trainee.name}` : null,
@@ -454,6 +460,8 @@ export default function VisitDetailPage() {
     const gpsHref = gps?.lat && gps?.lng ? `https://www.google.com/maps?q=${gps.lat},${gps.lng}` : null;
 
     function TeamCard({ data, label, muted }: { data: any; label: string; muted?: boolean }) {
+        const typed = typedTeam(data);
+        if (typed) return <TeamSlotsCard team={typed} label={label} muted={muted} />;
         const roles = [
             { key: 'supervisor', title: 'المشرف', icon: UserCheck },
             { key: 'technician', title: 'الفني', icon: Wrench },
@@ -790,7 +798,8 @@ export default function VisitDetailPage() {
                             const canOpenResultModal = hasVisitTaskResultModal(task.task_type);
                             const revertible = revertibleTypes.includes(task.task_type);
                             // A revertible result is corrected only by reverting it (DEC-023 §3).
-                            const canEditResult = canRecordResults && visit.status === 'completed' && hasResult && canOpenResultModal && !revertible;
+                            // Not revertible yet (maintenance): the editor saves it again, inside the window.
+                            const canEditResult = canEditVisitResults && visit.status === 'completed' && hasResult && canOpenResultModal && !revertible;
                             const canRevert = canEditVisitResults && hasResult && revertible;
                             // DEC-023 D4: a reverted task waits for its new result in the same visit.
                             const canRedo = canCompleteSession && inEditSession && !hasResult
@@ -894,7 +903,7 @@ export default function VisitDetailPage() {
                                             </span>
                                         )}
                                         {canEditResult && (
-                                            <button onClick={() => setResultTask(task)}
+                                            <button onClick={() => setEditReasonTask(task)}
                                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100 transition-colors">
                                                 <ClipboardCheck className="w-3.5 h-3.5" /> تعديل النتيجة
                                             </button>
@@ -1017,14 +1026,21 @@ export default function VisitDetailPage() {
                 description={revertTarget?.message} confirmLabel="تراجع" tone="danger"
                 busy={revertTarget != null && actionLoading === `revert-${revertTarget.task.id}`} error={revertError}
                 onCancel={() => setRevertTarget(null)} onConfirm={reason => void confirmRevert(reason)} />
+            <ResultReasonModal isOpen={editReasonTask != null} kind="revert"
+                title={`تعديل نتيجة «${editReasonTask?.arabic_label ?? editReasonTask?.task_type ?? ''}»`}
+                description="الزيارة مكتملة: كل حفظ في نافذة النتيجة يُسجَّل في سجل المهمة كتعديل مع هذا السبب."
+                confirmLabel="متابعة إلى النتيجة"
+                onCancel={() => setEditReasonTask(null)}
+                onConfirm={reason => { setResultEditReason(reason); setResultTask(editReasonTask); setEditReasonTask(null); }} />
             {resultTask && (
                 <VisitTaskResultModalHost
                     visit={visit}
                     task={resultTask}
                     primaryTeam={currentTeam}
                     backupTeam={replacedTeam}
-                    onClose={() => setResultTask(null)}
-                    onSaved={() => { setResultTask(null); load(); }}
+                    editReason={resultEditReason}
+                    onClose={() => { setResultTask(null); setResultEditReason(null); }}
+                    onSaved={() => { setResultTask(null); setResultEditReason(null); load(); }}
                 />
             )}
             <VisitReasonModal

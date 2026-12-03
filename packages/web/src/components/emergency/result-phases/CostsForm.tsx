@@ -34,11 +34,18 @@ type DecisionOption = (typeof DECISIONS[number] | typeof PERIODIC_DECISIONS[numb
 type DecisionValue = typeof DECISIONS[number]['value'] | typeof PERIODIC_DECISIONS[number]['value'];
 type MaintenanceKind = 'emergency' | 'periodic';
 
+// Values open_tasks.priority accepts (high / medium / low); the old Critical /
+// High / Normal values broke the follow-up task insert.
 const PRIORITY_META = [
-  { value: 'Critical', label: 'حرجة',  cls: 'border-red-300 bg-red-50 text-red-700' },
-  { value: 'High',     label: 'عالية', cls: 'border-amber-300 bg-amber-50 text-amber-700' },
-  { value: 'Normal',   label: 'عادية', cls: 'border-slate-200 bg-slate-50 text-slate-600' },
+  { value: 'high',   label: 'عالية',   cls: 'border-red-300 bg-red-50 text-red-700' },
+  { value: 'medium', label: 'متوسطة', cls: 'border-amber-300 bg-amber-50 text-amber-700' },
+  { value: 'low',    label: 'منخفضة', cls: 'border-slate-200 bg-slate-50 text-slate-600' },
 ];
+
+function normalizeFollowUpPriority(value: unknown): string {
+  const p = String(value ?? '').toLowerCase();
+  return p === 'medium' || p === 'normal' ? 'medium' : p === 'low' ? 'low' : 'high';
+}
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2.5">{children}</p>;
@@ -139,7 +146,7 @@ export default function CostsForm({
   // ── Decision ───────────────────────────────────────────────────────────────
   const [finalDecision, setFinalDecision]       = useState<DecisionValue | ''>(initialData?.finalDecision ?? '');
   const [decisionReasonId, setDecisionReasonId] = useState(initialData?.decisionReasonId ? String(initialData.decisionReasonId) : '');
-  const [followUpPriority, setFollowUpPriority] = useState(initialData?.followUpPriority ?? 'High');
+  const [followUpPriority, setFollowUpPriority] = useState(normalizeFollowUpPriority(initialData?.followUpPriority));
   const [followUpExpectedDate, setFollowUpExpectedDate] = useState(initialData?.followUpExpectedDate ?? '');
   const [closingNotes, setClosingNotes]         = useState(initialData?.closingNotes ?? '');
   const [coverPeriodic, setCoverPeriodic]       = useState(false);

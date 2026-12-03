@@ -5,10 +5,11 @@ import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import GeoSmartSearch, { formatGeoUnitLastLevels, type GeoSelection } from '../../components/GeoSmartSearch';
 import MapPicker from '../../components/MapPicker';
 import {
-  CorrectionNotice, saveCorrection, savedPosition, type DetailCorrection,
+  CorrectionNotice, saveCorrection, savedPosition, type DetailCorrection, savedFollowUp,
 } from '../../components/tasks/ResultCorrectionMode';
 
 type DeliveryDecision =
@@ -140,7 +141,7 @@ export default function DeviceDeliveryResultModal({
   const correcting = correction != null;
   const saved = correction?.saved.detail ?? null;
   const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const defaultAddress =
     task?.deliveryAddress ??
     task?.delivery_address ??
@@ -169,8 +170,8 @@ export default function DeviceDeliveryResultModal({
       savedPosition(saved.installation_lat, saved.installation_lng))
     : makeAddress(currentDeviceGeoUnitId, defaultAddress)));
   const [installationRequiredDate, setInstallationRequiredDate] = useState(saved?.installation_required_date ?? '');
-  const [expectedDate, setExpectedDate] = useState('');
-  const [expectedTime, setExpectedTime] = useState('');
+  const [expectedDate, setExpectedDate] = useState(() => savedFollowUp(correction).date);
+  const [expectedTime, setExpectedTime] = useState(() => savedFollowUp(correction).time);
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
   const [failureReasonId, setFailureReasonId] = useState('');
   const [rescheduleReasons, setRescheduleReasons] = useState<any[]>([]);

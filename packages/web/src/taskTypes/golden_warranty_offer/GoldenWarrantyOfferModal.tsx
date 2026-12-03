@@ -13,6 +13,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Award, CalendarClock, ChevronDown, ChevronLeft, CircleCheck, CircleX, CreditCard, Loader2, Store, Trash2, Wrench } from '../../components/ui/icons';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import Modal from '../../components/ui/Modal';
 import type { TaskResultModalProps } from '../../components/tasks/types';
 import { TechnicalStateFields, buildTechnicalStatePayload, hasAnyTechnicalReading, type TechStateForm } from '../../components/devices/TechnicalStateFields';
@@ -25,6 +26,11 @@ import { CorrectionNotice, saveCorrection, type DetailCorrection } from '../../c
 type Mode = 'activate' | 'later' | 'reject';
 const MODE_BY_DECISION: Record<string, Mode> = { activated: 'activate', rescheduled: 'later', cancelled: 'reject' };
 type PaymentType = 'cash' | 'installment';
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  cash: 'نقدي', sham_cash: 'شام كاش', syriatel_cash: 'سيرياتيل كاش', mtn_cash: 'MTN كاش',
+  alharam: 'الهرم', bank_transfer: 'حوالة بنكية', barter: 'مقايضة',
+};
 interface InstallmentDraft { installmentNumber: number; dueDate: string; amountSyp: string; }
 interface DeviceRow {
   installedDeviceId: number;
@@ -54,15 +60,16 @@ function addMonths(dateStr: string, months: number): string {
 // DEC-027 D10: with no visit the same window activates the offer from the
 // office — activation only; nothing receipt-related is built for office work.
 // DEC-023 D17 phase 2: with `correction` it shows the recorded result locked; only
-// the notes stay open. The journal names the warranties created but not their
-// terms, so an activation is shown as a read-only summary, not as the input rows.
+// the notes stay open. An activation shows, per warranty it created, the terms
+// read back from the warranty (start, end, duration, value, payment, payments).
 export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClose, onSaved, confirmedVisitId = null, correction }:
   Omit<TaskResultModalProps, 'visitId'> & { visitId: number | null; confirmedVisitId?: number | null; correction?: DetailCorrection }) {
   const correcting = correction != null;
   const journal = correction?.saved.journal ?? null;
   const savedWarranties: any[] = Array.isArray(journal?.warranties) ? journal.warranties : [];
+  const savedTerms = new Map((correction?.saved.warranties ?? []).map(w => [w.warrantyId, w]));
   const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const openTaskId = task?.sourceOpenTaskId ?? task?.source_open_task_id ?? task?.id;
   const today = new Date().toISOString().slice(0, 10);
 
@@ -264,17 +271,40 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
                 الكفالات التي أنشأها التفعيل: {savedWarranties.length}
               </div>
               {savedWarranties.length === 0 && <p className="px-3 py-2 text-sm text-slate-400">لا تفاصيل مسجّلة لهذا التفعيل.</p>}
-              {savedWarranties.map((w) => (
-                <div key={w.warrantyId} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-3 py-2 text-sm last:border-0">
-                  <span className="font-medium">{deviceLabel(w.deviceId)}</span>
-                  <span className="text-slate-500">كفالة #{w.warrantyId}</span>
-                  <span className="text-slate-500">النهاية: {w.deviceGoldenEnd?.after ?? '—'}</span>
-                  <span className="text-slate-500">
-                    {Array.isArray(w.installmentIds) && w.installmentIds.length > 0 ? `تقسيط (${w.installmentIds.length} أقساط)` : 'نقدي'}
-                  </span>
-                  <span className="text-slate-500">الدفعات المقبوضة: {Array.isArray(w.paymentIds) ? w.paymentIds.length : 0}</span>
-                </div>
-              ))}
+              {savedWarranties.map((w) => {
+                const terms = savedTerms.get(Number(w.warrantyId));
+                const installments = terms?.installmentsCount
+                  ?? (Array.isArray(w.installmentIds) ? w.installmentIds.length : 0);
+                const installment = terms ? terms.paymentType === 'installment' : installments > 0;
+                return (
+                  <div key={w.warrantyId} className="space-y-1 border-b border-slate-100 px-3 py-2 text-sm last:border-0">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span className="font-medium">{deviceLabel(w.deviceId)}</span>
+                      <span className="text-slate-500">كفالة #{w.warrantyId}</span>
+                      {terms?.startDate && <span className="text-slate-500">البداية: {terms.startDate}</span>}
+                      <span className="text-slate-500">النهاية: {terms?.endDate ?? w.deviceGoldenEnd?.after ?? '—'}</span>
+                      {terms?.months != null && <span className="text-slate-500">المدة: {terms.months} شهر</span>}
+                      {terms?.totalValue != null && <span className="text-slate-500">القيمة: {terms.totalValue.toLocaleString('en-US')} ل.س</span>}
+                      <span className="text-slate-500">{installment ? `تقسيط (${installments} أقساط)` : 'نقدي'}</span>
+                    </div>
+                    {terms && terms.payments.length > 0 ? (
+                      <div className="flex flex-wrap gap-2 text-xs text-slate-500">
+                        <span>الدفعات المقبوضة:</span>
+                        {terms.payments.map((p, index) => (
+                          <span key={index} className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+                            {PAYMENT_METHOD_LABELS[p.method] ?? p.method}
+                            {p.method === 'barter'
+                              ? ` — ${p.barterName ?? ''} ${(p.amountSyp ?? 0).toLocaleString('en-US')} ل.س`
+                              : ` — ${(p.amountValue ?? 0).toLocaleString('en-US')} ${p.currency ?? 'SYP'}`}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-slate-500">الدفعات المقبوضة: {Array.isArray(w.paymentIds) ? w.paymentIds.length : 0}</div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 

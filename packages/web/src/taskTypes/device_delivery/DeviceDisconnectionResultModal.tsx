@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
-import { CorrectionNotice, saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
+import { CorrectionNotice, saveCorrection, type DetailCorrection, savedFollowUp } from '../../components/tasks/ResultCorrectionMode';
 
 type DisconnectionDecision = 'disconnected_successfully' | 'rescheduled' | 'disconnection_failed';
 
@@ -78,7 +78,7 @@ export default function DeviceDisconnectionResultModal({
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
   const [failureReasonId, setFailureReasonId] = useState('');
   const [expectedDate, setExpectedDate] = useState<string>(() => (saved?.rescheduled_at ? String(saved.rescheduled_at).slice(0, 10) : ''));
-  const [expectedTime, setExpectedTime] = useState('');
+  const [expectedTime, setExpectedTime] = useState(() => savedFollowUp(correction).time);
   const [technicalNotes, setTechnicalNotes] = useState(correction?.fields.technical_notes ?? '');
   // The window records one note (technical_notes) and no closing notes; a closing
   // note exists only when another path wrote one (the emergency workshop retrieval

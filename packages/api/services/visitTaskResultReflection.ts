@@ -25,6 +25,7 @@
 // ============================================================
 
 import { captureDeviceStage, writeDeviceStageJournal } from './deviceStageJournal.js';
+import { ensureMaintenanceSnapshot, writeMaintenanceJournal } from './maintenanceAttemptJournal.js';
 import type { PoolClient } from 'pg';
 import { recordFieldTransferFinances } from './devicePossessionTransfer.js';
 import { evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
@@ -162,6 +163,8 @@ export interface OfferInput {
   customer_response: CustomerResponse;
   /** Free-text refusal reason. Required when customer_response='rejected'. */
   no_closing_reason?: string | null;
+  /** device_demo_reschedule_reasons id, when customer_response='extension_requested'. */
+  extension_reason_id?: number | null;
   sale_reference_number?: string | null;
   source_customer_pre_offer_id?: number | string | null;
   /**
@@ -1551,6 +1554,17 @@ async function applyDemoResult(
             `العرض #${idx + 1}: سبب الرفض`,
           );
         }
+        // Optional (older clients do not send it); kept only for an extension.
+        if (offer.customer_response !== 'extension_requested' || offer.extension_reason_id == null) {
+          offer.extension_reason_id = null;
+        } else {
+          const { rows: [reasonRow] } = await db.query(
+            `SELECT id FROM system_lists WHERE id = $1 AND category = 'device_demo_reschedule_reasons' AND is_active = TRUE`,
+            [Number(offer.extension_reason_id)],
+          );
+          if (!reasonRow) throw new ResultValidationError(`العرض #${idx + 1}: سبب التأجيل غير صالح`);
+          offer.extension_reason_id = Number(reasonRow.id);
+        }
       }
       const unavailableDeviceModels = await findUnavailableDeviceModelsForNewCommercialUse(
         db,
@@ -1751,6 +1765,7 @@ async function applyDemoResult(
                     response_state = $14,
                     response_notes = COALESCE($15, response_notes),
                     sale_reference_number = $16,
+                    extension_reason_id = $18,
                     updated_at = NOW()
               WHERE id = $1
                 AND customer_id = $17
@@ -1773,6 +1788,7 @@ async function applyDemoResult(
               body.closing_notes ?? null,
               offerSaleReference,
               vt.client_id,
+              offer.extension_reason_id ?? null,
             ],
           );
           if (updatedRows.length === 0) {
@@ -1791,8 +1807,8 @@ async function applyDemoResult(
                 total_amount, first_payment_amount, installment_months, currency,
                 discount_percentage, applied_device_discount_id,
                 closed_by_employee_id, no_closing_reason, response_state,
-                response_notes, sale_reference_number, created_by, created_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW(),NOW())
+                response_notes, sale_reference_number, created_by, extension_reason_id, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW(),NOW())
              RETURNING id`,
             [
               vt.client_id,
@@ -1812,6 +1828,7 @@ async function applyDemoResult(
               body.closing_notes ?? null,
               offerSaleReference,
               performedByUserId,
+              offer.extension_reason_id ?? null,
             ],
           );
           cdpoId = normalizePositiveDbId(cdpoRows[0].id);
@@ -2960,6 +2977,8 @@ async function applyGoldenCardResult(
     let openTaskNewStatus: 'completed' | 'needs_follow_up' | 'cancelled' = 'completed';
     let openTaskExpectedDate: string | null = null;
     let closingNotes = body.closing_notes ?? null;
+    // DEC-023 D19: kept in the journal as well as in the notes, so a correction reads it as recorded.
+    let deliveredTo: { type: 'customer' | 'other'; name: string } | null = null;
 
     if (decision === 'rescheduled') {
       if (!body.reason_code) throw new ResultValidationError('سبب إعادة الجدولة مطلوب');
@@ -2975,6 +2994,7 @@ async function applyGoldenCardResult(
         throw new ResultValidationError('اسم المستلِم مطلوب عند التسليم لشخص آخر');
       }
       closingNotes = `تم تسليم الكرت إلى: ${recipient}${closingNotes ? ` — ${closingNotes}` : ''}`;
+      deliveredTo = { type: body.recipient_type === 'other' ? 'other' : 'customer', name: recipient };
     }
 
     const { rows: vtrRows } = office ? await db.query(
@@ -3053,6 +3073,7 @@ async function applyGoldenCardResult(
           openTask: { id: taskId, before: taskBefore, after: await readOpenTaskState() },
           visitTask: office ? null : { id: visitTaskId, before: vt.status, after: newVtStatus },
           detachedBooking,
+          recipient: deliveredTo,
         })],
       );
     }
@@ -5387,7 +5408,8 @@ export async function applyDeviceReturnResult(
          closed_at      = NOW(),
          updated_at     = NOW()
        RETURNING id`,
-      [visitTaskId, shape.decision, reasonCode, notes, performedByUserId],
+      // The window records one note (technical); it is the result note too when none was sent.
+      [visitTaskId, shape.decision, reasonCode, notes ?? optionalText(body.technical_notes), performedByUserId],
     );
     const visitTaskResultId = Number(vtrRows[0].id);
 
@@ -5707,7 +5729,8 @@ export async function applyDeviceTransferResult(
          closed_at      = NOW(),
          updated_at     = NOW()
        RETURNING id`,
-      [visitTaskId, shape.decision, reasonCode, notes, performedByUserId],
+      // The window records one note (technical); it is the result note too when none was sent.
+      [visitTaskId, shape.decision, reasonCode, notes ?? optionalText(body.technical_notes), performedByUserId],
     );
     const visitTaskResultId = Number(vtrRows[0].id);
 
@@ -7074,6 +7097,11 @@ export async function applyEmergencyMaintenanceLifecycleResult(
       );
     }
 
+    // D2: the state of the task before the attempt, kept at its first save.
+    if (vt.source_open_task_id) {
+      await ensureMaintenanceSnapshot(db, { visitTaskId, openTaskId: Number(vt.source_open_task_id) });
+    }
+
     // visit_task_results — single row per visit_task
     const { rows: vtrRows } = await db.query(
       `INSERT INTO visit_task_results
@@ -7122,6 +7150,10 @@ export async function applyEmergencyMaintenanceLifecycleResult(
           [vt.source_open_task_id, body.expected_date ?? null],
         );
       }
+    }
+
+    if (vt.source_open_task_id) {
+      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: Number(vt.source_open_task_id), taskType: vt.task_type });
     }
 
     // Auto-advance the visit if guards pass

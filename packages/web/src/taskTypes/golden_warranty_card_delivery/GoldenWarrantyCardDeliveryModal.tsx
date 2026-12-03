@@ -12,6 +12,7 @@
 import { useEffect, useState } from 'react';
 import { CreditCard, CalendarClock, CircleCheck, CircleX, Loader2, Store } from '../../components/ui/icons';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
 import Modal from '../../components/ui/Modal';
@@ -41,19 +42,24 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
   const correcting = correction != null;
   const journal = correction?.saved.journal ?? null;
   const office = correcting ? correction.channel !== 'field_visit' : visitId == null;
-  const [submissionKey] = useState(() => (office ? crypto.randomUUID() : null));
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const openTaskId = task?.sourceOpenTaskId ?? task?.source_open_task_id ?? task?.id;
 
   const savedMode: Mode | null = correction ? MODE_BY_DECISION[correction.saved.decision] ?? 'delivered' : null;
-  // The recipient is only recoverable from the notes the delivery wrote; the rest of them stays editable.
+  // The journal names the recipient (deliveries since D19); older ones keep it only in the notes
+  // the delivery wrote. Either way only the user's part of the notes stays editable.
   const [savedDelivery] = useState(() => (correction && savedMode === 'delivered'
     ? splitDeliveredNotes(correction.fields.notes ?? '') : null));
+  const journalRecipient: { type: 'customer' | 'other'; name: string } | null = savedMode === 'delivered'
+    && journal?.recipient && typeof journal.recipient.name === 'string' ? journal.recipient : null;
   const [mode, setMode] = useState<Mode>(savedMode ?? 'delivered');
   const [cards, setCards] = useState<any[]>(() => (Array.isArray(journal?.cards) ? journal.cards : []));
-  const [recipientType, setRecipientType] = useState<'customer' | 'other'>(
-    () => (savedDelivery && savedDelivery.recipient !== CUSTOMER_RECIPIENT ? 'other' : 'customer'));
-  const [recipientName, setRecipientName] = useState(
-    () => (savedDelivery && savedDelivery.recipient !== CUSTOMER_RECIPIENT ? savedDelivery.recipient : ''));
+  const [recipientType, setRecipientType] = useState<'customer' | 'other'>(() => (journalRecipient
+    ? journalRecipient.type
+    : savedDelivery && savedDelivery.recipient !== CUSTOMER_RECIPIENT ? 'other' : 'customer'));
+  const [recipientName, setRecipientName] = useState(() => (journalRecipient
+    ? (journalRecipient.type === 'other' ? journalRecipient.name : '')
+    : savedDelivery && savedDelivery.recipient !== CUSTOMER_RECIPIENT ? savedDelivery.recipient : ''));
   const [followReasons, setFollowReasons] = useState<any[]>([]);
   const [rejectReasons, setRejectReasons] = useState<any[]>([]);
   const [reason, setReason] = useState('');
@@ -125,8 +131,8 @@ export default function GoldenWarrantyCardDeliveryModal({ visitId, taskId, task,
   ];
   const chooser = correcting ? allChoices.filter(choice => choice.key === mode)
     : office ? allChoices.filter(choice => choice.key === 'delivered') : allChoices;
-  // A delivery that predates the recipient prefix (or an edited one) shows no recipient rather than a guessed one.
-  const recipientUnknown = correcting && mode === 'delivered' && savedDelivery == null;
+  // A delivery with neither (before the prefix) shows no recipient rather than a guessed one.
+  const recipientUnknown = correcting && mode === 'delivered' && savedDelivery == null && journalRecipient == null;
 
   return (
     <Modal

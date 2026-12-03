@@ -20,6 +20,21 @@ export interface SavedDetailResult {
   details: Array<Record<string, any>>;
   /** The type's effects journal: what the result did (cards, golden offer, demo offers). */
   journal: Record<string, any> | null;
+  /** Golden offer: the terms of each warranty the activation created. */
+  warranties?: ActivatedWarranty[];
+}
+
+export interface ActivatedWarranty {
+  warrantyId: number;
+  deviceId: number;
+  startDate: string | null;
+  endDate: string | null;
+  months: number | null;
+  totalValue: number | null;
+  paymentType: string | null;
+  installmentsCount: number | null;
+  status: string | null;
+  payments: Array<{ method: string; currency: string | null; amountValue: number | null; amountSyp: number | null; barterName: string | null }>;
 }
 
 export interface DetailCorrection {
@@ -69,6 +84,18 @@ export async function saveCorrection(
   await api.openTasks.correctResult(correction.openTaskId, correction.resultId, {
     ...correction.reason, changes, reading: readingChanged ? reading : null,
   });
+}
+
+/**
+ * The follow-up date and time the result set on the task (journal openTask.after):
+ * the detail rows keep the reschedule date at most, never the time.
+ */
+export function savedFollowUp(correction?: DetailCorrection | null): { date: string; time: string } {
+  const after = correction?.saved.journal?.openTask?.after ?? null;
+  return {
+    date: after?.expected_date ? String(after.expected_date).slice(0, 10) : '',
+    time: after?.expected_time ? String(after.expected_time).slice(0, 5) : '',
+  };
 }
 
 /** The saved reading as the TechnicalStateFields form expects it (flat strings). */

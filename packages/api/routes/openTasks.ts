@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
+import { describeTeamSnapshots } from '../services/teamDisplay.js';
 import { labelDeviceChange } from '../services/deviceActivityContext.js';
 import {
   HIDDEN_OPERATIONAL_TASK_TYPES,
@@ -420,6 +421,12 @@ async function resolveCreationReasonFromList(
     [category, creationReason, systemReason],
   );
   return rows.length > 0 ? String(rows[0].value) : null;
+}
+
+/** DEC-026: list rows with the team by its own slots (teamDisplay.ts). */
+async function mapOpenTaskRowsWithTeam(rows: any[]) {
+  const views = await describeTeamSnapshots(rows.map(row => row.teamSnapshot ?? null));
+  return rows.map((row, i) => ({ ...mapOpenTaskRow(row), teamView: views[i] }));
 }
 
 function mapOpenTaskRow(row: any) {
@@ -1069,7 +1076,7 @@ router.get('/', requirePermission('open_tasks.view'), async (req, res) => {
     `;
 
     const { rows } = await pool.query(query, params);
-    res.json(rows.map(mapOpenTaskRow));
+    res.json(await mapOpenTaskRowsWithTeam(rows));
   } catch (err: any) {
     console.error('[open-tasks] GET / error:', err);
     res.status(500).json({ error: 'فشل في تحميل المهام' });
@@ -2622,7 +2629,7 @@ router.get('/device/:deviceId', requirePermission('open_tasks.view'), async (req
        ORDER BY ot.created_at DESC`,
       params,
     );
-    return res.json(rows.map(mapOpenTaskRow));
+    return res.json(await mapOpenTaskRowsWithTeam(rows));
   } catch (err) {
     console.error('[open-tasks] GET /device/:deviceId error:', err);
     return res.status(500).json({ error: 'فشل في تحميل تاريخ مهام الجهاز' });
@@ -2999,11 +3006,9 @@ router.get('/my-customers', requirePermission('tasks.my_customers.view'), async 
     if (employeeId != null) {
       params.push(employeeId);
       const emp = `$${params.length}`;
-      const teamMatch = (fv: string) => `(
-        COALESCE(${fv}.reassigned_supervisor_id, NULLIF((${fv}.team_snapshot->>'supervisorEmployeeId')::text, '')::int) = ${emp}
-        OR COALESCE(${fv}.reassigned_technician_id, NULLIF((${fv}.team_snapshot->>'technicianEmployeeId')::text, '')::int) = ${emp}
-        OR COALESCE(${fv}.reassigned_trainee_id, NULLIF((${fv}.team_snapshot->>'traineeEmployeeId')::text, '')::int) = ${emp}
-      )`;
+      // DEC-026: a member of any travelling slot of the team that goes (migr 507).
+      const teamMatch = (fv: string) => `(${emp} = ANY(public.field_visit_member_ids(${fv}.team_snapshot, ${fv}.reassigned_supervisor_id,
+        ${fv}.reassigned_technician_id, ${fv}.reassigned_trainee_id, ${fv}.reassigned_team_snapshot)))`;
       const path2ActiveClause = `EXISTS (
         SELECT 1 FROM visit_tasks vt2
         JOIN field_visits fv2 ON fv2.id = vt2.field_visit_id
@@ -3791,15 +3796,12 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
     }
 
     const ts = taskData.teamSnapshot;
-    if (ts && typeof ts === 'object' && (ts.supervisorEmployeeId !== undefined || ts.technicianEmployeeId !== undefined)) {
-      const idList = [ts.supervisorEmployeeId, ts.technicianEmployeeId, ts.traineeEmployeeId]
-        .filter((eid: any): eid is number => eid != null && Number.isFinite(Number(eid)))
-        .map(Number);
-      const { rows: empRows } = idList.length > 0
-        ? await pool.query('SELECT id, name FROM employees WHERE id = ANY($1::int[])', [idList])
-        : { rows: [] as any[] };
-      const empMap = new Map<number, string>(empRows.map((e: any) => [e.id, e.name]));
+    if (ts && typeof ts === 'object' && (ts.members !== undefined || ts.supervisorEmployeeId !== undefined || ts.technicianEmployeeId !== undefined)) {
+      // DEC-026: the team by its own slots, with the names frozen at booking (teamDisplay.ts).
+      const [view] = await describeTeamSnapshots([ts], pool);
+      const empMap = new Map<number, string>((view?.slots ?? []).flatMap(slot => slot.members.map(m => [m.id, m.name] as [number, string])));
       taskData.teamSnapshot = {
+        ...view,
         supervisor: ts.supervisorEmployeeId != null ? { id: Number(ts.supervisorEmployeeId), name: empMap.get(Number(ts.supervisorEmployeeId)) ?? '' } : null,
         technician: ts.technicianEmployeeId != null ? { id: Number(ts.technicianEmployeeId), name: empMap.get(Number(ts.technicianEmployeeId)) ?? '' } : null,
         trainee: ts.traineeEmployeeId != null ? { id: Number(ts.traineeEmployeeId), name: empMap.get(Number(ts.traineeEmployeeId)) ?? '' } : null,
@@ -4850,7 +4852,7 @@ router.get('/scope/:scopeId', requirePermission('open_tasks.view'), async (req, 
       [scopeId],
     );
 
-    res.json(rows.map(mapOpenTaskRow));
+    res.json(await mapOpenTaskRowsWithTeam(rows));
   } catch (err: any) {
     console.error('[open-tasks] GET /scope/:scopeId error:', err);
     res.status(500).json({ error: 'فشل في تحميل مهام النطاق' });

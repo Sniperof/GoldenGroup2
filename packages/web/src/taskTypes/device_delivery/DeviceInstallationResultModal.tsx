@@ -8,7 +8,7 @@ import { api } from '../../lib/api';
 import GeoSmartSearch, { formatGeoUnitLastLevels, type GeoSelection } from '../../components/GeoSmartSearch';
 import MapPicker from '../../components/MapPicker';
 import {
-  CorrectionNotice, saveCorrection, savedPosition, type DetailCorrection,
+  CorrectionNotice, saveCorrection, savedPosition, type DetailCorrection, savedFollowUp,
 } from '../../components/tasks/ResultCorrectionMode';
 import PaymentEntriesList, { newEntry, type PaymentEntry } from '../../components/emergency/PaymentEntriesList';
 
@@ -221,7 +221,7 @@ export default function DeviceInstallationResultModal({
       savedPosition(saved.final_installation_lat, saved.final_installation_lng))
     : makeAddress(currentGeoUnitId, currentAddressText)));
   const [activationDueDate, setActivationDueDate] = useState(saved?.activation_due_date ?? '');
-  const [expectedDate, setExpectedDate] = useState('');
+  const [expectedDate, setExpectedDate] = useState(() => savedFollowUp(correction).date);
   const [incompleteReasonId, setIncompleteReasonId] = useState('');
   const [refusalReasonId, setRefusalReasonId] = useState('');
   const [customerAcknowledged, setCustomerAcknowledged] = useState(saved ? saved.customer_acknowledged === true : true);

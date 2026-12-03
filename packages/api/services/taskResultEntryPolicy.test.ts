@@ -8,7 +8,8 @@ test('emergency result mutations require the exact visit result context', () => 
     'utf8',
   );
   const guardedMutations = route.match(
-    /router\.(?:put|post)\('[^']+', requirePermission\('[^']+'\), requireVisitResultContext/g,
+    // After completion the results editor saves too (owner decision 2026-12-03); the guard picks the key.
+    /router\.(?:put|post)\('[^']+', requirePermission\('[^']+'(?:, '[^']+')*\), requireVisitResultContext/g,
   ) ?? [];
 
   assert.equal(guardedMutations.length, 8);

@@ -8,6 +8,7 @@ import { api } from '../../lib/api';
 import DateField from '../../components/ui/DateField';
 import InstantVisitModal from '../../components/fieldVisits/InstantVisitModal';
 import { useAuthStore } from '../../hooks/useAuthStore';
+import { typedTeam } from '../../components/teams/TeamView';
 
 /**
  * «زياراتي» مساحة تنفيذ شخصية، وليست شاشة إدارة الزيارات في الفرع.
@@ -55,11 +56,15 @@ interface MyVisitRow {
   supervisorName: string | null;
   technicianName: string | null;
   traineeName: string | null;
+  teamView?: any;
   taskCount: number;
   hasPendingStartAlert: boolean;
 }
 
 function teamName(row: MyVisitRow) {
+  // DEC-026: the lead of the team that goes, whatever its type.
+  const lead = typedTeam(row.teamView)?.lead?.name;
+  if (lead) return `فريق ${lead}`;
   if (row.supervisorName) return `فريق ${row.supervisorName}`;
   if (row.technicianName) return `فريق ${row.technicianName}`;
   return 'الفريق غير محدد';

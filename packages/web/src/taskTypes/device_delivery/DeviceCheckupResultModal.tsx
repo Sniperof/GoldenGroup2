@@ -9,7 +9,7 @@ import {
   type TechStateForm,
 } from '../../components/devices/TechnicalStateFields';
 import {
-  CorrectionNotice, readingForm, saveCorrection, type DetailCorrection,
+  CorrectionNotice, readingForm, saveCorrection, type DetailCorrection, savedFollowUp,
 } from '../../components/tasks/ResultCorrectionMode';
 
 type CheckupDecision =
@@ -54,7 +54,7 @@ export default function DeviceCheckupResultModal({
     // One correctable field on the server (`notes`, written to both columns).
     () => (correcting ? correction.fields.notes ?? '' : ''));
   const [expectedDate, setExpectedDate] = useState<string>(() => (saved?.rescheduled_at ? String(saved.rescheduled_at).slice(0, 10) : ''));
-  const [expectedTime, setExpectedTime] = useState('');
+  const [expectedTime, setExpectedTime] = useState(() => savedFollowUp(correction).time);
   const [refusalReasonId, setRefusalReasonId] = useState('');
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);

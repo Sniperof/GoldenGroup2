@@ -8,6 +8,7 @@ import Select from '../../ui/Select';
 import { formatDate, formatDateTime } from '../shared';
 import { getExpectedDateStatus } from '../../../lib/taskDateStatus';
 import { Avatar, CalendarTile, Chip, Field, FieldGrid, SectionShell, officeResultOf } from './primitives';
+import { travellingSlots, typedTeam } from '../../teams/TeamView';
 
 const FAMILY_LABELS: Record<string, string> = {
   marketing: 'تسويق', sales: 'مبيعات', delivery: 'تسليم', maintenance: 'صيانة',
@@ -122,8 +123,9 @@ const ROLE_TONES: Record<string, { label: string; chip: string; avatar: string }
   office: { label: 'من المكتب', chip: 'bg-emerald-50 text-emerald-700 border-emerald-200', avatar: 'bg-emerald-100 text-emerald-700' },
 };
 
-function MemberCard({ role, name }: { role: keyof typeof ROLE_TONES; name?: string | null }) {
-  const tone = ROLE_TONES[role];
+function MemberCard({ role, name, label }: { role: keyof typeof ROLE_TONES; name?: string | null; label?: string }) {
+  // DEC-026: a typed team names its own slots; the role picks only the colour.
+  const tone = label ? { ...ROLE_TONES[role], label } : ROLE_TONES[role];
   if (!name) {
     return (
       <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-200 p-3 text-slate-400">
@@ -200,6 +202,15 @@ export function ScheduleTeamSection({ task }: { task: any }) {
           {office ? (
             <div className="grid gap-2">
               <MemberCard role="office" name={office.recordedBy} />
+            </div>
+          ) : typedTeam(team) ? (
+            <div className="space-y-2">
+              {typedTeam(team)!.typeName && <Chip tone="bg-slate-50 text-slate-600 border-slate-200">{typedTeam(team)!.typeName}</Chip>}
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                {travellingSlots(typedTeam(team)!).flatMap(slot => slot.members.map(member => (
+                  <MemberCard key={`${slot.slotKey}-${member.id}`} role={slot.slotFunction === 'lead' ? 'supervisor' : 'technician'} name={member.name} label={slot.label} />
+                )))}
+              </div>
             </div>
           ) : team ? (
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
