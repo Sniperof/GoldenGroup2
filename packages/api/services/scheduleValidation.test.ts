@@ -94,3 +94,24 @@ test('a type must be enabled for the branch, unless the stored team already has 
   assert.match(errorOf(validate([team], { branchTypes: ['standard'] }))!, /غير مفعّل لهذا الفرع/);
   assert.deepEqual(validate([team], { branchTypes: ['standard'], stored: [['team_3', collection.key]] }), { ok: true });
 });
+
+test('DEC-028: a moved employee may sit in two teams, never twice in one team', () => {
+  const teams = [
+    { key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [11] } },
+    { key: 'team_1', teamType: collection.key, members: { collector: [40] } },
+    { key: 'team_2', teamType: 'standard', members: { supervisor: [10], technician: [11] } },
+  ];
+  // not repeatable → refused as before
+  assert.match(errorOf(validate(teams)) ?? '', /لا يمكن تكرار الموظف #10/);
+  const allowed = validateScheduledTeams({
+    teams, catalog, branchTeamTypes: new Set(['standard', collection.key]), storedTypeByKey: new Map(),
+    employees, branchId: 3, repeatableEmployeeIds: new Set([10, 11]),
+  });
+  assert.deepEqual(allowed, { ok: true });
+  const sameTeam = validateScheduledTeams({
+    teams: [{ key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [10] } }],
+    catalog, branchTeamTypes: new Set(['standard']), storedTypeByKey: new Map(),
+    employees: new Map([...employees, [10, emp(10, 2)]]), branchId: 3, repeatableEmployeeIds: new Set([10]),
+  });
+  assert.match('error' in sameTeam ? sameTeam.error : '', /لا يمكن تكرار الموظف #10/);
+});

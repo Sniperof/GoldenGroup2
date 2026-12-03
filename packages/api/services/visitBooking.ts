@@ -29,6 +29,7 @@ import {
   type ResolvedTeam,
 } from './daySchedule.js';
 import { refreshVisitType } from './visitClassification.js';
+import { loadClosedTeamKeys, pickCurrentTeamKey } from './teamMove.js';
 import { syncContactTargetSiblingItems } from './taskListItemSync.js';
 
 export type VisitOriginType =
@@ -596,14 +597,21 @@ export const INSTANT_VISIT_ELIGIBLE_CLIENTS_SQL = `
   LIMIT 50
 `;
 
-/** Find the key of the team the employee goes on visits with today (lead or field slot). */
+/**
+ * Find the key of the team the employee goes on visits with today (lead or
+ * field slot). After a move (DEC-028 D9) they sit in several teams; the current
+ * one is the only team whose plan has not ended.
+ */
 async function findTeamKeyForUserToday(
   db: PoolClient,
   employeeId: number,
   date: string,
 ): Promise<string | null> {
   const teams = await loadResolvedTeams(db, date);
-  return teams.find(team => team.fieldEmployeeIds.includes(employeeId))?.key ?? null;
+  const keys = teams.filter(team => team.fieldEmployeeIds.includes(employeeId)).map(team => team.key);
+  if (keys.length <= 1) return keys[0] ?? null;
+  const closed = await loadClosedTeamKeys(db, date);
+  return pickCurrentTeamKey(keys, closed);
 }
 
 async function resolveInstantVisitContext(

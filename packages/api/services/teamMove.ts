@@ -1,0 +1,174 @@
+// DEC-028: an employee moves to a new team on the same day once the plan of
+// every team they are in that day has ended («إنهاء الخطة», planning_day_cycles
+// status 'closed') and none of their visits that day is still to be done.
+//
+// Eligibility is computed, never stored (D3): one decision function used by the
+// schedule save (to refuse) and by the scheduling screen (to show the reason).
+
+import type { PoolClient } from 'pg';
+import type { ScheduledTeam } from './daySchedule.js';
+
+type Queryable = { query: PoolClient['query'] };
+
+/** Visit statuses that keep the employee on their current team (D2). */
+export const MOVE_BLOCKING_VISIT_STATUSES = ['scheduled', 'in_progress'] as const;
+
+export type TeamMoveBlock =
+  | { code: 'NOT_SCHEDULED' }
+  | { code: 'TEAM_PLAN_OPEN'; teamKey: string }
+  | { code: 'OPEN_VISITS'; visitIds: number[] };
+
+export interface TeamMoveEligibility {
+  employeeId: number;
+  /** Teams of the day the employee is in. */
+  teamKeys: string[];
+  eligible: boolean;
+  blocks: TeamMoveBlock[];
+}
+
+export interface TeamMoveFacts {
+  /** Team keys of the day whose planning cycle is closed. */
+  closedTeamKeys: Set<string>;
+  /** Open visits of the day per employee (crew member or responsible). */
+  openVisitIdsByEmployee: Map<number, number[]>;
+}
+
+export function teamKeysOfEmployee(teams: ScheduledTeam[], employeeId: number): string[] {
+  return teams
+    .filter(team => Object.values(team.members).some(ids => ids.includes(employeeId)))
+    .map(team => team.key);
+}
+
+/**
+ * Can the employee join a new team now? `teamKeys` are the teams they are in
+ * today, before the move.
+ */
+export function decideTeamMove(employeeId: number, teamKeys: string[], facts: TeamMoveFacts): TeamMoveEligibility {
+  const blocks: TeamMoveBlock[] = [];
+  if (teamKeys.length === 0) blocks.push({ code: 'NOT_SCHEDULED' });
+  for (const teamKey of teamKeys) {
+    if (!facts.closedTeamKeys.has(teamKey)) blocks.push({ code: 'TEAM_PLAN_OPEN', teamKey });
+  }
+  const visitIds = facts.openVisitIdsByEmployee.get(employeeId) ?? [];
+  if (visitIds.length > 0) blocks.push({ code: 'OPEN_VISITS', visitIds });
+  return { employeeId, teamKeys, eligible: blocks.length === 0, blocks };
+}
+
+/** Team keys of the day whose plan has ended (planning_day_cycles closed). */
+export async function loadClosedTeamKeys(db: Queryable, date: string): Promise<Set<string>> {
+  const { rows } = await db.query<{ teamKey: string }>(
+    `SELECT DISTINCT team_key AS "teamKey"
+       FROM planning_day_cycles
+      WHERE planning_date = $1::date AND status = 'closed'`,
+    [date],
+  );
+  return new Set(rows.map(r => String(r.teamKey)));
+}
+
+/**
+ * D9: the employee's team now is the one whose plan has not ended. With every
+ * team ended the last one is returned, so callers still name a team and the
+ * closed-team guard (D5) gives the reason.
+ */
+export function pickCurrentTeamKey(teamKeys: string[], closedTeamKeys: Set<string>): string | null {
+  return teamKeys.find(key => !closedTeamKeys.has(key)) ?? teamKeys[teamKeys.length - 1] ?? null;
+}
+
+export async function loadTeamMoveFacts(db: Queryable, date: string, employeeIds: number[]): Promise<TeamMoveFacts> {
+  const closedTeamKeys = await loadClosedTeamKeys(db, date);
+  const openVisitIdsByEmployee = new Map<number, number[]>();
+  if (employeeIds.length > 0) {
+    // Any open visit of the day counts, not only the visits of the employee's
+    // own teams: a per-member swap (DEC-020) can put them on another team's visit.
+    const { rows } = await db.query<{ employeeId: number; visitIds: number[] }>(
+      `SELECT e.id AS "employeeId", array_agg(DISTINCT fv.id ORDER BY fv.id) AS "visitIds"
+         FROM unnest($2::int[]) AS e(id)
+         JOIN field_visits fv
+           ON fv.scheduled_date = $1::date
+          AND fv.status = ANY($3::text[])
+          AND (
+            e.id = ANY(public.field_visit_member_ids(
+              fv.team_snapshot, fv.reassigned_supervisor_id, fv.reassigned_technician_id,
+              fv.reassigned_trainee_id, fv.reassigned_team_snapshot))
+            OR fv.team_responsible_user_id IN (SELECT u.id FROM hr_users u WHERE u.employee_id = e.id)
+          )
+        GROUP BY e.id`,
+      [date, employeeIds, [...MOVE_BLOCKING_VISIT_STATUSES]],
+    );
+    for (const row of rows) {
+      openVisitIdsByEmployee.set(Number(row.employeeId), (row.visitIds ?? []).map(Number));
+    }
+  }
+  return { closedTeamKeys, openVisitIdsByEmployee };
+}
+
+/** Arabic reason for one block, for API errors and the scheduling screen. */
+export function teamMoveBlockMessage(block: TeamMoveBlock, teamLabel: (key: string) => string = key => key): string {
+  switch (block.code) {
+    case 'NOT_SCHEDULED':
+      return 'ليس ضمن أي فريق اليوم';
+    case 'TEAM_PLAN_OPEN':
+      return `خطة ${teamLabel(block.teamKey)} لم تنتهِ`;
+    case 'OPEN_VISITS':
+      return `عليه زيارات لم تنتهِ: ${block.visitIds.map(id => `#${id}`).join('، ')}`;
+  }
+}
+
+export type TeamMovePlan =
+  | { ok: true; repeatableEmployeeIds: Set<number>; joins: Array<{ employeeId: number; teamKey: string; fromTeamKeys: string[] }> }
+  | { ok: false; employeeId: number; error: string };
+
+/**
+ * Check every employee who sits in more than one team of the day after the
+ * save (D1, D2, D8). Exactly one of their teams may be open (plan not ended),
+ * and a team they newly join must be that open one, joined while they were
+ * eligible. An employee already placed in a team keeps that placement.
+ */
+export function planTeamMoves(params: {
+  merged: ScheduledTeam[];
+  stored: ScheduledTeam[];
+  facts: TeamMoveFacts;
+  employeeName: (id: number) => string;
+  teamLabel: (key: string) => string;
+}): TeamMovePlan {
+  const { merged, stored, facts, employeeName, teamLabel } = params;
+  const storedByKey = new Map(stored.map(team => [team.key, team]));
+  const inStoredTeam = (teamKey: string, employeeId: number) =>
+    Object.values(storedByKey.get(teamKey)?.members ?? {}).some(ids => ids.includes(employeeId));
+
+  const employeeIds = new Set(merged.flatMap(team => Object.values(team.members).flat()));
+  const repeatableEmployeeIds = new Set<number>();
+  const joins: Array<{ employeeId: number; teamKey: string; fromTeamKeys: string[] }> = [];
+
+  for (const employeeId of employeeIds) {
+    const teamKeys = teamKeysOfEmployee(merged, employeeId);
+    if (teamKeys.length < 2) continue;
+    const who = employeeName(employeeId);
+
+    const openKeys = teamKeys.filter(key => !facts.closedTeamKeys.has(key));
+    if (openKeys.length > 1) {
+      return {
+        ok: false,
+        employeeId,
+        error: `لا يمكن وضع ${who} في ${openKeys.map(teamLabel).join(' و ')} معاً: لا يكون الموظف إلا في فريق واحد لم تنتهِ خطته`,
+      };
+    }
+
+    const newKeys = teamKeys.filter(key => !inStoredTeam(key, employeeId));
+    for (const teamKey of newKeys) {
+      if (facts.closedTeamKeys.has(teamKey)) {
+        return { ok: false, employeeId, error: `لا يمكن إضافة ${who} إلى ${teamLabel(teamKey)} لأن خطته انتهت` };
+      }
+      const fromTeamKeys = teamKeys.filter(key => key !== teamKey);
+      const decision = decideTeamMove(employeeId, fromTeamKeys, facts);
+      if (!decision.eligible) {
+        const reasons = decision.blocks.map(block => teamMoveBlockMessage(block, teamLabel)).join('؛ ');
+        return { ok: false, employeeId, error: `لا يمكن نقل ${who} إلى ${teamLabel(teamKey)}: ${reasons}` };
+      }
+      joins.push({ employeeId, teamKey, fromTeamKeys });
+    }
+    repeatableEmployeeIds.add(employeeId);
+  }
+
+  return { ok: true, repeatableEmployeeIds, joins };
+}

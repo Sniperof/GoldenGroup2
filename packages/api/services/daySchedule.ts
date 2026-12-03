@@ -32,6 +32,11 @@ export interface ScheduledTeam {
   teamType: string;
   /** slot_key → employee ids, in the order they were placed. */
   members: Record<string, number[]>;
+  /**
+   * DEC-028 D10: employee id → ISO time they joined this team after the plan
+   * of their earlier team ended. Set by the server only; not part of identity.
+   */
+  joinedAt?: Record<string, string>;
 }
 
 export interface ResolvedTeam extends ScheduledTeam {
@@ -76,6 +81,23 @@ function normalizeMembers(raw: unknown): Record<string, number[]> {
   return members;
 }
 
+/** Keep only join times of employees still in the team. */
+export function normalizeJoinedAt(raw: unknown, members: Record<string, number[]>): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const present = new Set(Object.values(members).flat().map(String));
+  const out: Record<string, string> = {};
+  for (const [employeeId, at] of Object.entries(raw as Record<string, unknown>)) {
+    if (present.has(employeeId) && typeof at === 'string' && !Number.isNaN(Date.parse(at))) out[employeeId] = at;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function keyedTeam(entry: any): ScheduledTeam {
+  const members = normalizeMembers(entry.members);
+  const joinedAt = normalizeJoinedAt(entry.joinedAt, members);
+  return { key: entry.key, teamType: entry.teamType, members, ...(joinedAt ? { joinedAt } : {}) };
+}
+
 /** Normalize a stored day_schedules row (either shape) into keyed teams. */
 export function normalizeDaySchedule(row: { teams?: unknown; solos?: unknown } | null | undefined): ScheduledTeam[] {
   const teams: any[] = Array.isArray(row?.teams) ? (row!.teams as any[]) : [];
@@ -91,7 +113,7 @@ export function normalizeDaySchedule(row: { teams?: unknown; solos?: unknown } |
 
   teams.forEach((entry, index) => {
     if (isNewShape(entry)) {
-      push({ key: entry.key, teamType: entry.teamType, members: normalizeMembers(entry.members) });
+      push(keyedTeam(entry));
       return;
     }
     const supervisor = toEmployeeId(entry?.supervisor);
@@ -106,7 +128,7 @@ export function normalizeDaySchedule(row: { teams?: unknown; solos?: unknown } |
 
   solos.forEach((entry, index) => {
     if (isNewShape(entry)) {
-      push({ key: entry.key, teamType: entry.teamType, members: normalizeMembers(entry.members) });
+      push(keyedTeam(entry));
       return;
     }
     const technician = toEmployeeId(entry?.technician);
@@ -276,7 +298,11 @@ export function teamDisplayLabel(
 /** Serialize keyed teams to the stored (new) shape. */
 export function serializeScheduledTeams(teams: ScheduledTeam[]): { teams: ScheduledTeam[]; solos: [] } {
   return {
-    teams: teams.map(team => ({ key: team.key, teamType: team.teamType, members: normalizeMembers(team.members) })),
+    teams: teams.map(team => {
+      const members = normalizeMembers(team.members);
+      const joinedAt = normalizeJoinedAt(team.joinedAt, members);
+      return { key: team.key, teamType: team.teamType, members, ...(joinedAt ? { joinedAt } : {}) };
+    }),
     solos: [],
   };
 }
