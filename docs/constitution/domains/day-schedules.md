@@ -83,7 +83,7 @@
 | **PL-R003** | خانة الطوارئ لا تحفظ بدون فني | `packages/api/routes/schedules.ts` | لكل عنصر في `solos`، يجب أن يكون `technician` معرف موظف صحيحاً وموجباً. `trainee` و`telemarketers` اختياريان. |
 | **PL-R004** | الموظف يجب أن يكون نشطاً ومؤهلاً للظهور | `packages/api/routes/schedules.ts`, `packages/api/routes/employees.ts` | الحفظ يتحقق من `employees.status = 'active'` ومن `canAppearInSchedule = true`. قائمة الواجهة تأتي من `/employees/schedule-pool` بعد فلترة الموظفين بهذه الشروط. |
 | **PL-R005** | لا يجوز خلط موظف من فرع آخر | `packages/api/routes/schedules.ts`, `packages/api/routes/employees.ts` | عند الحفظ تتم مقارنة `employee.branchId` مع الفرع الفعّال. أي اختلاف يرفض الطلب. endpoint `schedule-pool` يعيد موظفي الفرع المستهدف فقط. |
-| **PL-R006** | الموظف الواحد لا يمكن أن يظهر في أكثر من موضع | `packages/api/routes/schedules.ts`, `TeamScheduler.tsx` | الخادم يجمع كل التعيينات في `teams` و`solos` ثم يمنع تكرار نفس `employee.id`. الواجهة أيضاً تخفي الموظف من قائمة المتاحين بعد اختياره. |
+| **PL-R006** | الموظف الواحد لا يمكن أن يظهر في أكثر من موضع، إلا بالانتقال بعد إنهاء الخطة ([DEC-028](../decisions/DEC-028-employee-second-team-after-plan-end.md)) | `packages/api/services/scheduleValidation.ts`, `TeamScheduler.tsx` | الخادم يجمع كل التعيينات في فرق اليوم ثم يمنع تكرار نفس `employee.id`. الواجهة أيضاً تخفي الموظف من قائمة المتاحين بعد اختياره. **الاستثناء (DEC-028، غير منفَّذ):** يجوز وضع الموظف في فريق **جديد** إذا كانت خطة كل فرقه اليوم منتهية (`planning_day_cycles.status = 'closed'`) وكل زياراته اليوم فيها منتهية ميدانياً أو ملغاة. يبقى الموظف في فرقه المنتهية، وفريق واحد فقط من فرقه غير منتهٍ. |
 | **PL-R007** | جدول الفرق هو مصدر الأهداف اللاحقة | `packages/api/routes/planning.ts`, `planningMarketingTargets.ts`, `routeAssignments.ts` | أهداف التسويق وتوزيع المسارات تعتمد على `date` و`teamKey` الناتجين عن جدول اليوم. الفريق `team_0` أو `solo_0` لا يكون ذا معنى تشغيلياً دون جدول يوم محفوظ. |
 | **PL-R008** | حساب الحمل يرحّل المهام المؤهلة إلى `assigned` | `packages/api/routes/planning.ts`, `assignedTasks.ts` | عند حساب `GET /planning/marketing-targets` بوضع `planning` يستدعي الخادم `syncAssignedTasks`، فيتم تحديث المهام المؤهلة في `open_tasks` باستخدام `assigned_team_key`, `assigned_for_date`, و`assigned_at`. |
 | **DS-R009** | `JSONB` لا يخضع لـ FK validation داخل قاعدة البيانات | `001_core_tables.sql`, `packages/api/routes/schedules.ts` | هذه فجوة معروفة: قاعدة البيانات لا تمنع حفظ معرف موظف غير موجود داخل `teams` أو `solos` إذا تم تجاوز API أو تعطلت طبقة التحقق. |
@@ -192,7 +192,9 @@ erDiagram
 
 ### 5.2 حدود آلة الحالات
 
-لا توجد حالة اعتماد نهائي، أو إغلاق يوم، أو أرشفة، أو حذف ناعم. أي تعديل بعد الحفظ يستبدل `teams` و`solos` مباشرة دون سجل تاريخي.
+لا توجد حالة اعتماد نهائي، أو أرشفة، أو حذف ناعم لسجل `day_schedules` نفسه. أي تعديل بعد الحفظ يستبدل فرق اليوم مباشرة دون سجل تاريخي.
+
+لكن لكل **فريق** في اليوم دورة تخطيط مستقلة في `planning_day_cycles` (الهجرة 400): `planning` ← `active` ← `closing` ← `closed`. إغلاقها هو «إنهاء الخطة»، يدوياً من شاشة جهات الاتصال أو تلقائياً بعد انقضاء اليوم، ولا رجعة فيه. التفصيل في `domains/planning.md` §«إنهاء الخطة». وبحسب [DEC-028](../decisions/DEC-028-employee-second-team-after-plan-end.md)، الفريق الذي أُنهيت خطته لا يأخذ عملاً جديداً (إلا الصيانة الطارئة)، ويصير أعضاؤه مؤهلين للانتقال إلى فريق جديد في اليوم نفسه متى انتهت زياراتهم.
 
 ---
 
