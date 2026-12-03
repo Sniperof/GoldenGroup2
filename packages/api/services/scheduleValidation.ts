@@ -76,9 +76,15 @@ export function validateScheduledTeams(params: {
   storedTypeByKey: Map<string, string>;
   employees: Map<number, ScheduleEmployeeInfo>;
   branchId: number;
+  /**
+   * Employees allowed in more than one team of the day after a move checked by
+   * planTeamMoves (DEC-028). Never twice in the same team.
+   */
+  repeatableEmployeeIds?: Set<number>;
 }): ScheduleValidationResult {
   const { teams, catalog, branchTeamTypes, storedTypeByKey, employees, branchId } = params;
-  const placedIn = new Map<number, string>();
+  const repeatable = params.repeatableEmployeeIds ?? new Set<number>();
+  const placedIn = new Map<number, { teamKey: string; label: string }>();
 
   for (const [index, team] of teams.entries()) {
     const position = `الفريق ${index + 1}`;
@@ -108,8 +114,10 @@ export function validateScheduledTeams(params: {
       for (const id of ids) {
         const label = `${position} (${slot.label})`;
         const previous = placedIn.get(id);
-        if (previous) return fail(`لا يمكن تكرار الموظف #${id} في أكثر من خانة (${previous} و ${label})`);
-        placedIn.set(id, label);
+        if (previous && (previous.teamKey === team.key || !repeatable.has(id))) {
+          return fail(`لا يمكن تكرار الموظف #${id} في أكثر من خانة (${previous.label} و ${label})`);
+        }
+        placedIn.set(id, { teamKey: team.key, label });
 
         const employee = employees.get(id);
         if (!employee) return fail(`الموظف #${id} غير موجود`);

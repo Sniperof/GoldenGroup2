@@ -918,10 +918,27 @@ export interface ScheduledTeamView {
     teamTypeName?: string | null;
     /** slot_key → employee ids */
     members: Record<string, number[]>;
+    /** DEC-028: employee id → ISO time they joined this team after leaving another. Server-owned. */
+    joinedAt?: Record<string, string>;
     leadEmployeeId?: number | null;
     leadName?: string | null;
     teamLabel?: string;
     locked?: false;
+}
+
+/** DEC-028 D3: computed eligibility of one scheduled employee to move to a new team. */
+export interface TeamMoveEmployee {
+    employeeId: number;
+    teamKeys: string[];
+    eligible: boolean;
+    reasons: string[];
+}
+
+export interface TeamMovesView {
+    date: string;
+    /** Visible teams whose plan was ended («إنهاء الخطة»). */
+    closedTeamKeys: string[];
+    employees: TeamMoveEmployee[];
 }
 
 /** Another branch's team: hidden, kept so the editor never touches it. */

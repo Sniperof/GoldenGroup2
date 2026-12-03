@@ -2200,6 +2200,9 @@ export default function PlanningContactTargets() {
             <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">
               هذا الإجراء نهائي لهذه الدورة. سيبقى سجل القائمة والاتصالات محفوظاً، ولن يمكن توليد أو إسناد مهام جديدة داخلها.
             </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+              لن يقبل الفريق أي حجز أو عمل جديد اليوم بعد الإنهاء، عدا الصيانة الطارئة ما دام أحد أعضائه لم ينتقل إلى فريق آخر. الزيارات المحجوزة تبقى كما هي، ويصبح أعضاء الفريق متاحين للانتقال إلى فريق جديد بعد انتهاء زياراتهم.
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl border border-slate-200 p-3"><b className="block text-xl">{closePreview.contactTargetsClosed}</b> جهات اتصال ستغلق</div>
               <div className="rounded-xl border border-slate-200 p-3"><b className="block text-xl">{closePreview.tasksReleased}</b> مهام ستعود للانتظار</div>

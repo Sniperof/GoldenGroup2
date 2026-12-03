@@ -21,6 +21,11 @@ import {
 import type { TeamType } from './teamTypes.js';
 import { buildVisitTeamSnapshot } from './visitBooking.js';
 import {
+  loadVisitTaskTypes,
+  refuseIncomingMembersFromClosedTeams,
+  refuseNewWorkOnClosedTeam,
+} from './closedTeamGuard.js';
+import {
   CrewValidationError,
   buildRequestedCrew,
   crewIdentity,
@@ -384,6 +389,18 @@ export async function reassignVisitTeam(input: ReassignTeamInput) {
 
     const pickedTeamKey = validTeamKey(input.teamKey);
     const originalKey = String(visit.team_snapshot?.teamKey ?? '');
+
+    // DEC-028 D5/D6: a visit is not moved INTO a team whose plan ended, nor
+    // handed to people whose every team of the day ended (emergency excepted).
+    // Moving a visit OUT of a closed team stays allowed.
+    if (visit.scheduled_date) {
+      const taskTypes = await loadVisitTaskTypes(client, Number(visit.id));
+      const currentKey = String(visit.reassigned_team_snapshot?.teamKey ?? originalKey);
+      const closedRefusal = pickedTeamKey && pickedTeamKey !== currentKey
+        ? await refuseNewWorkOnClosedTeam(client, { date: visit.scheduled_date, teamKey: pickedTeamKey, taskTypes })
+        : await refuseIncomingMembersFromClosedTeams(client, { date: visit.scheduled_date, employeeIds: incomingIds, taskTypes });
+      if (closedRefusal) throw new TeamReassignmentError(409, closedRefusal);
+    }
     const toResolved = resolveTeam({ key: pickedTeamKey ?? originalKey, teamType: type.key, members: requested }, type);
     const fromResolved = resolveTeam({ key: String(visit.reassigned_team_snapshot?.teamKey ?? originalKey), teamType: type.key, members: current }, type);
 

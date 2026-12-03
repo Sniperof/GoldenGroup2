@@ -23,6 +23,9 @@ const EVENT_META: Record<string, { label: string; icon: React.ComponentType<{ cl
   account_unlinked:         { label: 'فك ربط حساب نظام',        icon: ShieldCheck,    tone: 'text-slate-600 bg-slate-100' },
   visit_crew_added:         { label: 'إضافة إلى فريق زيارة',    icon: Users,          tone: 'text-teal-600 bg-teal-50' },
   visit_crew_removed:       { label: 'إزالة من فريق زيارة',     icon: ArrowLeftRight, tone: 'text-slate-600 bg-slate-100' },
+  // DEC-028 D10 (migration 524)
+  team_moved:               { label: 'انتقل إلى فريق جديد',     icon: ArrowLeftRight, tone: 'text-violet-600 bg-violet-50' },
+  team_move_undone:         { label: 'تراجع عن الانتقال',       icon: ArrowLeftRight, tone: 'text-slate-600 bg-slate-100' },
 };
 
 const FIELD_LABELS: Record<string, string> = {

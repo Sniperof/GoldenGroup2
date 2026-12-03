@@ -11,6 +11,7 @@ import type {
   ZoneMapWireResponse,
   DaySchedule,
   DayScheduleTeam,
+  TeamMovesView,
   TeamTypeDef,
 } from '@golden-crm/shared';
 import { fromZoneMapWire } from '@golden-crm/shared';
@@ -2094,6 +2095,8 @@ export const api = {
         `/schedules/${date}/office-collection-notices`,
       ),
     save: (date: string, data: { teams: Array<Partial<DayScheduleTeam> & Record<string, unknown>> }) => request<DaySchedule>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
+    // DEC-028 D3: who may move to a new team now, and why not (computed, never stored).
+    teamMoves: (date: string) => request<TeamMovesView>(`/schedules/${date}/team-moves`),
   },
   // Team types catalog (DEC-026): company-wide; the branch picks which it schedules with.
   teamTypes: {

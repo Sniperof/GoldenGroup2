@@ -1,15 +1,25 @@
 import pool from '../db.js';
 import { legacyRoleView, type ResolvedTeam } from './daySchedule.js';
 
-/** Planning scope of a resolved team: legacy supervisor/technician + every owning member. */
+/**
+ * Planning scope of a resolved team: legacy supervisor/technician + every owning
+ * member. DEC-028 D4: an employee who moved into this team today (joinedAt) does
+ * not bring their owned clients with them.
+ */
 export function resolveTeamPlanningScopeForTeam(team: ResolvedTeam, branchId: number | null): Promise<TeamPlanningScope> {
   const roles = legacyRoleView(team);
   return resolveTeamPlanningScope({
     supervisor: roles.supervisor,
     technician: roles.technician,
     ownerEmployeeIds: team.ownerEmployeeIds,
+    nonOwnerEmployeeIds: movedInEmployeeIds(team),
     branchId,
   });
+}
+
+/** Employees who joined the team today after leaving another (DEC-028). */
+export function movedInEmployeeIds(team: Pick<ResolvedTeam, 'joinedAt'>): number[] {
+  return Object.keys(team.joinedAt ?? {}).map(Number).filter(id => Number.isInteger(id) && id > 0);
 }
 
 export interface TeamPlanningScope {
@@ -43,6 +53,11 @@ export async function resolveTeamPlanningScope(team: {
    * load (lead + owning field slots). Defaults to supervisor + technician.
    */
   ownerEmployeeIds?: number[];
+  /**
+   * Members whose owned clients stay out of the load even when their slot owns
+   * (DEC-028 D4). Their role fields (supervisor/technician ids) are untouched.
+   */
+  nonOwnerEmployeeIds?: number[];
   branchId?: number | null;
 }): Promise<TeamPlanningScope> {
   const supervisorEmployeeId = team.supervisor != null ? Number(team.supervisor) : null;
@@ -99,7 +114,9 @@ export async function resolveTeamPlanningScope(team: {
   const supervisorHrUserId = supervisorEmployeeId != null ? (hrUserByEmployee.get(supervisorEmployeeId) ?? null) : null;
   const technicianHrUserId = technicianEmployeeId != null ? (hrUserByEmployee.get(technicianEmployeeId) ?? null) : null;
 
+  const nonOwners = new Set(team.nonOwnerEmployeeIds ?? []);
   const ownerHrUserIds = employeeIds
+    .filter(id => !nonOwners.has(id))
     .map(id => hrUserByEmployee.get(id) ?? null)
     .filter((id): id is number => id != null);
   const actorHrUserIds = [...new Set([...ownerHrUserIds, ...companyHrUserIds])];

@@ -13,6 +13,7 @@ import {
   loadScheduledTeams,
   loadTeamTypeCatalog,
   nextTeamKey,
+  normalizeJoinedAt,
   resolveTeam,
   serializeScheduledTeams,
   teamDisplayLabel,
@@ -26,6 +27,14 @@ import {
   validateScheduledTeams,
   type ScheduleEmployeeInfo,
 } from '../services/scheduleValidation.js';
+import {
+  decideTeamMove,
+  loadTeamMoveFacts,
+  planTeamMoves,
+  teamKeysOfEmployee,
+  teamMoveBlockMessage,
+  type TeamMovePlan,
+} from '../services/teamMove.js';
 
 const router = Router();
 
@@ -98,6 +107,7 @@ async function scopeScheduleForViewer(authContext: AuthContext, date: string, te
         teamType: team.teamType,
         teamTypeName: team.type?.name ?? null,
         members: team.members,
+        joinedAt: team.joinedAt ?? {},
         leadEmployeeId: team.leadEmployeeId,
         leadName,
         teamLabel: teamDisplayLabel(team, leadName, team.type?.name),
@@ -229,6 +239,34 @@ router.get('/:date', requirePermission('planning.manage'), async (req, res) => {
   res.json(await scopeScheduleForViewer(authContext, date, teams));
 });
 
+// DEC-028 D3: who among today's scheduled employees may move to a new team
+// now, and why not. Computed on every read; the save re-checks the same rule.
+router.get('/:date/team-moves', requirePermission('planning.manage'), async (req, res) => {
+  const authContext = await getOrBuildAuthContext(req as Request & { user: AuthUser });
+  const date = String(req.params.date);
+  const teams = await loadResolvedTeams(pool, date);
+  const { isVisible } = await resolveTeamVisibility(authContext, teams);
+  const visible = teams.filter(isVisible);
+  const employeeIds = [...new Set(visible.flatMap(team => team.memberEmployeeIds))];
+  const facts = await loadTeamMoveFacts(pool, date, employeeIds);
+  const labelOf = (key: string) => {
+    const team = teams.find(t => t.key === key);
+    return team ? teamDisplayLabel(team, null, team.type?.name) : key;
+  };
+  const visibleKeys = new Set(visible.map(team => team.key));
+  res.json({
+    date,
+    closedTeamKeys: [...facts.closedTeamKeys].filter(key => visibleKeys.has(key)),
+    employees: employeeIds.map(employeeId => {
+      const decision = decideTeamMove(employeeId, teamKeysOfEmployee(teams, employeeId), facts);
+      return {
+        ...decision,
+        reasons: decision.blocks.map(block => teamMoveBlockMessage(block, labelOf)),
+      };
+    }),
+  });
+});
+
 router.get('/:date/office-collection-notices', requirePermission('planning.manage'), async (req, res) => {
   const authContext = await getOrBuildAuthContext(req as Request & { user: AuthUser });
   const notices = await loadOfficeCollectionPlanningNotices(pool, authContext, String(req.params.date));
@@ -340,13 +378,53 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
 
     // Only the editor's own teams are validated; foreign teams are restored verbatim.
     const employeeIds = [...new Set(proposed.flatMap(t => Object.values(t.members).flat()))];
+    const employees = await loadScheduleEmployees(employeeIds);
+
+    // DEC-028: an employee may sit in several teams of the day only by moving
+    // to a new team after the plan of the earlier ones ended.
+    const storedByKeyForMoves = new Map(storedTeams.map(t => [t.key, t]));
+    const placements = new Map<number, number>();
+    for (const team of merged) {
+      for (const id of new Set(Object.values(team.members).flat())) placements.set(id, (placements.get(id) ?? 0) + 1);
+    }
+    const repeaters = [...placements].filter(([, count]) => count > 1).map(([id]) => id);
+    const movePlan: TeamMovePlan = repeaters.length === 0
+      ? { ok: true, repeatableEmployeeIds: new Set<number>(), joins: [] }
+      : planTeamMoves({
+          merged,
+          stored: storedTeams,
+          facts: await loadTeamMoveFacts(db, scheduleDate, repeaters),
+          employeeName: id => {
+            const name = employees.get(id)?.name;
+            return name ? `${name} (#${id})` : `الموظف #${id}`;
+          },
+          teamLabel: key => {
+            const team = merged.find(t => t.key === key);
+            return team ? teamDisplayLabel(team, null, catalog.get(team.teamType)?.name) : key;
+          },
+        });
+    if (movePlan.ok === false) {
+      await db.query('ROLLBACK');
+      return res.status(409).json({ error: movePlan.error, code: 'TEAM_MOVE_NOT_ALLOWED', employeeId: movePlan.employeeId });
+    }
+    // Join times are server-owned: kept from the stored row, stamped on a new move.
+    const joinedNow = new Date().toISOString();
+    for (const team of merged) {
+      const kept = { ...(storedByKeyForMoves.get(team.key)?.joinedAt ?? {}) };
+      for (const join of movePlan.joins) {
+        if (join.teamKey === team.key) kept[String(join.employeeId)] = joinedNow;
+      }
+      team.joinedAt = normalizeJoinedAt(kept, team.members);
+    }
+
     const validation = validateScheduledTeams({
       teams: proposed,
       catalog,
       branchTeamTypes: await loadBranchTeamTypeKeys(db, Number(branchId)),
       storedTypeByKey: new Map(storedTeams.map(t => [t.key, t.teamType])),
-      employees: await loadScheduleEmployees(employeeIds),
+      employees,
       branchId: Number(branchId),
+      repeatableEmployeeIds: movePlan.repeatableEmployeeIds,
     });
     if ('error' in validation) {
       await db.query('ROLLBACK');
