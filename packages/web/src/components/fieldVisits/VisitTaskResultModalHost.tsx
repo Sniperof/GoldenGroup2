@@ -2,6 +2,7 @@ import type { ComponentType, ReactNode } from 'react';
 import type { VisitResultTaskType } from '@golden-crm/shared';
 import { isVisitResultTaskType } from '@golden-crm/shared';
 import type { TaskResultModalProps } from '../tasks/types';
+import type { ResultReasonInput } from '../../lib/api';
 import DeviceDemoResultModal from '../../taskTypes/device_demo/DeviceDemoResultModal';
 import DeviceActivationResultModal from '../../taskTypes/device_delivery/DeviceActivationResultModal';
 import DeviceCheckupResultModal from '../../taskTypes/device_delivery/DeviceCheckupResultModal';
@@ -24,6 +25,8 @@ interface VisitTaskResultModalContext {
   backupTeam?: any;
   onClose: () => void;
   onSaved: () => void;
+  /** Maintenance edited after the visit completed: the editor's reason. */
+  editReason?: ResultReasonInput | null;
 }
 
 type VisitTaskResultRenderer = (context: VisitTaskResultModalContext) => ReactNode;
@@ -62,7 +65,7 @@ export const VISIT_TASK_RESULT_MODAL_REGISTRY = {
   device_retrieval: standardModal(DeviceRetrievalResultModal),
   device_return: standardModal(DeviceReturnResultModal),
   device_transfer: standardModal(DeviceTransferResultModal),
-  emergency_maintenance: ({ visit, task, primaryTeam, backupTeam, onClose, onSaved }) => (
+  emergency_maintenance: ({ visit, task, primaryTeam, backupTeam, onClose, onSaved, editReason }) => (
     <EmergencyResultModal
       key={`${visit.id}:${task.id}`}
       taskId={task.source_open_task_id ?? task.open_task_id ?? task.id}
@@ -72,11 +75,12 @@ export const VISIT_TASK_RESULT_MODAL_REGISTRY = {
       contractId={task.contract_id ?? null}
       visitTechnicianEmployeeId={primaryTeam?.technician?.id ?? backupTeam?.technician?.id ?? null}
       visitTechnicianName={primaryTeam?.technician?.name ?? backupTeam?.technician?.name ?? null}
+      editReason={editReason ?? null}
       onClose={onClose}
       onSaved={onSaved}
     />
   ),
-  periodic_maintenance: ({ visit, task, primaryTeam, backupTeam, onClose, onSaved }) => (
+  periodic_maintenance: ({ visit, task, primaryTeam, backupTeam, onClose, onSaved, editReason }) => (
     <EmergencyResultModal
       key={`${visit.id}:${task.id}`}
       taskId={task.source_open_task_id ?? task.open_task_id ?? task.id}
@@ -86,6 +90,7 @@ export const VISIT_TASK_RESULT_MODAL_REGISTRY = {
       contractId={task.contract_id ?? null}
       visitTechnicianEmployeeId={primaryTeam?.technician?.id ?? backupTeam?.technician?.id ?? null}
       visitTechnicianName={primaryTeam?.technician?.name ?? backupTeam?.technician?.name ?? null}
+      editReason={editReason ?? null}
       onClose={onClose}
       onSaved={onSaved}
     />

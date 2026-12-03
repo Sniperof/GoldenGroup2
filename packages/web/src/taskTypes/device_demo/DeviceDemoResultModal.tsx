@@ -59,8 +59,10 @@ function buildCorrectionTask(taskId: number, correction: DetailCorrection): Mark
       closedByEmployeeId: offer.closed_by_employee_id ?? null,
       noClosingReason: offer.no_closing_reason ?? null,
       customerResponse: responseOf(offer),
+      // The refusal reason is stored as its list value (noClosingReason); the wizard maps it back.
       rejectionReasonId: null,
-      extensionReasonId: null,
+      extensionReasonId: customerOffers.find(row => Number(row.id) === Number(offer.source_customer_pre_offer_id))
+        ?.extension_reason_id ?? null,
       extensionDueDate: responseOf(offer) === 'extension_requested' ? expectedDate : null,
       saleReferenceNumber: offer.sale_reference_number ?? null,
       sourceCustomerPreOfferId: offer.source_customer_pre_offer_id ?? null,
@@ -291,6 +293,7 @@ function mapOutcomePayload(payload: MarketingVisitTaskOutcomeRequest) {
       closed_by_employee_id: offer.closedByEmployeeId ?? null,
       customer_response: offer.customerResponse ?? (payload.outcome === 'device_sold' ? 'accepted' : null),
       no_closing_reason: offer.noClosingReason ?? null,
+      extension_reason_id: offer.customerResponse === 'extension_requested' ? (offer as any).extensionReasonId ?? null : null,
       sale_reference_number: offer.saleReferenceNumber ?? null,
       source_customer_pre_offer_id: offer.sourceCustomerPreOfferId ?? null,
     }));

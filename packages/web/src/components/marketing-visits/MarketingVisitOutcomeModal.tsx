@@ -1476,7 +1476,10 @@ export default function MarketingVisitOutcomeModal({
                             سبب الرفض <span className="text-red-500">*</span>
                           </label>
                           <Select
-                            value={offer.rejectionReasonId != null ? String(offer.rejectionReasonId) : ''}
+                            value={offer.rejectionReasonId != null
+                              ? String(offer.rejectionReasonId)
+                              // A recorded offer keeps the reason as its list value.
+                              : String(rejectionReasonOptions.find((reason) => reason.value === offer.noClosingReason)?.id ?? '')}
                             onChange={(v) =>
                               updateOffer(deviceModelId, offer.id, (current) => ({
                                 ...current,

@@ -605,6 +605,8 @@ export interface DashboardWidget {
 export interface EmergencyResultContext {
   visitId: number;
   visitTaskId: number;
+  /** After the visit completed: the editor's reason (owner decision 2026-12-03). */
+  editReason?: ResultReasonInput | null;
 }
 
 export type PlanningExclusionLayer =
@@ -989,6 +991,10 @@ function withEmergencyResultContext(path: string, context: EmergencyResultContex
     visitId: String(context.visitId),
     visitTaskId: String(context.visitTaskId),
   });
+  if (context.editReason) {
+    query.set('editReasonId', String(context.editReason.reasonId));
+    if (context.editReason.reasonNote.trim()) query.set('editReasonNote', context.editReason.reasonNote.trim());
+  }
   return `${path}?${query.toString()}`;
 }
 

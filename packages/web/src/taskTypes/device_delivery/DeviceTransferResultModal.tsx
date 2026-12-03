@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
 import {
-  CorrectionNotice, saveCorrection, type DetailCorrection,
+  CorrectionNotice, saveCorrection, type DetailCorrection, savedFollowUp,
 } from '../../components/tasks/ResultCorrectionMode';
 
 type TransferDecision =
@@ -51,11 +51,14 @@ export default function DeviceTransferResultModal({
   const [targetCustomerAcknowledged, setTargetCustomerAcknowledged] = useState(
     saved ? saved.target_customer_acknowledged === true : transferKind === 'another_customer');
   const [technicalNotes, setTechnicalNotes] = useState(correction?.fields.technical_notes ?? '');
-  // The window records no result notes; in correction they are shown when another channel set them.
+  // The window records one note (technical_notes), copied to the result notes since D19.
+  // Equal copies stay one field; a different result note (older results, other channels) gets its own box.
   const [notes, setNotes] = useState(correction?.fields.notes ?? '');
-  const showResultNotes = correcting && (correction?.fields.notes ?? '').trim() !== '';
+  const savedNotes = (correction?.fields.notes ?? '').trim();
+  const notesLinked = savedNotes !== '' && savedNotes === (correction?.fields.technical_notes ?? '').trim();
+  const showResultNotes = correcting && savedNotes !== '' && !notesLinked;
   const [expectedDate, setExpectedDate] = useState(saved?.rescheduled_at ? String(saved.rescheduled_at).slice(0, 10) : '');
-  const [expectedTime, setExpectedTime] = useState('');
+  const [expectedTime, setExpectedTime] = useState(() => savedFollowUp(correction).time);
   const [refusalReasonId, setRefusalReasonId] = useState('');
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);
@@ -87,7 +90,10 @@ export default function DeviceTransferResultModal({
     if (correction) {
       setSaving(true);
       try {
-        await saveCorrection(correction, { notes, technical_notes: technicalNotes });
+        await saveCorrection(correction, {
+          technical_notes: technicalNotes,
+          ...(notesLinked ? { notes: technicalNotes } : showResultNotes ? { notes } : {}),
+        });
         onSaved();
       } catch (err: any) {
         setError(err?.message ?? 'فشل حفظ التصحيح');

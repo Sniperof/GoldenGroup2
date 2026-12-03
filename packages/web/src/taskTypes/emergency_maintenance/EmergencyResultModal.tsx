@@ -15,7 +15,7 @@ import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
 import Select from '../../components/ui/Select';
 import Button from '../../components/ui/Button';
-import { api } from '../../lib/api';
+import { api, type ResultReasonInput } from '../../lib/api';
 import EmergencyResultWizard from '../../components/emergency/EmergencyResultWizard';
 
 type Mode = 'choose' | 'apply' | 'reschedule' | 'cancel';
@@ -32,6 +32,8 @@ interface Props {
   readOnly?: boolean;
   visitTechnicianEmployeeId?: number | null;
   visitTechnicianName?: string | null;
+  /** After the visit completed: the editor's reason, chosen before opening (owner decision 2026-12-03). */
+  editReason?: ResultReasonInput | null;
   onClose: () => void;
   onSaved?: () => void;
 }
@@ -47,6 +49,7 @@ export default function EmergencyResultModal({
   readOnly = false,
   visitTechnicianEmployeeId = null,
   visitTechnicianName = null,
+  editReason = null,
   onClose,
   onSaved,
 }: Props) {
@@ -91,6 +94,7 @@ export default function EmergencyResultModal({
               readOnly={readOnly}
               visitTechnicianEmployeeId={visitTechnicianEmployeeId}
               visitTechnicianName={visitTechnicianName}
+              editReason={editReason}
               onCostsSaved={close}
             />
           )}
@@ -101,6 +105,7 @@ export default function EmergencyResultModal({
               maintenanceKind={maintenanceKind}
               visitId={visitId ?? null}
               visitTaskId={visitTaskId ?? null}
+              editReason={editReason}
               onDone={close}
               onCancel={() => setMode('choose')}
             />
@@ -112,6 +117,7 @@ export default function EmergencyResultModal({
               maintenanceKind={maintenanceKind}
               visitId={visitId ?? null}
               visitTaskId={visitTaskId ?? null}
+              editReason={editReason}
               onDone={close}
               onCancel={() => setMode('choose')}
             />
@@ -188,6 +194,7 @@ function LifecycleForm({
   maintenanceKind,
   visitId,
   visitTaskId,
+  editReason,
   onDone,
   onCancel,
 }: {
@@ -195,6 +202,7 @@ function LifecycleForm({
   maintenanceKind: MaintenanceKind;
   visitId: number | null;
   visitTaskId: number | null;
+  editReason: ResultReasonInput | null;
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -239,6 +247,7 @@ function LifecycleForm({
         closing_notes: notes.trim() || null,
       };
       if (kind === 'reschedule') body.expected_date = expectedDate;
+      if (editReason) { body.reasonId = editReason.reasonId; body.reasonNote = editReason.reasonNote; }
 
       await api.fieldVisits.recordTaskResult(visitId, visitTaskId, body);
       onDone();

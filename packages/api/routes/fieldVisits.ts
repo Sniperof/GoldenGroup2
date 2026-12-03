@@ -3548,7 +3548,7 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
 
     // Verify the visit_task belongs to the requested visit and resolve task_type.
     const { rows: vtRows } = await pool.query(
-      `SELECT vt.id, vt.task_type, vt.field_visit_id, fv.branch_id, fv.completed_at
+      `SELECT vt.id, vt.task_type, vt.field_visit_id, fv.branch_id, fv.completed_at, fv.status AS visit_status
          FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
         WHERE vt.id = $1 AND vt.field_visit_id = $2 LIMIT 1`,
@@ -3575,7 +3575,11 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
       if (editState.editSessionId == null) {
         return res.status(409).json({ error: 'الزيارة ليست في وضع التعديل — تراجع عن النتيجة أولاً' });
       }
-    } else if (!authorize(authContext, { permission: 'tasks.results.record', branchId: vtRows[0].branch_id }).allowed) {
+    } else if (
+      // The editor's maintenance edit is checked below (owner decision 2026-12-03).
+      !(vtRows[0].visit_status === 'completed' && activeResults && !VISIT_REVERTIBLE_TASK_TYPES[vtRows[0].task_type])
+      && !authorize(authContext, { permission: 'tasks.results.record', branchId: vtRows[0].branch_id }).allowed
+    ) {
       // Unified result gate: one permission records results for every task type.
       return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل نتائج المهام' });
     }
@@ -3604,9 +3608,28 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
           WHERE visit_task_id = $1 AND reverted_at IS NOT NULL ORDER BY reverted_at DESC LIMIT 1`,
         [taskId],
       ) : { rows: [] as any[] };
-      const editReason = typeof body.edit_reason === 'string' && body.edit_reason.trim()
+      let editReason = typeof body.edit_reason === 'string' && body.edit_reason.trim()
         ? body.edit_reason.trim()
         : null;
+      // Owner decision 2026-12-03 (until the maintenance revert exists, DEC-027 §3):
+      // after completion a maintenance result is saved again only by the results
+      // editor (D7), inside the window (D8), with a reason from the revert list (D18).
+      if (isEdit && vtRows[0].visit_status === 'completed') {
+        if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: vtRows[0].branch_id }).allowed) {
+          return res.status(403).json({ error: 'تعديل النتيجة بعد اكتمال الزيارة يحتاج صلاحية تعديل نتائج الزيارة' });
+        }
+        try {
+          assertVisitEditable(await loadVisitEditState(pool, visitId), { completingSession: true });
+        } catch (error) {
+          return res.status(409).json({ error: (error as Error).message });
+        }
+        try {
+          editReason = (await resolveResultReason(pool, 'revert', body)).text;
+        } catch (error) {
+          if (error instanceof ResultReasonError) return res.status(error.status).json({ error: error.message });
+          throw error;
+        }
+      }
       const result = await runWithChangeContext(
         {
           changeContext: isEdit ? 'result_edit' : redo ? 'result_redo' : 'visit_result',

@@ -24,6 +24,7 @@ import { reverseInstallmentCollection, reverseOfficeInstallmentCollection } from
 import { loadOfficeCollectionPlanningNotices } from '../packages/api/services/officeCollectionPlanningNotices.js';
 import { verifyOfficeCollectionHttp } from './verify-office-collection-http.js';
 import { verifyVisitEditHttp } from './verify-visit-edit-http.js';
+import { verifyMaintenanceEditHttp } from './verify-maintenance-edit-http.js';
 import { finishVisitEditSession, loadRevertChain, revertVisitTaskResult } from '../packages/api/services/visitResultRevert.js';
 import { correctTaskResult, describeResultCorrection } from '../packages/api/services/resultCorrection.js';
 
@@ -840,7 +841,17 @@ try {
   await expectConflict(() => reverseCard(), /سابقاً/);
 
   // A redo records again; the visit path writes the same journal.
-  await applyOfficeGoldenWarrantyCardDeliveryResult({ ...cardContext, submissionKey: randomUUID() }, cardBody, user, db);
+  await applyOfficeGoldenWarrantyCardDeliveryResult({ ...cardContext, submissionKey: randomUUID() }, {
+    ...cardBody, recipient_type: 'other', recipient_name: 'أخو الزبون',
+  } as any, user, db);
+  // D19: the recipient is in the journal, not only in the notes.
+  const { rows: [cardRecipient] } = await db.query(
+    `SELECT e.payload->'recipient' AS recipient, r.closing_notes FROM task_result_effects e
+       JOIN visit_task_results r ON r.id = e.visit_task_result_id
+      WHERE r.open_task_id = $1 AND r.reverted_at IS NULL AND e.effect_type = 'golden_warranty_card_delivery'`, [cardTask],
+  );
+  assert.deepEqual(cardRecipient.recipient, { type: 'other', name: 'أخو الزبون' });
+  assert.equal(cardRecipient.closing_notes, 'تم تسليم الكرت إلى: أخو الزبون');
   await reverseOfficeGoldenCardDelivery(db, cardTask, {
     resultId: Number((await db.query(
       `SELECT id FROM visit_task_results WHERE open_task_id = $1 AND reverted_at IS NULL AND execution_channel = 'office'`, [cardTask],
@@ -991,9 +1002,27 @@ try {
   // A redo activates a new warranty on the same device.
   const redoOffer = await applyOfficeGoldenWarrantyOfferResult({ ...offerContext, submissionKey: randomUUID() }, offerBody as any, user, db);
   assert.notEqual(Number(redoOffer.createdWarrantyIds[0]), offerWarranty);
+  // D19: the correction reads the terms back from the warranty it created.
+  const offerForm = await describeResultCorrection(db, offerTask, Number(redoOffer.visitTaskResultId), { visit: () => false, office: () => true });
+  const offerTerms = (offerForm.saved as any).warranties;
+  assert.equal(offerTerms.length, 1);
+  assert.deepEqual(
+    { id: offerTerms[0].warrantyId, months: offerTerms[0].months, value: offerTerms[0].totalValue, type: offerTerms[0].paymentType },
+    { id: Number(redoOffer.createdWarrantyIds[0]), months: 12, value: 300000, type: 'installment' },
+  );
+  assert.ok(offerTerms[0].startDate && offerTerms[0].endDate);
   console.log('PostgreSQL: office golden offer activation, refusals, resend, D15 blockers, money revert (discount + refund) and redo passed');
 
   // ── DEC-027 D9: device demo in the office, and its revert ─────────────────
+  await db.query(readFileSync('migrations/522_demo_offer_extension_reason.sql', 'utf8'));
+  const extensionReason = await id(
+    `INSERT INTO system_lists(category, value, is_active) VALUES ('device_demo_reschedule_reasons', 'probe_wait_salary', TRUE)
+     ON CONFLICT (category, value) DO UPDATE SET is_active = TRUE RETURNING id`,
+  );
+  const wrongListReason = await id(
+    `INSERT INTO system_lists(category, value, is_active) VALUES ('device_demo_cancellation_reasons', 'probe_wrong_list', TRUE)
+     ON CONFLICT (category, value) DO UPDATE SET is_active = TRUE RETURNING id`,
+  );
   await db.query('SET LOCAL session_replication_role = replica');
   await db.query(`INSERT INTO task_type_config
     (task_type, task_family, arabic_label, scheduling_pattern, window_basis, planning_window_days,
@@ -1020,12 +1049,17 @@ try {
       { open_task_pre_offer_id: preparedOffer, device_model_id: demoModel, offer_type: 'cash' as const, quantity: 1,
         total_amount: 4800000, currency: 'SYP', customer_response: 'accepted' as const, no_closing_reason: 'probe' },
       { device_model_id: demoModel, offer_type: 'installment' as const, quantity: 1, installment_months: 6,
-        total_amount: 6000000, currency: 'SYP', customer_response: 'extension_requested' as const, no_closing_reason: 'probe' },
+        total_amount: 6000000, currency: 'SYP', customer_response: 'extension_requested' as const, no_closing_reason: 'probe',
+        extension_reason_id: extensionReason },
     ],
   };
   await db.query('SAVEPOINT demo_refusals');
   await assert.rejects(applyOfficeDeviceDemoResult(demoContext, { final_decision: 'rescheduled', reason_code_id: 1, expected_date: '2030-01-01' } as any, user, db), { status: 400 });
   await assert.rejects(applyOfficeDeviceDemoResult({ ...demoContext, authorizeBranch: () => false }, demoBody as any, user, db), { status: 403 });
+  // An extension reason from another list is refused.
+  await assert.rejects(applyOfficeDeviceDemoResult(demoContext, {
+    ...demoBody, offers: [demoBody.offers[0], { ...demoBody.offers[1], extension_reason_id: wrongListReason }],
+  } as any, user, db), { status: 400 });
   await db.query('ROLLBACK TO SAVEPOINT demo_refusals');
 
   const demo = await applyOfficeDeviceDemoResult(demoContext, demoBody as any, user, db);
@@ -1039,6 +1073,13 @@ try {
   assert.ok(demoOffers[0].sale_reference_number, 'the accepted offer has a sale reference');
   const customerOfferIds = demoOffers.map((row: any) => Number(row.source_customer_pre_offer_id));
   assert.equal(customerOfferIds.every(Boolean), true);
+  const { rows: demoReasons } = await db.query(
+    'SELECT response_state, extension_reason_id FROM customer_device_pre_offers WHERE id = ANY($1::int[]) ORDER BY id', [customerOfferIds],
+  );
+  assert.deepEqual(demoReasons, [
+    { response_state: 'accepted', extension_reason_id: null },
+    { response_state: 'extension_requested', extension_reason_id: extensionReason },
+  ]);
   const { rows: [demoState] } = await db.query(
     `SELECT r.execution_channel, ot.status, e.payload->'visitTask' AS visit_effect,
             jsonb_array_length(e.payload->'customerOffers'->'createdIds') AS created
@@ -1644,9 +1685,21 @@ try {
   await applyDeviceRetrievalResult(retrieveA.attempt, { final_decision: 'retrieved_successfully', customer_acknowledged: true } as any, user, db);
   await disconnect(disconnectB.attempt);
   await applyDeviceRetrievalResult(retrieveB.attempt, { final_decision: 'retrieved_successfully', customer_acknowledged: true } as any, user, db);
-  await applyDeviceReturnResult(returnB.attempt, { final_decision: 'returned_successfully', customer_acknowledged: true } as any, user, db);
+  const returned = await applyDeviceReturnResult(returnB.attempt, {
+    final_decision: 'returned_successfully', customer_acknowledged: true, technical_notes: 'رُكّب في الورشة',
+  } as any, user, db);
+  const { rows: [returnNotes] } = await db.query(
+    'SELECT closing_notes FROM visit_task_results WHERE id = $1', [returned.visitTaskResultId],
+  );
+  assert.equal(returnNotes.closing_notes, 'رُكّب في الورشة', 'the return note is the result note too');
   await disconnect(disconnectC.attempt);
-  await applyDeviceTransferResult(transferC.attempt, { final_decision: 'transferred_successfully', customer_acknowledged: true } as any, user, db);
+  const transferred = await applyDeviceTransferResult(transferC.attempt, {
+    final_decision: 'transferred_successfully', customer_acknowledged: true, technical_notes: 'نُقل للعنوان الجديد',
+  } as any, user, db);
+  const { rows: [transferNotes] } = await db.query(
+    'SELECT closing_notes FROM visit_task_results WHERE id = $1', [transferred.visitTaskResultId],
+  );
+  assert.equal(transferNotes.closing_notes, 'نُقل للعنوان الجديد', 'the transfer note is the result note too');
   await disconnect(disconnectD.attempt);
   await applyDeviceTransferResult(transferD.attempt, {
     final_decision: 'transferred_successfully', customer_acknowledged: true, target_customer_acknowledged: true,
@@ -1737,8 +1790,13 @@ try {
   await db.query('ROLLBACK');
   // Owner decision 2026-12-02: revert / correction reasons come from lists (migr 521).
   await db.query(readFileSync('migrations/521_result_reason_lists.sql', 'utf8'));
+  await db.query(readFileSync('migrations/522_demo_offer_extension_reason.sql', 'utf8'));
+  // Owner decision 2026-12-03: the maintenance attempt journal (migr 523).
+  const { rows: [has523] } = await db.query("SELECT to_regclass('public.maintenance_attempt_snapshots') IS NOT NULL AS ok");
+  if (!has523.ok) await db.query(readFileSync('migrations/523_maintenance_attempt_snapshots.sql', 'utf8'));
   await verifyOfficeCollectionHttp(db);
   await verifyVisitEditHttp(db);
+  await verifyMaintenanceEditHttp(db);
 } finally {
   try {
     await db.query('ROLLBACK');

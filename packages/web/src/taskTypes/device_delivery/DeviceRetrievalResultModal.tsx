@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
-import { CorrectionNotice, saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
+import { CorrectionNotice, saveCorrection, type DetailCorrection, savedFollowUp } from '../../components/tasks/ResultCorrectionMode';
 
 type RetrievalDecision =
   | 'retrieved_successfully'
@@ -59,7 +59,7 @@ export default function DeviceRetrievalResultModal({
   const showClosingNotes = correcting && savedNotes !== '' && !notesLinked;
   const [closingNotes, setClosingNotes] = useState(correction?.fields.notes ?? '');
   const [expectedDate, setExpectedDate] = useState<string>(() => (saved?.rescheduled_at ? String(saved.rescheduled_at).slice(0, 10) : ''));
-  const [expectedTime, setExpectedTime] = useState('');
+  const [expectedTime, setExpectedTime] = useState(() => savedFollowUp(correction).time);
   const [refusalReasonId, setRefusalReasonId] = useState('');
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);
