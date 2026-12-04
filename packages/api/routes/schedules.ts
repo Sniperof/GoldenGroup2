@@ -54,7 +54,9 @@ router.param('date', (req, res, next, value) => {
 
 // Branch-isolation for the shared global day_schedules row (GAP-DS-005). A
 // team's owning branch is DERIVED from its lead employee (employees.branch_id).
-// A non-GLOBAL viewer must not see other branches' teams: they come back as
+// It stays put because a branch transfer is refused while the employee sits in
+// a team of today or a later day (F7, transferEmployeeBranch). A non-GLOBAL
+// viewer must not see other branches' teams: they come back as
 // `{ key, locked: true }` placeholders. Since DEC-026 phase 2 every team has an
 // explicit key, so placeholders no longer hold array positions; the save
 // restores foreign teams from the stored row by key (mergeScheduledTeams).
@@ -93,15 +95,19 @@ async function resolveTeamVisibility(
       [leadIds],
     );
     rows.forEach(r => {
-      branchByEmployee.set(Number(r.id), Number(r.branchId));
+      if (r.branchId != null) branchByEmployee.set(Number(r.id), Number(r.branchId));
       if (typeof r.name === 'string' && r.name.trim()) nameByEmployee.set(Number(r.id), r.name.trim());
     });
   }
 
   const isVisible = (team: ResolvedTeam): boolean => {
     if (team.leadEmployeeId == null) return true; // no lead: nothing to leak
+    if (allowed == null) return true;
+    // F7: a lead whose row is gone or has no branch leaves the owner unknown.
+    // Such a team is locked for branch viewers, not open to every branch to
+    // see, edit or delete; only an unscoped GLOBAL viewer handles it.
     const ownerBranch = branchByEmployee.get(team.leadEmployeeId);
-    return allowed == null || ownerBranch == null || allowed.has(ownerBranch); // null owner-branch → permissive (GAP-DS-005)
+    return ownerBranch != null && allowed.has(ownerBranch);
   };
 
   return { isVisible, nameByEmployee };
@@ -187,7 +193,10 @@ async function loadScheduleEmployees(db: PoolClient, employeeIds: number[]): Pro
          ORDER BY u.id
          LIMIT 1) AS "roleId"
      FROM employees e
-     WHERE e.id = ANY($1::int[])`,
+     WHERE e.id = ANY($1::int[])
+     -- A branch transfer locks the employee row FOR UPDATE, then checks the
+     -- schedules (F7): this save and that transfer run one after the other.
+     FOR SHARE OF e`,
     [employeeIds],
   );
   return new Map(rows.map(row => [Number(row.id), {
