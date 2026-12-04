@@ -188,6 +188,12 @@ export async function closePlanningDayCycle(params: {
   try {
     await db.query('BEGIN');
     await lockPlanningDayMutation(db, params.branchId, params.date);
+    // DEC-028: new work for a team (booking, instant visit, task pull, crew
+    // change) holds the day's schedule row FOR SHARE before its closed-team
+    // check (holdDayAgainstPlanChanges). Locking it here, before any other
+    // row, makes the close wait for that work, or that work wait for the
+    // close, even when the team has no cycle row yet.
+    await db.query('SELECT 1 FROM day_schedules WHERE date = $1 FOR UPDATE', [params.date]);
 
     await db.query(
       `INSERT INTO planning_day_cycles (branch_id, planning_date, team_key, status)

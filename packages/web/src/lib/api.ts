@@ -2088,7 +2088,7 @@ export const api = {
       request<Array<{ visitId: string; scheduledTime: string | null; cancelledAt: string }>>(
         `/schedules/${date}/office-collection-notices`,
       ),
-    save: (date: string, data: { teams: Array<Partial<DayScheduleTeam> & Record<string, unknown>> }) => request<DaySchedule>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
+    save: (date: string, data: { teams: Array<Partial<DayScheduleTeam> & Record<string, unknown>>; revision?: string }) => request<DaySchedule>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
     // DEC-028 D3: who may move to a new team now, and why not (computed, never stored).
     teamMoves: (date: string) => request<TeamMovesView>(`/schedules/${date}/team-moves`),
   },

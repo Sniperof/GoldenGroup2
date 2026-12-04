@@ -6,7 +6,7 @@ import { resolveListAccessScope } from '../services/authorizationService.js';
 import type { AuthContext, AuthUser } from '@golden-crm/shared';
 import { lockPlanningScheduleMutation } from '../services/planningTaskCuration.js';
 import { mergeScheduledTeams } from '../services/scheduleSlotMerge.js';
-import { isPastPlanningDay, PAST_DAY_LOCKED_RESPONSE } from '../services/planningPastDayLock.js';
+import { isCalendarDate, isPastPlanningDay, PAST_DAY_LOCKED_RESPONSE } from '../services/planningPastDayLock.js';
 import { loadOfficeCollectionPlanningNotices } from '../services/officeCollectionPlanningNotices.js';
 import {
   loadResolvedTeams,
@@ -15,6 +15,7 @@ import {
   nextTeamKey,
   normalizeJoinedAt,
   resolveTeam,
+  scheduleRevision,
   serializeScheduledTeams,
   teamDisplayLabel,
   teamIdentity,
@@ -43,7 +44,7 @@ const router = Router();
 // `:date` is a calendar day. A malformed value used to reach the DB and come
 // back as a 500; reject it up front for every /:date route.
 router.param('date', (req, res, next, value) => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
+  if (!isCalendarDate(value)) {
     res.status(400).json({ error: 'صيغة التاريخ غير صالحة (YYYY-MM-DD)' });
     return;
   }
@@ -62,7 +63,13 @@ type ResolvedVisibility = {
   nameByEmployee: Map<number, string>;
 };
 
-async function resolveTeamVisibility(authContext: AuthContext, teams: ResolvedTeam[]): Promise<ResolvedVisibility> {
+async function resolveTeamVisibility(
+  authContext: AuthContext,
+  teams: ResolvedTeam[],
+  // Inside the save, its own connection: it holds the day row FOR UPDATE, and
+  // bookings waiting on that row hold pool clients of their own.
+  db: { query: PoolClient["query"] } = pool,
+): Promise<ResolvedVisibility> {
   // The selected branch (the branch switcher → actingBranchId) narrows the view
   // to that branch for everyone, GLOBAL or branch-scoped: the save validates
   // members against the acting branch only (PL-R005), so a team of another
@@ -80,7 +87,7 @@ async function resolveTeamVisibility(authContext: AuthContext, teams: ResolvedTe
   const branchByEmployee = new Map<number, number>();
   const nameByEmployee = new Map<number, string>();
   if (leadIds.length > 0) {
-    const { rows } = await pool.query<{ id: number; branchId: number; name: string }>(
+    const { rows } = await db.query<{ id: number; branchId: number; name: string }>(
       'SELECT id, branch_id AS "branchId", name FROM employees WHERE id = ANY($1::int[])',
       [leadIds],
     );
@@ -101,8 +108,26 @@ async function resolveTeamVisibility(authContext: AuthContext, teams: ResolvedTe
 
 async function scopeScheduleForViewer(authContext: AuthContext, date: string, teams: ResolvedTeam[]) {
   const { isVisible, nameByEmployee } = await resolveTeamVisibility(authContext, teams);
+  const visible = teams.filter(isVisible);
+  // The screen names people from the schedule pool, which leaves out anyone
+  // inactive, without the appear permission, or of a type the branch disabled.
+  const memberIds = [...new Set(visible.flatMap(team => Object.values(team.members).flat()))];
+  const memberNames: Record<string, string> = {};
+  if (memberIds.length > 0) {
+    const { rows } = await pool.query<{ id: number; name: string | null }>(
+      'SELECT id, name FROM employees WHERE id = ANY($1::int[])',
+      [memberIds],
+    );
+    rows.forEach(r => { if (typeof r.name === 'string' && r.name.trim()) memberNames[String(r.id)] = r.name.trim(); });
+  }
+  // A stored team keeps a type that was deactivated since; the screen's
+  // catalog lists active types only, so send the definitions the day uses.
+  const teamTypes = [...new Map(visible.filter(team => team.type).map(team => [team.teamType, team.type!])).values()];
   return {
     date,
+    revision: scheduleRevision(visible),
+    memberNames,
+    teamTypes,
     teams: teams.map(team => {
       if (!isVisible(team)) return { key: team.key, locked: true as const };
       const leadName = team.leadEmployeeId != null ? nameByEmployee.get(team.leadEmployeeId) ?? null : null;
@@ -136,9 +161,9 @@ async function loadUsedTeamKeys(db: PoolClient, date: string): Promise<string[]>
   return rows.map(r => r.key).filter(Boolean);
 }
 
-async function loadScheduleEmployees(employeeIds: number[]): Promise<Map<number, ScheduleEmployeeInfo>> {
+async function loadScheduleEmployees(db: PoolClient, employeeIds: number[]): Promise<Map<number, ScheduleEmployeeInfo>> {
   if (employeeIds.length === 0) return new Map();
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `SELECT
        e.id,
        e.name,
@@ -249,15 +274,18 @@ router.get('/:date/team-moves', requirePermission('planning.manage'), async (req
   const authContext = await getOrBuildAuthContext(req as Request & { user: AuthUser });
   const date = String(req.params.date);
   const teams = await loadResolvedTeams(pool, date);
-  const { isVisible } = await resolveTeamVisibility(authContext, teams);
+  const { isVisible, nameByEmployee } = await resolveTeamVisibility(authContext, teams);
   const visible = teams.filter(isVisible);
   const employeeIds = [...new Set(visible.flatMap(team => team.memberEmployeeIds))];
   const facts = await loadTeamMoveFacts(pool, date, employeeIds);
+  const visibleKeys = new Set(visible.map(team => team.key));
+  // Named after the lead, as the cards are; a foreign team stays unnamed.
   const labelOf = (key: string) => {
     const team = teams.find(t => t.key === key);
-    return team ? teamDisplayLabel(team, null, team.type?.name) : key;
+    if (!team) return key;
+    const leadName = visibleKeys.has(key) && team.leadEmployeeId != null ? nameByEmployee.get(team.leadEmployeeId) : null;
+    return teamDisplayLabel(team, leadName, team.type?.name);
   };
-  const visibleKeys = new Set(visible.map(team => team.key));
   res.json({
     date,
     closedTeamKeys: [...facts.closedTeamKeys].filter(key => visibleKeys.has(key)),
@@ -340,22 +368,40 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
   try {
     await db.query('BEGIN');
     await lockPlanningScheduleMutation(db, scheduleDate);
+    // Catalog edits wait for this save and this save waits for them: a slot
+    // removed while a save validated against it would leave stored members
+    // under a slot that no longer exists (updateTeamType locks FOR UPDATE).
+    await db.query('SELECT id FROM team_types FOR SHARE');
 
     const catalog = await loadTeamTypeCatalog(db);
     const storedTeams = (await loadScheduledTeams(db, scheduleDate, { forUpdate: true }))
       .map(team => resolveTeam(team, catalog.get(team.teamType) ?? null));
+    const { isVisible } = await resolveTeamVisibility(authContext, storedTeams, db);
 
-    const usedKeys = new Set([...storedTeams.map(t => t.key), ...(await loadUsedTeamKeys(db, scheduleDate))]);
-    for (const entry of Array.isArray(req.body?.teams) ? req.body.teams : []) {
-      if (typeof entry?.key === 'string') usedKeys.add(entry.key);
+    // The editor's own teams must still be what the editor loaded: the payload
+    // is the full truth for them, so an outdated copy would drop a team saved
+    // meanwhile (a move included) or revert its members.
+    const clientRevision = typeof req.body?.revision === 'string' ? req.body.revision : null;
+    if (clientRevision != null && clientRevision !== scheduleRevision(storedTeams.filter(isVisible))) {
+      await db.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'تغيّر جدول هذا اليوم منذ فتحته (حفظه شخص آخر أو من نافذة أخرى). أعد تحميل الصفحة ثم أعد تعديلاتك.',
+        code: 'SCHEDULE_CHANGED',
+      });
     }
+
+    const storedKeys = new Set(storedTeams.map(t => t.key));
+    const usedKeys = new Set([...storedKeys, ...(await loadUsedTeamKeys(db, scheduleDate))]);
     let proposed: ScheduledTeam[];
     try {
+      // A key the day does not hold is a new team, and the server picks its
+      // key: a deleted team's key would take over its leftover per-key rows
+      // (routes, lists, closed cycle), possibly another branch's.
       proposed = parseScheduleTeams(req.body, () => {
         const key = nextTeamKey(usedKeys);
         usedKeys.add(key);
         return key;
-      });
+      }, key => storedKeys.has(key));
     } catch (err) {
       await db.query('ROLLBACK');
       if (err instanceof SchedulePayloadError) return res.status(400).json({ error: err.message });
@@ -366,7 +412,6 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
     // stored row; a payload that writes under a foreign key is rejected.
     let merged: ScheduledTeam[] = proposed;
     if (!privileged) {
-      const { isVisible } = await resolveTeamVisibility(authContext, storedTeams);
       const visibleKeys = new Set(storedTeams.filter(isVisible).map(t => t.key));
       const merge = mergeScheduledTeams(proposed, storedTeams, team => visibleKeys.has(team.key));
       if (merge.conflictKey) {
@@ -394,7 +439,7 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
 
     // Only the editor's own teams are validated; foreign teams are restored verbatim.
     const employeeIds = [...new Set(proposed.flatMap(t => Object.values(t.members).flat()))];
-    const employees = await loadScheduleEmployees(employeeIds);
+    const employees = await loadScheduleEmployees(db, employeeIds);
 
     // DEC-028: an employee may sit in several teams of the day only by moving
     // to a new team after the plan of the earlier ones ended — or, DEC-029, as
@@ -417,7 +462,10 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
           },
           teamLabel: key => {
             const team = merged.find(t => t.key === key);
-            return team ? teamDisplayLabel(team, null, catalog.get(team.teamType)?.name) : key;
+            if (!team) return key;
+            const type = catalog.get(team.teamType) ?? null;
+            const leadId = resolveTeam(team, type).leadEmployeeId;
+            return teamDisplayLabel(team, leadId != null ? employees.get(leadId)?.name : null, type?.name);
           },
           // DEC-029: caller slots may repeat across the day's teams.
           isCallerSlot: (teamType, slotKey) =>
@@ -449,7 +497,8 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
     });
     if ('error' in validation) {
       await db.query('ROLLBACK');
-      return res.status(400).json({ error: validation.error });
+      // teamIndex: position among the payload's own teams, as the cards are ordered.
+      return res.status(400).json({ error: validation.error, teamIndex: validation.teamIndex ?? null });
     }
 
     // A team bound to a work scope, an assignment or an exclusion for the day
@@ -511,6 +560,29 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
       }
     }
 
+    // A team with a visit still to run (booked, instant, pulled or moved in)
+    // cannot leave the day: the visit would point at a team that no longer
+    // exists and its crew could not start the next one.
+    const removedKeys = [...storedByKey.keys()].filter(key => !mergedByKey.has(key));
+    if (removedKeys.length > 0) {
+      const { rows: liveVisitRows } = await db.query<{ teamKey: string }>(
+        `SELECT DISTINCT COALESCE(NULLIF(reassigned_team_snapshot->>'teamKey', ''), team_snapshot->>'teamKey') AS "teamKey"
+           FROM field_visits
+          WHERE scheduled_date = $1::date
+            AND status IN ('scheduled', 'in_progress')
+            AND COALESCE(NULLIF(reassigned_team_snapshot->>'teamKey', ''), team_snapshot->>'teamKey') = ANY($2::text[])`,
+        [scheduleDate, removedKeys],
+      );
+      if (liveVisitRows.length > 0) {
+        await db.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'تعذّر الحفظ: لا يُحذف فريق لديه زيارات محجوزة أو جارية اليوم. انقل زياراته إلى فريق آخر أو ألغِها أولاً.',
+          code: 'TEAM_HAS_OPEN_VISITS',
+          teamKey: String(liveVisitRows[0].teamKey),
+        });
+      }
+    }
+
     const stored = serializeScheduledTeams(merged);
     await db.query(
       `INSERT INTO day_schedules (date, teams, solos) VALUES ($1, $2, $3)
@@ -519,7 +591,8 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
     );
     await db.query('COMMIT');
     // Re-scope the response so the saver doesn't receive other branches' identities back.
-    const saved = merged.map(team => resolveTeam(team, catalog.get(team.teamType) ?? null));
+    // The stored (normalized) form, so the revision sent back matches the next load.
+    const saved = stored.teams.map(team => resolveTeam(team, catalog.get(team.teamType) ?? null));
     return res.json(await scopeScheduleForViewer(authContext, scheduleDate, saved));
   } catch (error) {
     await db.query('ROLLBACK');

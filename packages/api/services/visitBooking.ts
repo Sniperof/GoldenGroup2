@@ -30,8 +30,9 @@ import {
 } from './daySchedule.js';
 import { refreshVisitType } from './visitClassification.js';
 import { loadClosedTeamKeys, pickCurrentTeamKey } from './teamMove.js';
-import { refuseNewWorkOnClosedTeam } from './closedTeamGuard.js';
+import { holdDayAgainstPlanChanges, refuseNewWorkOnClosedTeam } from './closedTeamGuard.js';
 import { resolveAssignmentOwningBranch } from '../policies/routeAssignmentPolicy.js';
+import { isCalendarDate, todayInDamascus } from './planningPastDayLock.js';
 import { syncContactTargetSiblingItems } from './taskListItemSync.js';
 
 export type VisitOriginType =
@@ -153,7 +154,7 @@ export async function assertD18(
   db: PoolClient,
   params: { scheduledDate: string; teamKey: string },
 ): Promise<void> {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = todayInDamascus();
   if (params.scheduledDate < todayIso) {
     throw new BookingError(
       400,
@@ -386,6 +387,12 @@ export async function bookVisit(input: BookVisitInput): Promise<BookVisitResult>
   try {
     await db.query('BEGIN');
 
+    // DEC-028: wait for (or hold off) a schedule save or «إنهاء الخطة» of this
+    // day before reading it or locking any task row, so every check below
+    // reads settled state and cannot deadlock with the close.
+    if (!isCalendarDate(input.scheduledDate)) throw new BookingError(400, 'تاريخ الحجز غير صالح.');
+    await holdDayAgainstPlanChanges(db, input.scheduledDate, input.teamKey);
+
     // 1. D18 triple guard
     await assertD18(db, {
       scheduledDate: input.scheduledDate,
@@ -410,6 +417,7 @@ export async function bookVisit(input: BookVisitInput): Promise<BookVisitResult>
 
     // 3. Resolve team snapshot + responsible user
     const teamInfo = await loadTeamSnapshot(db, input.scheduledDate, input.teamKey);
+    if (!teamInfo.teamSnapshot) throw new BookingError(409, `الفريق ${input.teamKey} لم يعد في جدول هذا اليوم. حدّث الصفحة واختر فريقاً.`);
     const responsibleHrUserId = await resolveHrUserId(db, teamInfo.responsibleEmployeeId);
 
     await assertTeamSlotAvailable(db, {
@@ -648,7 +656,8 @@ async function resolveInstantVisitContext(
   db: PoolClient,
   performedByUserId: number,
 ): Promise<InstantVisitContext> {
-  const today = new Date().toISOString().slice(0, 10);
+  // Damascus calendar day: the UTC date is still yesterday until 03:00 local.
+  const today = todayInDamascus();
   const { rows: userRows } = await db.query(
     `SELECT u.employee_id AS "employeeId", e.branch_id AS "branchId"
        FROM hr_users u
@@ -665,6 +674,8 @@ async function resolveInstantVisitContext(
     throw new BookingError(409, 'تعذّر تحديد فرعك من بيانات الموظف.');
   }
 
+  // DEC-028: settle against a schedule save or «إنهاء الخطة» before reading the day.
+  await holdDayAgainstPlanChanges(db, today);
   const teamKey = await findTeamKeyForUserToday(db, employeeId, today);
   if (!teamKey) {
     throw new BookingError(409, 'لا يمكنك بدء زيارة فورية اليوم لأنك غير مدرج ضمن جدول فريق فعّال.');
@@ -726,6 +737,7 @@ export async function createInstantVisit(input: CreateInstantVisitInput): Promis
 
     // 4. Team snapshot + responsible user.
     const teamInfo = await loadTeamSnapshot(db, today, teamKey);
+    if (!teamInfo.teamSnapshot) throw new BookingError(409, "فريقك لم يعد في جدول اليوم، فلا يمكن بدء زيارة فورية.");
     const responsibleHrUserId = await resolveHrUserId(db, teamInfo.responsibleEmployeeId);
 
     // 5. Client guards: exists, active, same branch.

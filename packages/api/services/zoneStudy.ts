@@ -49,23 +49,31 @@ function isFrozenDate(date: string, today: string): boolean {
 // ── Team resolution from day_schedules ───────────────────────────────────────
 async function resolveTeams(date: string, branchId: number): Promise<{ teams: ResolvedTeam[]; schedulePresent: boolean }> {
   // Zone study pulls the regular teams; the emergency type has no planned load (D31).
-  const scheduled = (await loadResolvedTeams(pool, date)).filter(team => !isEmergencyTeam(team));
+  const dayTeams = (await loadResolvedTeams(pool, date)).filter(team => !isEmergencyTeam(team));
+
+  // The day's row is shared by every branch: keep only this branch's teams,
+  // owned through their lead (GAP-DS-005), as the scheduler does.
+  const leadIds = [...new Set(dayTeams.map(team => team.leadEmployeeId).filter((id): id is number => id != null))];
+  const nameByEmployee = new Map<number, string>();
+  const branchByEmployee = new Map<number, number | null>();
+  if (leadIds.length > 0) {
+    const { rows: empRows } = await pool.query<{ id: number; name: string; branchId: number | null }>(
+      'SELECT id, name, branch_id AS "branchId" FROM employees WHERE id = ANY($1::int[])',
+      [leadIds],
+    );
+    empRows.forEach(r => {
+      nameByEmployee.set(Number(r.id), r.name);
+      branchByEmployee.set(Number(r.id), r.branchId == null ? null : Number(r.branchId));
+    });
+  }
+  const scheduled = dayTeams.filter(team =>
+    team.leadEmployeeId != null && branchByEmployee.get(team.leadEmployeeId) === Number(branchId));
   if (scheduled.length === 0) {
     return { teams: [], schedulePresent: false };
   }
 
   // Owner hr_user ids per team: the owning members (DEC-026 D4), no company accounts.
   const scopes = await Promise.all(scheduled.map(team => resolveTeamPlanningScopeForTeam(team, branchId)));
-
-  const leadIds = [...new Set(scheduled.map(team => team.leadEmployeeId).filter((id): id is number => id != null))];
-  const nameByEmployee = new Map<number, string>();
-  if (leadIds.length > 0) {
-    const { rows: empRows } = await pool.query<{ id: number; name: string }>(
-      'SELECT id, name FROM employees WHERE id = ANY($1::int[])',
-      [leadIds],
-    );
-    empRows.forEach(r => nameByEmployee.set(Number(r.id), r.name));
-  }
 
   const teams: ResolvedTeam[] = scheduled.map((team, index) => {
     const scope = scopes[index]!;

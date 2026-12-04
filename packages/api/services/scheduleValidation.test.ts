@@ -57,6 +57,26 @@ test('parse skips placeholders and gives new teams a fresh key', () => {
   ]);
 });
 
+test('parse gives a key the stored day does not hold a fresh one', () => {
+  let n = 9;
+  const teams = parseScheduleTeams({
+    teams: [
+      { key: 'team_0', teamType: 'standard', members: { supervisor: [10] } },
+      // A deleted team's key, or another branch's old one: not taken over.
+      { key: 'team_7', teamType: 'standard', members: { supervisor: [12] } },
+    ],
+  }, () => `team_${n++}`, key => key === 'team_0');
+  assert.deepEqual(teams.map(t => t.key), ['team_0', 'team_9']);
+});
+
+test('a validation failure names the team position', () => {
+  const result = validate([
+    { key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [11] } },
+    { key: 'team_1', teamType: 'standard', members: { supervisor: [10] } },
+  ]);
+  assert.equal('teamIndex' in result ? result.teamIndex : null, 1);
+});
+
 test('parse rejects malformed entries', () => {
   assert.throws(() => parseScheduleTeams({ teams: [{ members: {} }] }, () => 'team_0'), SchedulePayloadError);
   assert.throws(() => parseScheduleTeams({ teams: [{ key: 'x_1', teamType: 'standard' }] }, () => 'team_0'), SchedulePayloadError);

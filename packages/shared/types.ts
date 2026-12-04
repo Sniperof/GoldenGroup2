@@ -952,6 +952,12 @@ export type DayScheduleTeam = ScheduledTeamView | LockedTeamView;
 export interface DaySchedule {
     date?: string;
     teams: DayScheduleTeam[];
+    /** Fingerprint of the visible teams; sent back on save so an outdated copy is refused. */
+    revision?: string;
+    /** Names of the visible teams' members, for people outside the schedule pool. */
+    memberNames?: Record<string, string>;
+    /** The types the visible teams use, inactive ones included (a stored team keeps its type). */
+    teamTypes?: TeamTypeDef[];
 }
 
 export function isLockedTeam(team: DayScheduleTeam | null | undefined): team is LockedTeamView {

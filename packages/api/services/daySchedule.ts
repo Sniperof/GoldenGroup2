@@ -16,6 +16,7 @@
 // task-list ids expect, but they are explicit and never reused: removing a
 // team no longer shifts the others.
 
+import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import pool from '../db.js';
 import { listTeamTypes, type TeamType, type TeamTypeSlot } from './teamTypes.js';
@@ -259,6 +260,27 @@ export async function loadResolvedTeam(db: Queryable, date: string, key: string)
  * rows written before phase 2) together with its key. Null when there is no
  * team (removed, or a placeholder).
  */
+/**
+ * Fingerprint of a set of stored teams (type, members, join times). The
+ * scheduler loads it with the teams and sends it back on save, so a save made
+ * from an outdated copy (another planner, a second tab) is refused instead of
+ * silently dropping or reverting teams.
+ */
+export function scheduleRevision(teams: ScheduledTeam[]): string {
+  const canonical = [...teams]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(team => {
+      const members = normalizeMembers(team.members);
+      const joinedAt = normalizeJoinedAt(team.joinedAt, members) ?? {};
+      return [
+        team.key,
+        teamIdentity({ key: team.key, teamType: team.teamType, members }, team.key),
+        Object.keys(joinedAt).sort().map(id => [id, joinedAt[id]]),
+      ];
+    });
+  return createHash('sha1').update(JSON.stringify(canonical)).digest('hex').slice(0, 16);
+}
+
 export function teamIdentity(entry: unknown, key: string): string | null {
   if (!entry || typeof entry !== 'object' || (entry as any).locked === true) return null;
   let team: ScheduledTeam | null;

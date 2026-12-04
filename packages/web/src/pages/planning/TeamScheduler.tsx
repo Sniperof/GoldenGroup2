@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Calendar, Users, UserCheck, Plus, User, Save, X, PhoneCall, CheckCircle, AlertCircle, LayoutGrid, ArrowLeft } from '../../components/ui/icons';
@@ -10,7 +10,7 @@ import Modal from '../../components/ui/Modal';
 import Checkbox from '../../components/ui/Checkbox';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import { isLockedTeam } from '@golden-crm/shared';
-import type { DayScheduleTeam, Employee, ScheduledTeamView, TeamMovesView, TeamTypeDef, TeamTypeSlotDef } from '../../lib/types';
+import type { DaySchedule, DayScheduleTeam, Employee, ScheduledTeamView, TeamMovesView, TeamTypeDef, TeamTypeSlotDef } from '../../lib/types';
 
 // DEC-026: every team has a type (its slots and allowed tasks come from the
 // team types catalog) and an explicit key. Another branch's team arrives as
@@ -52,6 +52,16 @@ function toEditor(teams: DayScheduleTeam[]): EditorEntry[] {
     return teams.map(team => ({ ...team, localId: team.key || nextLocalId() } as EditorEntry));
 }
 
+/** Enter / Space on a clickable non-button element. */
+function onActivate(action: () => void) {
+    return (event: KeyboardEvent) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            action();
+        }
+    };
+}
+
 /** Local wall-clock time of an ISO stamp, e.g. 14:05. */
 function clockTime(iso: string): string {
     const d = new Date(iso);
@@ -70,6 +80,19 @@ export default function TeamScheduler() {
     const [loading, setLoading] = useState(true);
     const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
     const [saveError, setSaveError] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
+    // The card a save failure points at (server teamKey / teamIndex).
+    const [errorTeamId, setErrorTeamId] = useState<string | null>(null);
+    // From GET /schedules: names of members outside the pool, and the types the
+    // day uses (a stored team keeps a type deactivated since).
+    const [memberNames, setMemberNames] = useState<Record<string, string>>({});
+    const [dayTypes, setDayTypes] = useState<TeamTypeDef[]>([]);
+    // The revision of the loaded teams; a save from an outdated copy is refused.
+    const [revision, setRevision] = useState<string | null>(null);
+    // The day failed to load: saving the empty editor would delete the day's teams.
+    const [loadFailed, setLoadFailed] = useState(false);
+    // Every date/branch view gets a number; a late response of an older view is dropped.
+    const viewSeq = useRef(0);
     const [officeNotices, setOfficeNotices] = useState<Awaited<ReturnType<typeof api.schedules.officeCollectionNotices>>>([]);
     // DEC-028: computed move eligibility of today's scheduled employees.
     const [moves, setMoves] = useState<TeamMovesView | null>(null);
@@ -82,24 +105,45 @@ export default function TeamScheduler() {
     const branchId = useBranchContextStore(s => s.branchId);
 
     useEffect(() => {
-        api.employees.schedulePool().then((data: Employee[]) => setEmployees(data)).catch(() => setEmployees([]));
-        api.teamTypes.list().then(setCatalog).catch(() => setCatalog([]));
-        api.teamTypes.branch().then(r => setBranchTypeIds(r.teamTypeIds)).catch(() => setBranchTypeIds([]));
+        let active = true;
+        api.employees.schedulePool().then((data: Employee[]) => { if (active) setEmployees(data); }).catch(() => { if (active) setEmployees([]); });
+        api.teamTypes.list().then(data => { if (active) setCatalog(data); }).catch(() => { if (active) setCatalog([]); });
+        api.teamTypes.branch().then(r => { if (active) setBranchTypeIds(r.teamTypeIds); }).catch(() => { if (active) setBranchTypeIds([]); });
+        return () => { active = false; };
     }, [branchId]);
 
+    /** Show a schedule response, unless the view changed since it was asked for. */
+    function applySchedule(seq: number, data: DaySchedule | null) {
+        if (viewSeq.current !== seq) return;
+        setLoadFailed(data == null);
+        setTeams(toEditor(Array.isArray(data?.teams) ? data!.teams : []));
+        setMemberNames(data?.memberNames ?? {});
+        setDayTypes(Array.isArray(data?.teamTypes) ? data!.teamTypes : []);
+        setRevision(data?.revision ?? null);
+    }
+
     useEffect(() => {
+        // Keys repeat every day (team_0, team_1 …): another day's or branch's
+        // teams or closed keys must never show under this view, nor be saved to it.
+        const seq = ++viewSeq.current;
         setLoading(true);
+        setTeams([]);
+        setMoves(null);
+        setErrorTeamId(null);
+        setSaveError(null);
+        setSaveStatus('idle');
+        setSaving(false); // a save of the previous view is dropped when it returns
         api.schedules.get(date)
-            .then(data => setTeams(toEditor(Array.isArray(data?.teams) ? data.teams : [])))
-            .catch(() => setTeams([]))
-            .finally(() => setLoading(false));
-        loadMoves(date);
+            .then(data => applySchedule(seq, data))
+            .catch(() => applySchedule(seq, null))
+            .finally(() => { if (viewSeq.current === seq) setLoading(false); });
+        loadMoves(date, seq);
     }, [date, branchId]);
 
-    function loadMoves(day: string) {
+    function loadMoves(day: string, seq: number) {
         api.schedules.teamMoves(day)
-            .then(data => setMoves(data.date === day ? data : null))
-            .catch(() => setMoves(null));
+            .then(data => { if (viewSeq.current === seq) setMoves(data.date === day ? data : null); })
+            .catch(() => { if (viewSeq.current === seq) setMoves(null); });
     }
 
     useEffect(() => {
@@ -120,7 +164,10 @@ export default function TeamScheduler() {
         return () => { active = false; window.clearInterval(timer); };
     }, [date, branchId]);
 
-    const typeByKey = useMemo(() => new Map(catalog.map(type => [type.key, type])), [catalog]);
+    const typeByKey = useMemo(
+        () => new Map([...dayTypes, ...catalog].map(type => [type.key, type])),
+        [catalog, dayTypes],
+    );
     const addableTypes = useMemo(
         () => catalog.filter(type => type.isActive && branchTypeIds.includes(type.id)),
         [catalog, branchTypeIds],
@@ -207,6 +254,15 @@ export default function TeamScheduler() {
         }));
 
     const saveSchedule = async () => {
+        // One save at a time: a second click would send the new teams again
+        // without the keys the first save gave them.
+        if (saving || loadFailed) return;
+        const seq = viewSeq.current;
+        const ownOrder = ownTeams.map(t => t.localId);
+        setSaving(true);
+        setErrorTeamId(null);
+        setSaveError(null);
+        setSaveStatus('idle');
         try {
             // A new team has no key: the server gives it a fresh, never-used one.
             const payload = teams.map(t => {
@@ -217,22 +273,43 @@ export default function TeamScheduler() {
                     ? { teamType: team.teamType, members }
                     : { key: team.key, teamType: team.teamType, members };
             });
-            const saved = await api.schedules.save(date, { teams: payload });
-            setTeams(toEditor(Array.isArray(saved?.teams) ? saved.teams : []));
-            loadMoves(date);
+            const saved = await api.schedules.save(date, { teams: payload, ...(revision ? { revision } : {}) });
+            if (viewSeq.current !== seq) return; // the date or branch changed meanwhile
+            applySchedule(seq, saved);
+            loadMoves(date, seq);
             setSelectedSlot(null);
             setSaveStatus('success');
-            setSaveError(null);
-            setTimeout(() => setSaveStatus('idle'), 3000);
+            setTimeout(() => setSaveStatus(s => (s === 'success' ? 'idle' : s)), 3000);
         } catch (err: any) {
-            const msg = err?.response?.data?.error || err?.message || null;
-            setSaveError(msg);
+            if (viewSeq.current !== seq) return;
+            const data = err?.response?.data ?? {};
+            setSaveError(data.error || err?.message || null);
             setSaveStatus('error');
-            setTimeout(() => { setSaveStatus('idle'); setSaveError(null); }, 5000);
+            // Point at the card: a stored team by key, a new one by its position.
+            const byKey = typeof data.teamKey === 'string'
+                ? ownTeams.find(t => !t.isNew && t.key === data.teamKey)?.localId ?? null
+                : null;
+            const byIndex = Number.isInteger(data.teamIndex) ? ownOrder[data.teamIndex] ?? null : null;
+            setErrorTeamId(byKey ?? byIndex);
+        } finally {
+            if (viewSeq.current === seq) setSaving(false);
         }
     };
 
-    const empName = (id: number) => employeeById.get(id)?.name || `#${id}`;
+    const dismissError = () => {
+        setSaveStatus('idle');
+        setSaveError(null);
+        setErrorTeamId(null);
+    };
+
+    const empName = (id: number) => employeeById.get(id)?.name || memberNames[String(id)] || `#${id}`;
+
+    const avatarOf = (id: number, size: string) => {
+        const src = employeeById.get(id)?.avatar;
+        return src
+            ? <img src={src} alt="" className={`${size} rounded-full object-cover`} />
+            : <span className={`${size} rounded-full bg-slate-200 inline-flex items-center justify-center`}><User className="w-3 h-3 text-slate-400" /></span>;
+    };
 
     const teamTitle = (team: EditableTeam) => {
         const type = typeByKey.get(team.teamType);
@@ -248,11 +325,17 @@ export default function TeamScheduler() {
         return (
             <motion.div
                 key={e.id}
+                role="button"
+                tabIndex={selectedDef ? 0 : -1}
+                aria-disabled={!selectedDef || !enabled}
                 onClick={() => assignEmployee(e.id)}
-                className={`flex items-center gap-3 p-3 transition-all ${enabled ? 'cursor-pointer hover:bg-sky-50' : 'opacity-40 grayscale cursor-not-allowed'}`}
+                onKeyDown={onActivate(() => assignEmployee(e.id))}
+                className={`flex items-center gap-3 p-3 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${enabled ? 'cursor-pointer hover:bg-sky-50' : 'opacity-40 grayscale cursor-not-allowed'}`}
             >
                 <div className="relative">
-                    <img src={e.avatar} alt="" className="w-9 h-9 rounded-full border border-slate-100 object-cover" />
+                    {e.avatar
+                        ? <img src={e.avatar} alt="" className="w-9 h-9 rounded-full border border-slate-100 object-cover" />
+                        : <span className="w-9 h-9 rounded-full border border-slate-100 bg-slate-100 flex items-center justify-center"><User className="w-4 h-4 text-slate-400" /></span>}
                     <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-white bg-emerald-500"></span>
                 </div>
                 <div className="flex-1 min-w-0">
@@ -346,9 +429,15 @@ export default function TeamScheduler() {
                 <div className="h-8 w-px bg-slate-200" />
                 <div className="flex items-center gap-1.5 text-sm"><Users className="w-4 h-4 text-emerald-500" /><span className="text-slate-500">موظفون متاحون:</span><span className="text-slate-900 font-bold">{poolEmployees.length}</span></div>
                 <div className="mr-auto flex items-center gap-2">
+                    {loadFailed && <span role="alert" className="flex items-center gap-1 text-red-500 text-sm font-medium"><AlertCircle className="w-4 h-4" />تعذّر تحميل جدول هذا اليوم. أعد تحميل الصفحة قبل التعديل.</span>}
                     {saveStatus === 'success' && <span className="flex items-center gap-1 text-emerald-600 text-sm font-medium"><CheckCircle className="w-4 h-4" />تم الحفظ</span>}
-                    {saveStatus === 'error' && <span className="flex items-center gap-1 text-red-500 text-sm font-medium"><AlertCircle className="w-4 h-4" />{saveError || 'خطأ في الحفظ'}</span>}
-                    <button onClick={saveSchedule} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-lg transition-all"><Save className="w-4 h-4" /><span>حفظ الجدول</span></button>
+                    {saveStatus === 'error' && (
+                        <span role="alert" className="flex items-center gap-1 text-red-500 text-sm font-medium">
+                            <AlertCircle className="w-4 h-4 shrink-0" />{saveError || 'خطأ في الحفظ'}
+                            <IconButton icon={X} label="إخفاء الرسالة" size="sm" onClick={dismissError} />
+                        </span>
+                    )}
+                    <button type="button" onClick={saveSchedule} disabled={saving || loadFailed}className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-wait text-white px-4 py-2 rounded-lg text-sm font-bold shadow-lg transition-all"><Save className="w-4 h-4" /><span>{saving ? 'جارٍ الحفظ…' : 'حفظ الجدول'}</span></button>
                 </div>
             </div>
 
@@ -407,8 +496,9 @@ export default function TeamScheduler() {
                                 const theme = typeTheme(team.teamType);
                                 const title = teamTitle(team);
                                 const closed = isClosedTeam(team);
+                                const faulty = errorTeamId === team.localId;
                                 return (
-                                    <motion.div key={team.localId} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className={`bg-white rounded-xl shadow-sm border overflow-hidden ${theme.card}`}>
+                                    <motion.div key={team.localId} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className={`bg-white rounded-xl shadow-sm border overflow-hidden ${faulty ? 'border-red-400 ring-2 ring-red-200' : theme.card}`}>
                                         <div className={`p-3 border-b flex justify-between items-center ${theme.head}`}>
                                             <div className="flex items-center gap-2">
                                                 <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${theme.icon}`}>{team.teamType === EMERGENCY ? <AlertCircle className="w-4 h-4" /> : <Users className="w-4 h-4" />}</div>
@@ -418,6 +508,9 @@ export default function TeamScheduler() {
                                             </div>
                                             {!closed && <IconButton icon={X} label="حذف" variant="danger" size="sm" onClick={() => removeTeam(team.localId)} />}
                                         </div>
+                                        {faulty && saveError && (
+                                            <p className="px-4 py-2 text-xs font-medium text-red-600 bg-red-50 border-b border-red-100">{saveError}</p>
+                                        )}
                                         {!type ? (
                                             <p className="p-4 text-sm text-red-500">نوع الفريق «{team.teamType}» غير موجود في الكتالوج</p>
                                         ) : (
@@ -433,7 +526,16 @@ export default function TeamScheduler() {
                                                     return (
                                                         <div
                                                             key={slot.slotKey}
+                                                            role="button"
+                                                            tabIndex={closed ? -1 : 0}
+                                                            aria-pressed={isSelected}
+                                                            aria-disabled={closed}
+                                                            aria-label={`${slot.label}${ids.length > 0 ? `: ${ids.map(empName).join('، ')}` : ''}`}
                                                             onClick={() => { if (!closed) selectSlot(team.localId, slot.slotKey); }}
+                                                            onKeyDown={event => {
+                                                                if (event.target !== event.currentTarget) return; // a chip's own button
+                                                                onActivate(() => { if (!closed) selectSlot(team.localId, slot.slotKey); })(event);
+                                                            }}
                                                             className={`${wide ? 'col-span-2' : ''} p-3 rounded-lg border-2 transition-all ${closed ? 'cursor-default border-solid border-slate-200 bg-slate-50' : 'cursor-pointer'} ${closed ? '' : isSelected ? 'border-sky-500 bg-sky-50' : missing ? 'border-dashed border-red-300 hover:border-sky-300' : 'border-dashed border-slate-300 hover:border-sky-300'}`}
                                                         >
                                                             {ids.length > 0 ? (
@@ -442,7 +544,7 @@ export default function TeamScheduler() {
                                                                     <div className="flex flex-wrap gap-2">
                                                                         {ids.map(id => (
                                                                             <div key={id} className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-full pl-1.5 pr-3 py-1 shadow-sm">
-                                                                                <img src={employeeById.get(id)?.avatar || ''} alt="" className="w-5 h-5 rounded-full" />
+                                                                                {avatarOf(id, 'w-5 h-5')}
                                                                                 <span className="text-xs font-medium text-slate-700">{empName(id)}</span>
                                                                                 {memberBadge(team, id)}
                                                                                 {!closed && <IconButton icon={X} label="حذف" variant="danger" size="sm" className="ml-1" onClick={e => { e.stopPropagation(); unassign(team.localId, slot.slotKey, id); }} />}
