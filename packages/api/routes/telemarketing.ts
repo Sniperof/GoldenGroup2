@@ -8,8 +8,8 @@ import {
   loadDaySchedule,
   type TeamSlot,
   getTeamFromSchedule,
-  getTeamTelemarketerAccessEmployeeIds,
   isEmployeeSupervisorInTeam,
+  isEmployeeTelemarketerInTeam,
   canAccessTaskList,
   canGenerateForTeam,
   BRANCH_LEVEL_ACCESS_ROLES,
@@ -896,9 +896,10 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
         scopeDate = dateToCheck;
         const schedule = await loadDaySchedule(dateToCheck);
         if (schedule) {
+          // Only the teams the user leads or calls for; a team with no caller
+          // opens to nobody else (F15).
           for (const team of schedule.teams) {
-            const accessIds = await getTeamTelemarketerAccessEmployeeIds(team, branchId);
-            if (isEmployeeSupervisorInTeam(employeeId, team) || accessIds.includes(employeeId)) {
+            if (isEmployeeSupervisorInTeam(employeeId, team) || isEmployeeTelemarketerInTeam(employeeId, team)) {
               accessibleTeamKeys.push(team.key);
             }
           }
