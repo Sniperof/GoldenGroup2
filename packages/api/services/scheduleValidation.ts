@@ -2,7 +2,7 @@
 // (DEC-026 D3/D4). Pure: the route loads employees, branch types and the
 // stored row, this decides.
 
-import { TEAM_KEY_PATTERN, type ScheduledTeam, type TeamTypeCatalog } from './daySchedule.js';
+import { TEAM_KEY_PATTERN, teamIdentity, type ScheduledTeam, type TeamTypeCatalog } from './daySchedule.js';
 
 export interface ScheduleEmployeeInfo {
   id: number;
@@ -77,18 +77,52 @@ export function validateScheduledTeams(params: {
   employees: Map<number, ScheduleEmployeeInfo>;
   branchId: number;
   /**
-   * Employees allowed in more than one team of the day after a move checked by
-   * planTeamMoves (DEC-028). Never twice in the same team.
+   * Employees allowed in more than one team of the day, as checked by
+   * planTeamMoves: a move after the plan ended (DEC-028) or a caller serving
+   * several teams (DEC-029). Never twice in the same team.
    */
   repeatableEmployeeIds?: Set<number>;
+  /**
+   * The stored teams of the day. A stored team the save leaves unchanged is
+   * not re-validated, and in a changed team only members new to their slot are
+   * checked: rules that changed since the team was saved (an employee
+   * deactivated or moved, a role or permission edited, a type's slots edited)
+   * must not block every later save of the day, since a frozen or closed team
+   * can be neither fixed nor deleted. Duplicates are always checked.
+   */
+  storedTeams?: ScheduledTeam[];
 }): ScheduleValidationResult {
   const { teams, catalog, branchTeamTypes, storedTypeByKey, employees, branchId } = params;
   const repeatable = params.repeatableEmployeeIds ?? new Set<number>();
   const placedIn = new Map<number, { teamKey: string; label: string }>();
+  const storedByKey = new Map((params.storedTeams ?? []).map(team => [team.key, team]));
+
+  const place = (id: number, teamKey: string, label: string): ScheduleValidationResult | null => {
+    const previous = placedIn.get(id);
+    if (previous && (previous.teamKey === teamKey || !repeatable.has(id))) {
+      return fail(`لا يمكن تكرار الموظف #${id} في أكثر من خانة (${previous.label} و ${label})`);
+    }
+    placedIn.set(id, { teamKey, label });
+    return null;
+  };
 
   for (const [index, team] of teams.entries()) {
     const position = `الفريق ${index + 1}`;
     const type = catalog.get(team.teamType);
+    const stored = storedByKey.get(team.key);
+    const unchanged = stored != null && teamIdentity(stored, team.key) === teamIdentity(team, team.key);
+
+    if (unchanged) {
+      for (const [slotKey, ids] of Object.entries(team.members)) {
+        const slotLabel = type?.slots.find(slot => slot.slotKey === slotKey)?.label ?? slotKey;
+        for (const id of ids) {
+          const duplicate = place(id, team.key, `${position} (${slotLabel})`);
+          if (duplicate) return duplicate;
+        }
+      }
+      continue;
+    }
+
     if (!type) return fail(`${position}: نوع الفريق غير موجود`);
     const keepsStoredType = storedTypeByKey.get(team.key) === team.teamType;
     if (!keepsStoredType && (!type.isActive || !branchTeamTypes.has(type.key))) {
@@ -111,13 +145,11 @@ export function validateScheduledTeams(params: {
         return fail(`${position}: خانة ${slot.label} تقبل ${slot.maxMembers} أشخاص كحد أقصى`);
       }
 
+      const keptInSlot = new Set(stored?.teamType === team.teamType ? stored.members[slot.slotKey] ?? [] : []);
       for (const id of ids) {
-        const label = `${position} (${slot.label})`;
-        const previous = placedIn.get(id);
-        if (previous && (previous.teamKey === team.key || !repeatable.has(id))) {
-          return fail(`لا يمكن تكرار الموظف #${id} في أكثر من خانة (${previous.label} و ${label})`);
-        }
-        placedIn.set(id, { teamKey: team.key, label });
+        const duplicate = place(id, team.key, `${position} (${slot.label})`);
+        if (duplicate) return duplicate;
+        if (keptInSlot.has(id)) continue;
 
         const employee = employees.get(id);
         if (!employee) return fail(`الموظف #${id} غير موجود`);

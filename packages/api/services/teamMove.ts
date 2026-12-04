@@ -6,7 +6,7 @@
 // schedule save (to refuse) and by the scheduling screen (to show the reason).
 
 import type { PoolClient } from 'pg';
-import type { ScheduledTeam } from './daySchedule.js';
+import { teamIdentity, type ScheduledTeam } from './daySchedule.js';
 
 type Queryable = { query: PoolClient['query'] };
 
@@ -52,6 +52,28 @@ export function decideTeamMove(employeeId: number, teamKeys: string[], facts: Te
   const visitIds = facts.openVisitIdsByEmployee.get(employeeId) ?? [];
   if (visitIds.length > 0) blocks.push({ code: 'OPEN_VISITS', visitIds });
   return { employeeId, teamKeys, eligible: blocks.length === 0, blocks };
+}
+
+/**
+ * A team whose plan ended keeps its type and members for the rest of the day
+ * (DEC-028 D1, D5): nobody leaves it, nobody joins it, and it is not deleted.
+ * An employee moves by being added to a new team while staying in this one.
+ * Closing the plan releases the team's assigned tasks, so the usual freeze
+ * (work scope / assignment / exclusion) often no longer holds it; this does.
+ * Returns the key of the first closed team the save would change, or null.
+ */
+export function findChangedClosedTeam(
+  stored: ScheduledTeam[],
+  merged: ScheduledTeam[],
+  closedTeamKeys: Set<string>,
+): string | null {
+  const mergedByKey = new Map(merged.map(team => [team.key, team]));
+  for (const team of stored) {
+    if (!closedTeamKeys.has(team.key)) continue;
+    const after = mergedByKey.get(team.key);
+    if (!after || teamIdentity(after, team.key) !== teamIdentity(team, team.key)) return team.key;
+  }
+  return null;
 }
 
 /** Team keys of the day whose plan has ended (planning_day_cycles closed). */
@@ -119,10 +141,34 @@ export type TeamMovePlan =
   | { ok: false; employeeId: number; error: string };
 
 /**
+ * True when every place the employee holds in the day's teams is a caller slot.
+ * Such an employee may serve the caller slots of several teams at once: callers
+ * never go on visits and never own clients, so nothing in the field collides.
+ */
+export function isCallerOnly(
+  teams: ScheduledTeam[],
+  employeeId: number,
+  isCallerSlot: (teamType: string, slotKey: string) => boolean,
+): boolean {
+  let placed = false;
+  for (const team of teams) {
+    for (const [slotKey, ids] of Object.entries(team.members)) {
+      if (!ids.includes(employeeId)) continue;
+      if (!isCallerSlot(team.teamType, slotKey)) return false;
+      placed = true;
+    }
+  }
+  return placed;
+}
+
+/**
  * Check every employee who sits in more than one team of the day after the
  * save (D1, D2, D8). Exactly one of their teams may be open (plan not ended),
  * and a team they newly join must be that open one, joined while they were
  * eligible. An employee already placed in a team keeps that placement.
+ *
+ * An employee who holds caller slots only may sit in several open teams; that
+ * is not a move (no join time), but a team whose plan ended takes no new caller.
  */
 export function planTeamMoves(params: {
   merged: ScheduledTeam[];
@@ -130,8 +176,10 @@ export function planTeamMoves(params: {
   facts: TeamMoveFacts;
   employeeName: (id: number) => string;
   teamLabel: (key: string) => string;
+  isCallerSlot?: (teamType: string, slotKey: string) => boolean;
 }): TeamMovePlan {
   const { merged, stored, facts, employeeName, teamLabel } = params;
+  const isCallerSlot = params.isCallerSlot ?? (() => false);
   const storedByKey = new Map(stored.map(team => [team.key, team]));
   const inStoredTeam = (teamKey: string, employeeId: number) =>
     Object.values(storedByKey.get(teamKey)?.members ?? {}).some(ids => ids.includes(employeeId));
@@ -144,6 +192,15 @@ export function planTeamMoves(params: {
     const teamKeys = teamKeysOfEmployee(merged, employeeId);
     if (teamKeys.length < 2) continue;
     const who = employeeName(employeeId);
+
+    if (isCallerOnly(merged, employeeId, isCallerSlot)) {
+      const closedNew = teamKeys.find(key => facts.closedTeamKeys.has(key) && !inStoredTeam(key, employeeId));
+      if (closedNew) {
+        return { ok: false, employeeId, error: `لا يمكن إضافة ${who} إلى ${teamLabel(closedNew)} لأن خطته انتهت` };
+      }
+      repeatableEmployeeIds.add(employeeId);
+      continue;
+    }
 
     const openKeys = teamKeys.filter(key => !facts.closedTeamKeys.has(key));
     if (openKeys.length > 1) {

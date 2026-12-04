@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decideTeamMove, planTeamMoves, teamKeysOfEmployee, type TeamMoveFacts } from './teamMove.js';
+import { decideTeamMove, findChangedClosedTeam, isCallerOnly, planTeamMoves, teamKeysOfEmployee, type TeamMoveFacts } from './teamMove.js';
 import type { ScheduledTeam } from './daySchedule.js';
 
 const facts = (closed: string[], openVisits: Array<[number, number[]]> = []): TeamMoveFacts => ({
@@ -74,4 +74,52 @@ test('D4: employees who moved in are read from the team join times', async () =>
   const { movedInEmployeeIds } = await import('./teamPlanningScope.js');
   assert.deepEqual(movedInEmployeeIds({ joinedAt: { '11': '2026-12-03T12:00:00.000Z' } }), [11]);
   assert.deepEqual(movedInEmployeeIds({}), []);
+});
+
+test('a team whose plan ended keeps its type and members for the day', () => {
+  const closed = new Set(['team_0']);
+  const a = team('team_0', { supervisor: [10], technician: [11] });
+  const open = team('team_1', { supervisor: [12] });
+  // unchanged (member order and join times do not count), or only open teams changed
+  assert.equal(findChangedClosedTeam([a, open], [team('team_0', { technician: [11], supervisor: [10] }), team('team_1', { supervisor: [13] })], closed), null);
+  assert.equal(findChangedClosedTeam([a], [{ ...a, joinedAt: { '10': '2026-12-04T08:00:00Z' } }], closed), null);
+  // a member removed, a member added, the type changed, or the team deleted
+  assert.equal(findChangedClosedTeam([a], [team('team_0', { supervisor: [10] })], closed), 'team_0');
+  assert.equal(findChangedClosedTeam([a], [team('team_0', { supervisor: [10], technician: [11], telemarketers: [20] })], closed), 'team_0');
+  assert.equal(findChangedClosedTeam([a], [{ ...a, teamType: 'emergency' }], closed), 'team_0');
+  assert.equal(findChangedClosedTeam([a, open], [open], closed), 'team_0');
+});
+
+// DEC-029: a caller may serve the caller slots of several teams of the day.
+const callerSlot = (_type: string, slotKey: string) => slotKey === 'telemarketers';
+const planWithCallers = (merged: ScheduledTeam[], stored: ScheduledTeam[], f: TeamMoveFacts) =>
+  planTeamMoves({ merged, stored, facts: f, employeeName: id => `#${id}`, teamLabel: key => key, isCallerSlot: callerSlot });
+
+test('DEC-029: a caller sits in the caller slots of two open teams without a move', () => {
+  const a = team('team_0', { supervisor: [10], technician: [11], telemarketers: [20] });
+  const b = team('team_1', { supervisor: [12], technician: [13], telemarketers: [20, 21] });
+  const result = planWithCallers([a, b], [a], facts([]));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual([...result.repeatableEmployeeIds], [20]);
+  assert.deepEqual(result.joins, [], 'serving several teams is not a move');
+  assert.equal(isCallerOnly([a, b], 20, callerSlot), true);
+});
+
+test('DEC-029: a team whose plan ended takes no new caller', () => {
+  const a = team('team_0', { supervisor: [10], technician: [11], telemarketers: [20] });
+  const b = team('team_1', { supervisor: [12], technician: [13] });
+  const bWithCaller = team('team_1', { supervisor: [12], technician: [13], telemarketers: [20] });
+  const result = planWithCallers([a, bWithCaller], [a, b], facts(['team_1']));
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /خطته انتهت/);
+});
+
+test('DEC-029: a caller who also takes a field slot follows the move rules', () => {
+  const a = team('team_0', { supervisor: [10], technician: [11], telemarketers: [20] });
+  const b = team('team_1', { supervisor: [20] });
+  assert.equal(isCallerOnly([a, b], 20, callerSlot), false);
+  const result = planWithCallers([a, b], [a], facts([]));
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /فريق واحد لم تنتهِ خطته/);
 });

@@ -21,10 +21,12 @@ import {
 import type { TeamType } from './teamTypes.js';
 import { buildVisitTeamSnapshot } from './visitBooking.js';
 import {
+  isEmergencyOnly,
   loadVisitTaskTypes,
   refuseIncomingMembersFromClosedTeams,
   refuseNewWorkOnClosedTeam,
 } from './closedTeamGuard.js';
+import { loadClosedTeamKeys } from './teamMove.js';
 import {
   CrewValidationError,
   buildRequestedCrew,
@@ -238,11 +240,29 @@ export async function getTeamReassignmentOptions(visitId: number) {
     .filter(e => acceptedRoles.has(Number(e.role_id)));
   const busy = await findBusyEmployees(pool, visit, employees.map((e) => e.id));
 
-  // Shortcut (D2): the day's teams of the same type as this visit.
+  // Shortcut (D2): the day's teams of the same type as this visit, of the
+  // visit's branch only (a team's branch is its lead's branch; the schedule is
+  // global, GAP-DS-005), and without teams whose plan ended unless the visit is
+  // emergency maintenance only (DEC-028 D5/D6) — the save would refuse them.
   const dayTeams: Array<{ teamKey: string; label: string; slots: CrewSlots }> = [];
   if (visit.scheduled_date) {
-    for (const team of await loadResolvedTeams(pool, visit.scheduled_date)) {
-      if (team.teamType !== type.key) continue;
+    const date = String(visit.scheduled_date).slice(0, 10);
+    const dayTeamsOfType = (await loadResolvedTeams(pool, date)).filter(team => team.teamType === type.key);
+    const leadIds = [...new Set(dayTeamsOfType.map(team => team.leadEmployeeId).filter((id): id is number => id != null))];
+    const branchByLead = new Map<number, number>();
+    if (leadIds.length > 0) {
+      const { rows: leadRows } = await pool.query(
+        'SELECT id, branch_id FROM employees WHERE id = ANY($1::int[])',
+        [leadIds],
+      );
+      leadRows.forEach((r: any) => branchByLead.set(Number(r.id), Number(r.branch_id)));
+    }
+    const closedKeys = isEmergencyOnly(await loadVisitTaskTypes(pool, visit.id))
+      ? new Set<string>()
+      : await loadClosedTeamKeys(pool, date);
+    for (const team of dayTeamsOfType) {
+      if (team.leadEmployeeId == null || branchByLead.get(team.leadEmployeeId) !== Number(visit.branch_id)) continue;
+      if (closedKeys.has(team.key)) continue;
       const crew: CrewSlots = {};
       for (const slot of slots) if (team.members[slot.slotKey]?.length) crew[slot.slotKey] = team.members[slot.slotKey]!;
       dayTeams.push({ teamKey: team.key, label: teamDisplayLabel(team, null, type.name), slots: crew });

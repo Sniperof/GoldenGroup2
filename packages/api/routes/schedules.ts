@@ -29,6 +29,8 @@ import {
 } from '../services/scheduleValidation.js';
 import {
   decideTeamMove,
+  findChangedClosedTeam,
+  loadClosedTeamKeys,
   loadTeamMoveFacts,
   planTeamMoves,
   teamKeysOfEmployee,
@@ -61,16 +63,18 @@ type ResolvedVisibility = {
 };
 
 async function resolveTeamVisibility(authContext: AuthContext, teams: ResolvedTeam[]): Promise<ResolvedVisibility> {
-  // GLOBAL / super-admin: a specific selected branch (the branch switcher →
-  // actingBranchId) narrows the view to that branch; "all branches" (no selection)
-  // shows every branch's teams unredacted. Branch-scoped viewers always see only
-  // their own branches.
+  // The selected branch (the branch switcher → actingBranchId) narrows the view
+  // to that branch for everyone, GLOBAL or branch-scoped: the save validates
+  // members against the acting branch only (PL-R005), so a team of another
+  // assigned branch shown as editable could never be saved and, left out of the
+  // payload, would be deleted. With no selection, GLOBAL / super-admin see every
+  // branch unredacted and branch-scoped viewers see their own branches.
   const plan = resolveListAccessScope(authContext, 'routes.assign.view');
   const isGlobal = authContext.isSuperAdmin || plan.scope === 'GLOBAL';
   const actingBranchId = authContext.actingBranchId ?? null;
-  const allowed: Set<number> | null = isGlobal
-    ? (actingBranchId == null ? null : new Set([actingBranchId]))
-    : new Set(authContext.allowedBranchIds);
+  const allowed: Set<number> | null = actingBranchId != null
+    ? new Set([actingBranchId])
+    : (isGlobal ? null : new Set(authContext.allowedBranchIds));
 
   const leadIds = [...new Set(teams.map(team => team.leadEmployeeId).filter((id): id is number => id != null))];
   const branchByEmployee = new Map<number, number>();
@@ -376,12 +380,25 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
       merged = merge.merged;
     }
 
+    // DEC-028 D1/D5: a team whose plan ended («إنهاء الخطة») is fixed for the day.
+    const closedTeamKeys = await loadClosedTeamKeys(db, scheduleDate);
+    const changedClosedKey = findChangedClosedTeam(storedTeams, merged, closedTeamKeys);
+    if (changedClosedKey) {
+      await db.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'تعذّر الحفظ: خطة هذا الفريق انتهت، فلا يتغيّر نوعه ولا أعضاؤه ولا يُحذف. لنقل موظف منه أضِفه إلى فريق جديد.',
+        code: 'TEAM_PLAN_CLOSED',
+        teamKey: changedClosedKey,
+      });
+    }
+
     // Only the editor's own teams are validated; foreign teams are restored verbatim.
     const employeeIds = [...new Set(proposed.flatMap(t => Object.values(t.members).flat()))];
     const employees = await loadScheduleEmployees(employeeIds);
 
     // DEC-028: an employee may sit in several teams of the day only by moving
-    // to a new team after the plan of the earlier ones ended.
+    // to a new team after the plan of the earlier ones ended — or, DEC-029, as
+    // a caller serving the caller slots of several teams.
     const storedByKeyForMoves = new Map(storedTeams.map(t => [t.key, t]));
     const placements = new Map<number, number>();
     for (const team of merged) {
@@ -402,6 +419,9 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
             const team = merged.find(t => t.key === key);
             return team ? teamDisplayLabel(team, null, catalog.get(team.teamType)?.name) : key;
           },
+          // DEC-029: caller slots may repeat across the day's teams.
+          isCallerSlot: (teamType, slotKey) =>
+            catalog.get(teamType)?.slots.find(s => s.slotKey === slotKey)?.slotFunction === 'caller',
         });
     if (movePlan.ok === false) {
       await db.query('ROLLBACK');
@@ -425,6 +445,7 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
       employees,
       branchId: Number(branchId),
       repeatableEmployeeIds: movePlan.repeatableEmployeeIds,
+      storedTeams,
     });
     if ('error' in validation) {
       await db.query('ROLLBACK');

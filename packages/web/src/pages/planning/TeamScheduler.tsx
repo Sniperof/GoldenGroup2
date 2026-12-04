@@ -137,17 +137,35 @@ export default function TeamScheduler() {
     const moveById = new Map((moves?.employees ?? []).map(m => [m.employeeId, m]));
     const teamsOf = (empId: number) => ownTeams.filter(t => Object.values(t.members).some(ids => ids.includes(empId)));
     const inOpenTeam = (empId: number) => teamsOf(empId).some(t => !isClosedTeam(t));
-    // Scheduled employees who may move now and have not been placed in an open team yet.
-    const moverEmployees = employees.filter(e =>
-        assignedIds.has(e.id) && e.status === 'active' && moveById.get(e.id)?.eligible === true && !inOpenTeam(e.id));
+    const isCallerSlotOf = (team: EditableTeam, slotKey: string) =>
+        typeByKey.get(team.teamType)?.slots.find(s => s.slotKey === slotKey)?.slotFunction === 'caller';
+    // DEC-029: someone holding caller slots only may serve the callers of several teams.
+    const isCallerOnly = (empId: number) => {
+        const places = ownTeams.flatMap(t => Object.entries(t.members).filter(([, ids]) => ids.includes(empId)).map(([slotKey]) => ({ t, slotKey })));
+        return places.length > 0 && places.every(p => isCallerSlotOf(p.t, p.slotKey));
+    };
 
     const selected = selectedSlot ? ownTeams.find(t => t.localId === selectedSlot.localId) : null;
     const selectedDef = selected ? typeByKey.get(selected.teamType)?.slots.find(s => s.slotKey === selectedSlot!.slotKey) ?? null : null;
+    const callerSlotSelected = selectedDef?.slotFunction === 'caller' && selected != null && !isClosedTeam(selected);
+    // Callers already in other teams, offered while a caller slot of an open team is selected.
+    const sharedCallers = callerSlotSelected
+        ? employees.filter(e => assignedIds.has(e.id) && e.status === 'active' && isCallerOnly(e.id) && !teamsOf(e.id).includes(selected!))
+        : [];
+    const sharedCallerIds = new Set(sharedCallers.map(e => e.id));
+    // Scheduled employees who may move now and have not been placed in an open team yet.
+    const moverEmployees = employees.filter(e =>
+        assignedIds.has(e.id) && e.status === 'active' && moveById.get(e.id)?.eligible === true && !inOpenTeam(e.id) && !sharedCallerIds.has(e.id));
+
     const fitsSelected = (e: Employee) => {
         if (!selectedDef || !selected || e.roleId == null || !selectedDef.roleIds.includes(e.roleId)) return false;
+        // DEC-028: a team whose plan ended takes nobody new.
+        if (isClosedTeam(selected)) return false;
         if (!assignedIds.has(e.id)) return true;
+        if (teamsOf(e.id).includes(selected)) return false;
+        if (callerSlotSelected && isCallerOnly(e.id)) return true;
         // DEC-028 D1: a moving employee goes to another, open team only.
-        return moveById.get(e.id)?.eligible === true && !inOpenTeam(e.id) && !isClosedTeam(selected) && !teamsOf(e.id).includes(selected);
+        return moveById.get(e.id)?.eligible === true && !inOpenTeam(e.id);
     };
 
     const updateTeam = (localId: string, change: (team: EditableTeam) => EditableTeam) =>
@@ -225,7 +243,7 @@ export default function TeamScheduler() {
     };
 
     /** A pool row; `fromTeams` is set for a scheduled employee who may move (DEC-028). */
-    const renderPoolRow = (e: Employee, fromTeams: string | null) => {
+    const renderPoolRow = (e: Employee, fromTeams: string | null, prefix = 'من') => {
         const enabled = !selectedDef || fitsSelected(e);
         return (
             <motion.div
@@ -239,7 +257,7 @@ export default function TeamScheduler() {
                 </div>
                 <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-slate-700 truncate">{e.name}</p>
-                    <p className="text-xs text-slate-500 truncate">{fromTeams ? `من ${fromTeams}` : (e.jobTitle || '')}</p>
+                    <p className="text-xs text-slate-500 truncate">{fromTeams ? `${prefix} ${fromTeams}` : (e.jobTitle || '')}</p>
                 </div>
             </motion.div>
         );
@@ -249,6 +267,10 @@ export default function TeamScheduler() {
     const memberBadge = (team: EditableTeam, empId: number) => {
         const joined = team.joinedAt?.[String(empId)];
         if (joined) return <span className="text-[10px] font-bold text-sky-700 bg-sky-50 rounded-full px-1.5">انضم الساعة {clockTime(joined)}</span>;
+        const teamCount = teamsOf(empId).length;
+        if (teamCount > 1 && isCallerOnly(empId)) {
+            return <span className="text-[10px] font-bold text-sky-700 bg-sky-50 rounded-full px-1.5" title={teamsOf(empId).map(teamTitle).join('\n')}>{teamCount === 2 ? 'في فريقين' : `في ${teamCount} فرق`}</span>;
+        }
         if (!isClosedTeam(team)) return null;
         if (teamsOf(empId).some(t => t !== team)) return <span className="text-[10px] font-bold text-violet-700 bg-violet-50 rounded-full px-1.5">انتقل</span>;
         const move = moveById.get(empId);
@@ -339,11 +361,15 @@ export default function TeamScheduler() {
                             {selectedDef && <p className="text-xs text-sky-600 mt-1">اختر موظفاً لخانة «{selectedDef.label}»</p>}
                         </div>
                         <div className="divide-y divide-slate-100 max-h-[60vh] overflow-y-auto custom-scroll">
-                            {poolEmployees.length === 0 && moverEmployees.length === 0 ? (
+                            {poolEmployees.length === 0 && moverEmployees.length === 0 && sharedCallers.length === 0 ? (
                                 <p className="text-center text-slate-400 text-sm py-8">لا يوجد موظفون متاحون</p>
                             ) : (
                                 <>
                                     {poolEmployees.map(e => renderPoolRow(e, null))}
+                                    {sharedCallers.length > 0 && (
+                                        <div className="px-4 py-2 bg-sky-50 text-xs font-bold text-sky-700">مسوّقون يخدمون فرقاً أخرى اليوم</div>
+                                    )}
+                                    {sharedCallers.map(e => renderPoolRow(e, teamsOf(e.id).map(teamTitle).join('، '), 'مع'))}
                                     {moverEmployees.length > 0 && (
                                         <div className="px-4 py-2 bg-emerald-50 text-xs font-bold text-emerald-700">متاحون للانتقال إلى فريق جديد</div>
                                     )}
@@ -390,7 +416,7 @@ export default function TeamScheduler() {
                                                 {!team.isNew && <span className="text-xs text-slate-400" dir="ltr">{team.key}</span>}
                                                 {closed && <span className="text-xs font-bold text-slate-600 bg-slate-200 rounded-full px-2 py-0.5">الخطة منتهية</span>}
                                             </div>
-                                            <IconButton icon={X} label="حذف" variant="danger" size="sm" onClick={() => removeTeam(team.localId)} />
+                                            {!closed && <IconButton icon={X} label="حذف" variant="danger" size="sm" onClick={() => removeTeam(team.localId)} />}
                                         </div>
                                         {!type ? (
                                             <p className="p-4 text-sm text-red-500">نوع الفريق «{team.teamType}» غير موجود في الكتالوج</p>
@@ -407,8 +433,8 @@ export default function TeamScheduler() {
                                                     return (
                                                         <div
                                                             key={slot.slotKey}
-                                                            onClick={() => selectSlot(team.localId, slot.slotKey)}
-                                                            className={`${wide ? 'col-span-2' : ''} p-3 rounded-lg border-2 cursor-pointer transition-all ${isSelected ? 'border-sky-500 bg-sky-50' : missing ? 'border-dashed border-red-300 hover:border-sky-300' : 'border-dashed border-slate-300 hover:border-sky-300'}`}
+                                                            onClick={() => { if (!closed) selectSlot(team.localId, slot.slotKey); }}
+                                                            className={`${wide ? 'col-span-2' : ''} p-3 rounded-lg border-2 transition-all ${closed ? 'cursor-default border-solid border-slate-200 bg-slate-50' : 'cursor-pointer'} ${closed ? '' : isSelected ? 'border-sky-500 bg-sky-50' : missing ? 'border-dashed border-red-300 hover:border-sky-300' : 'border-dashed border-slate-300 hover:border-sky-300'}`}
                                                         >
                                                             {ids.length > 0 ? (
                                                                 <div className="space-y-2">
@@ -419,7 +445,7 @@ export default function TeamScheduler() {
                                                                                 <img src={employeeById.get(id)?.avatar || ''} alt="" className="w-5 h-5 rounded-full" />
                                                                                 <span className="text-xs font-medium text-slate-700">{empName(id)}</span>
                                                                                 {memberBadge(team, id)}
-                                                                                <IconButton icon={X} label="حذف" variant="danger" size="sm" className="ml-1" onClick={e => { e.stopPropagation(); unassign(team.localId, slot.slotKey, id); }} />
+                                                                                {!closed && <IconButton icon={X} label="حذف" variant="danger" size="sm" className="ml-1" onClick={e => { e.stopPropagation(); unassign(team.localId, slot.slotKey, id); }} />}
                                                                             </div>
                                                                         ))}
                                                                     </div>

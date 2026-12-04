@@ -10,7 +10,7 @@
 // entering or correcting results are untouched.
 
 import type { PoolClient } from 'pg';
-import { loadScheduledTeams, loadTeamTypeCatalog, resolveTeam } from './daySchedule.js';
+import { loadScheduledTeams, loadTeamTypeCatalog, resolveTeam, type ScheduledTeam } from './daySchedule.js';
 
 type Queryable = { query: PoolClient['query'] };
 
@@ -49,15 +49,32 @@ export async function isTeamPlanClosed(db: Queryable, date: string, teamKey: str
   return rows.length > 0;
 }
 
+/**
+ * Crew members of `teamKey` who moved AWAY from it: they sit in another team of
+ * the day that they joined later than this one (DEC-028 keeps a mover listed in
+ * their earlier team, D1). A member who moved INTO this team also sits in their
+ * earlier team, but that team's join time is not later, so they are not counted.
+ */
+export function movedAwayMemberIds(teams: ScheduledTeam[], teamKey: string, crew: number[]): number[] {
+  const team = teams.find(t => t.key === teamKey);
+  if (!team) return [];
+  return crew.filter(id => {
+    const joinedHere = team.joinedAt?.[String(id)] ?? null;
+    return teams.some(other => {
+      if (other.key === teamKey) return false;
+      const joinedThere = other.joinedAt?.[String(id)];
+      if (!joinedThere || !Object.values(other.members).some(ids => ids.includes(id))) return false;
+      return joinedHere == null || Date.parse(joinedThere) > Date.parse(joinedHere);
+    });
+  });
+}
+
 async function loadMovedMemberIds(db: Queryable, date: string, teamKey: string): Promise<number[]> {
   const [teams, catalog] = await Promise.all([loadScheduledTeams(db, date), loadTeamTypeCatalog(db)]);
   const team = teams.find(t => t.key === teamKey);
   if (!team) return [];
   const crew = resolveTeam(team, catalog.get(team.teamType) ?? null).fieldEmployeeIds;
-  const elsewhere = new Set(
-    teams.filter(t => t.key !== teamKey).flatMap(t => Object.values(t.members).flat()),
-  );
-  return crew.filter(id => elsewhere.has(id));
+  return movedAwayMemberIds(teams, teamKey, crew);
 }
 
 /** Refusal message when `teamKey` may not take this new work on `date`, else null. */
