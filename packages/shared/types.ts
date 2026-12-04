@@ -237,6 +237,8 @@ export interface Employee {
     teamSlotType?: 'SUPERVISOR' | 'TECHNICIAN' | 'TRAINEE' | 'TELEMARKETER' | null;
     /** Account role (hr_users.role_id); a schedule slot accepts a list of roles (DEC-026). */
     roleId?: number | null;
+    /** Display name of that role (schedule pool only). */
+    roleName?: string | null;
     avatar?: string;
     jobTitle?: string | null;
     academicQualification?: string | null;
