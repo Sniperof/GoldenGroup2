@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decideTeamMove, findChangedClosedTeam, isCallerOnly, planTeamMoves, teamKeysOfEmployee, type TeamMoveFacts } from './teamMove.js';
+import { decideTeamMove, findChangedClosedTeam, freeSince, isCallerOnly, isNewTeamFor, planTeamMoves, teamKeysOfEmployee, type TeamMoveFacts } from './teamMove.js';
 import type { ScheduledTeam } from './daySchedule.js';
 
 const facts = (closed: string[], openVisits: Array<[number, number[]]> = []): TeamMoveFacts => ({
@@ -122,4 +122,40 @@ test('DEC-029: a caller who also takes a field slot follows the move rules', () 
   const result = planWithCallers([a, b], [a], facts([]));
   assert.equal(result.ok, false);
   if (!result.ok) assert.match(result.error, /فريق واحد لم تنتهِ خطته/);
+});
+
+test('D1: a mover joins only a team created after their plan ended', () => {
+  const closedAt = (pairs: Array<[string, string]>): TeamMoveFacts => ({
+    ...facts(pairs.map(([key]) => key)),
+    closedAtByKey: new Map(pairs),
+  });
+  const f = closedAt([['team_0', '2026-12-04T11:00:00.000Z']]);
+  const withMover = (createdAt?: string): ScheduledTeam => ({
+    key: 'team_2', teamType: 'standard', members: { supervisor: [12], technician: [11] }, ...(createdAt ? { createdAt } : {}),
+  });
+  const stored = (createdAt?: string): ScheduledTeam => ({
+    key: 'team_2', teamType: 'standard', members: { supervisor: [12] }, ...(createdAt ? { createdAt } : {}),
+  });
+
+  // Planned since the morning (no creation time, or created before 11:00): refused.
+  for (const created of [undefined, '2026-12-04T08:00:00.000Z']) {
+    const result = plan([teamA, withMover(created)], [teamA, stored(created)], f);
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.error, /فريق جديد فقط/);
+  }
+  // Saved after the plan ended, or created in this same save: allowed.
+  assert.equal(plan([teamA, withMover('2026-12-04T11:30:00.000Z')], [teamA, stored('2026-12-04T11:30:00.000Z')], f).ok, true);
+  assert.equal(plan([teamA, withMover()], [teamA], f).ok, true);
+
+  // Chained: free since the LATEST plan end of their teams.
+  const teamB = team('team_3', { supervisor: [11] });
+  const chainedFacts = closedAt([['team_0', '2026-12-04T11:00:00.000Z'], ['team_3', '2026-12-04T14:00:00.000Z']]);
+  const teamC = (createdAt: string): ScheduledTeam => ({ key: 'team_4', teamType: 'standard', members: { supervisor: [13], technician: [11] }, createdAt });
+  const storedC = (createdAt: string): ScheduledTeam => ({ key: 'team_4', teamType: 'standard', members: { supervisor: [13] }, createdAt });
+  assert.equal(plan([teamA, teamB, teamC('2026-12-04T12:00:00.000Z')], [teamA, teamB, storedC('2026-12-04T12:00:00.000Z')], chainedFacts).ok, false);
+  assert.equal(plan([teamA, teamB, teamC('2026-12-04T14:30:00.000Z')], [teamA, teamB, storedC('2026-12-04T14:30:00.000Z')], chainedFacts).ok, true);
+
+  assert.equal(freeSince(['team_0', 'team_3'], chainedFacts), '2026-12-04T14:00:00.000Z');
+  assert.equal(freeSince(['team_0'], facts(['team_0'])), null, 'no recorded end time: unknown');
+  assert.equal(isNewTeamFor(undefined, false, null), true, 'a team first saved now is new');
 });

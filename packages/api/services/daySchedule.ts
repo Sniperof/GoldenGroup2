@@ -38,6 +38,13 @@ export interface ScheduledTeam {
    * of their earlier team ended. Set by the server only; not part of identity.
    */
   joinedAt?: Record<string, string>;
+  /**
+   * DEC-028 D1: ISO time the server first saved this team. Set by the server
+   * only; not part of identity. A mover joins only a team created after their
+   * plan ended; a team saved before this was recorded has none and counts as
+   * planned earlier.
+   */
+  createdAt?: string;
 }
 
 export interface ResolvedTeam extends ScheduledTeam {
@@ -93,10 +100,20 @@ export function normalizeJoinedAt(raw: unknown, members: Record<string, number[]
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** A valid ISO time, else undefined. */
+export function normalizeIsoTime(raw: unknown): string | undefined {
+  return typeof raw === 'string' && !Number.isNaN(Date.parse(raw)) ? raw : undefined;
+}
+
 function keyedTeam(entry: any): ScheduledTeam {
   const members = normalizeMembers(entry.members);
   const joinedAt = normalizeJoinedAt(entry.joinedAt, members);
-  return { key: entry.key, teamType: entry.teamType, members, ...(joinedAt ? { joinedAt } : {}) };
+  const createdAt = normalizeIsoTime(entry.createdAt);
+  return {
+    key: entry.key, teamType: entry.teamType, members,
+    ...(joinedAt ? { joinedAt } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
 }
 
 /** Normalize a stored day_schedules row (either shape) into keyed teams. */
@@ -323,7 +340,12 @@ export function serializeScheduledTeams(teams: ScheduledTeam[]): { teams: Schedu
     teams: teams.map(team => {
       const members = normalizeMembers(team.members);
       const joinedAt = normalizeJoinedAt(team.joinedAt, members);
-      return { key: team.key, teamType: team.teamType, members, ...(joinedAt ? { joinedAt } : {}) };
+      const createdAt = normalizeIsoTime(team.createdAt);
+      return {
+        key: team.key, teamType: team.teamType, members,
+        ...(joinedAt ? { joinedAt } : {}),
+        ...(createdAt ? { createdAt } : {}),
+      };
     }),
     solos: [],
   };

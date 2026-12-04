@@ -31,6 +31,33 @@ export interface TeamMoveFacts {
   closedTeamKeys: Set<string>;
   /** Open visits of the day per employee (crew member or responsible). */
   openVisitIdsByEmployee: Map<number, number[]>;
+  /** ISO time each closed team's plan ended (planning_day_cycles.closed_at). */
+  closedAtByKey?: Map<string, string>;
+}
+
+/**
+ * When the employee became free to move: the latest plan end among the teams
+ * they are in (all ended when they are eligible). Null when unknown.
+ */
+export function freeSince(teamKeys: string[], facts: TeamMoveFacts): string | null {
+  let latest: string | null = null;
+  for (const key of teamKeys) {
+    const closedAt = facts.closedAtByKey?.get(key);
+    if (!closedAt) return null;
+    if (latest == null || Date.parse(closedAt) > Date.parse(latest)) latest = closedAt;
+  }
+  return latest;
+}
+
+/**
+ * D1: a mover joins a new team only, meaning one created after their plan
+ * ended. A team first saved in this same save is new. A stored team counts
+ * only if it records a creation time later than `since`.
+ */
+export function isNewTeamFor(team: { createdAt?: string | null } | undefined, isStored: boolean, since: string | null): boolean {
+  if (!isStored) return true;
+  if (!team?.createdAt || !since) return false;
+  return Date.parse(team.createdAt) > Date.parse(since);
 }
 
 export function teamKeysOfEmployee(teams: ScheduledTeam[], employeeId: number): string[] {
@@ -97,7 +124,18 @@ export function pickCurrentTeamKey(teamKeys: string[], closedTeamKeys: Set<strin
 }
 
 export async function loadTeamMoveFacts(db: Queryable, date: string, employeeIds: number[]): Promise<TeamMoveFacts> {
-  const closedTeamKeys = await loadClosedTeamKeys(db, date);
+  const { rows: closedRows } = await db.query<{ teamKey: string; closedAt: Date | string | null }>(
+    `SELECT team_key AS "teamKey", max(closed_at) AS "closedAt"
+       FROM planning_day_cycles
+      WHERE planning_date = $1::date AND status = 'closed'
+      GROUP BY team_key`,
+    [date],
+  );
+  const closedTeamKeys = new Set(closedRows.map(r => String(r.teamKey)));
+  const closedAtByKey = new Map<string, string>();
+  for (const row of closedRows) {
+    if (row.closedAt != null) closedAtByKey.set(String(row.teamKey), new Date(row.closedAt).toISOString());
+  }
   const openVisitIdsByEmployee = new Map<number, number[]>();
   if (employeeIds.length > 0) {
     // Any open visit of the day counts, not only the visits of the employee's
@@ -121,7 +159,7 @@ export async function loadTeamMoveFacts(db: Queryable, date: string, employeeIds
       openVisitIdsByEmployee.set(Number(row.employeeId), (row.visitIds ?? []).map(Number));
     }
   }
-  return { closedTeamKeys, openVisitIdsByEmployee };
+  return { closedTeamKeys, openVisitIdsByEmployee, closedAtByKey };
 }
 
 /** Arabic reason for one block, for API errors and the scheduling screen. */
@@ -221,6 +259,14 @@ export function planTeamMoves(params: {
       if (!decision.eligible) {
         const reasons = decision.blocks.map(block => teamMoveBlockMessage(block, teamLabel)).join('؛ ');
         return { ok: false, employeeId, error: `لا يمكن نقل ${who} إلى ${teamLabel(teamKey)}: ${reasons}` };
+      }
+      // D1: a new team only, one created after the employee's plan ended.
+      if (!isNewTeamFor(storedByKey.get(teamKey), storedByKey.has(teamKey), freeSince(fromTeamKeys, facts))) {
+        return {
+          ok: false,
+          employeeId,
+          error: `لا يمكن نقل ${who} إلى ${teamLabel(teamKey)}: ينتقل الموظف إلى فريق جديد فقط، وهذا الفريق أُنشئ قبل انتهاء خطة فريقه. أنشئ له فريقاً جديداً.`,
+        };
       }
       joins.push({ employeeId, teamKey, fromTeamKeys });
     }

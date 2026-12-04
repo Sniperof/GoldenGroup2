@@ -52,6 +52,13 @@ function toEditor(teams: DayScheduleTeam[]): EditorEntry[] {
     return teams.map(team => ({ ...team, localId: team.key || nextLocalId() } as EditorEntry));
 }
 
+/** DEC-028 D1: may a mover free since `since` join this team? Mirrors the server rule. */
+function isNewTeamFor(team: { isNew?: boolean; createdAt?: string | null }, since: string | null): boolean {
+    if (team.isNew) return true;
+    if (!team.createdAt || !since) return false;
+    return Date.parse(team.createdAt) > Date.parse(since);
+}
+
 /** Enter / Space on a clickable non-button element. */
 function onActivate(action: () => void) {
     return (event: KeyboardEvent) => {
@@ -211,8 +218,11 @@ export default function TeamScheduler() {
         if (!assignedIds.has(e.id)) return true;
         if (teamsOf(e.id).includes(selected)) return false;
         if (callerSlotSelected && isCallerOnly(e.id)) return true;
-        // DEC-028 D1: a moving employee goes to another, open team only.
-        return moveById.get(e.id)?.eligible === true && !inOpenTeam(e.id);
+        // DEC-028 D1: a moving employee goes to another, open team only…
+        const move = moveById.get(e.id);
+        if (move?.eligible !== true || inOpenTeam(e.id)) return false;
+        // …and only a new one: created in this edit, or saved after their plan ended.
+        return isNewTeamFor(selected, move.freeSince ?? null);
     };
 
     const updateTeam = (localId: string, change: (team: EditableTeam) => EditableTeam) =>
@@ -461,6 +471,12 @@ export default function TeamScheduler() {
                                     {sharedCallers.map(e => renderPoolRow(e, teamsOf(e.id).map(teamTitle).join('، '), 'مع'))}
                                     {moverEmployees.length > 0 && (
                                         <div className="px-4 py-2 bg-emerald-50 text-xs font-bold text-emerald-700">متاحون للانتقال إلى فريق جديد</div>
+                                    )}
+                                    {moverEmployees.length > 0 && selected && !isClosedTeam(selected)
+                                        && moverEmployees.every(e => !isNewTeamFor(selected, moveById.get(e.id)?.freeSince ?? null)) && (
+                                        <p className="px-4 py-1.5 text-[11px] text-emerald-800 bg-emerald-50/60">
+                                            هذا الفريق أُنشئ قبل انتهاء خطتهم، وهم ينتقلون إلى فريق جديد فقط. أضِف فريقاً جديداً لهم.
+                                        </p>
                                     )}
                                     {moverEmployees.map(e => renderPoolRow(e, teamsOf(e.id).map(teamTitle).join('، ')))}
                                 </>

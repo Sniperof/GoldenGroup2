@@ -31,6 +31,7 @@ import {
 import {
   decideTeamMove,
   findChangedClosedTeam,
+  freeSince,
   loadClosedTeamKeys,
   loadTeamMoveFacts,
   planTeamMoves,
@@ -137,6 +138,7 @@ async function scopeScheduleForViewer(authContext: AuthContext, date: string, te
         teamTypeName: team.type?.name ?? null,
         members: team.members,
         joinedAt: team.joinedAt ?? {},
+        createdAt: team.createdAt ?? null,
         leadEmployeeId: team.leadEmployeeId,
         leadName,
         teamLabel: teamDisplayLabel(team, leadName, team.type?.name),
@@ -294,6 +296,8 @@ router.get('/:date/team-moves', requirePermission('planning.manage'), async (req
       return {
         ...decision,
         reasons: decision.blocks.map(block => teamMoveBlockMessage(block, labelOf)),
+        // D1: they may join only a team created after this time.
+        freeSince: decision.eligible ? freeSince(decision.teamKeys, facts) : null,
       };
     }),
   });
@@ -475,14 +479,17 @@ router.put('/:date', requirePermission('planning.manage'), async (req, res) => {
       await db.query('ROLLBACK');
       return res.status(409).json({ error: movePlan.error, code: 'TEAM_MOVE_NOT_ALLOWED', employeeId: movePlan.employeeId });
     }
-    // Join times are server-owned: kept from the stored row, stamped on a new move.
+    // Join and creation times are server-owned: kept from the stored row,
+    // stamped on a new move and on a team saved for the first time (D1).
     const joinedNow = new Date().toISOString();
     for (const team of merged) {
-      const kept = { ...(storedByKeyForMoves.get(team.key)?.joinedAt ?? {}) };
+      const storedTeam = storedByKeyForMoves.get(team.key);
+      const kept = { ...(storedTeam?.joinedAt ?? {}) };
       for (const join of movePlan.joins) {
         if (join.teamKey === team.key) kept[String(join.employeeId)] = joinedNow;
       }
       team.joinedAt = normalizeJoinedAt(kept, team.members);
+      team.createdAt = storedTeam ? storedTeam.createdAt : joinedNow;
     }
 
     const validation = validateScheduledTeams({

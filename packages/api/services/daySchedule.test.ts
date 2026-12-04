@@ -115,6 +115,17 @@ test('serialization writes the new shape and empties solos', () => {
   assert.deepEqual(stored, { teams: [{ key: 'team_0', teamType: 'standard', members: { supervisor: [10] } }], solos: [] });
 });
 
+test('a team keeps its server-stamped creation time through storage; an invalid one is dropped', () => {
+  const stored = serializeScheduledTeams([
+    { key: 'team_0', teamType: 'standard', members: { supervisor: [10] }, createdAt: '2026-12-04T11:30:00.000Z' },
+    { key: 'team_1', teamType: 'standard', members: { supervisor: [12] }, createdAt: 'not a time' },
+  ]);
+  assert.equal(stored.teams[0]!.createdAt, '2026-12-04T11:30:00.000Z');
+  assert.equal('createdAt' in stored.teams[1]!, false);
+  const read = normalizeDaySchedule({ teams: stored.teams });
+  assert.equal(read[0]!.createdAt, '2026-12-04T11:30:00.000Z');
+});
+
 test('the schedule revision follows teams, members and join times, not their order or empty slots', () => {
   const a = { key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [11] } };
   const b = { key: 'team_1', teamType: 'standard', members: { supervisor: [12], technician: [13] }, joinedAt: { '13': '2026-12-04T10:00:00.000Z' } };

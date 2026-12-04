@@ -920,6 +920,8 @@ export interface ScheduledTeamView {
     members: Record<string, number[]>;
     /** DEC-028: employee id → ISO time they joined this team after leaving another. Server-owned. */
     joinedAt?: Record<string, string>;
+    /** DEC-028 D1: ISO time the team was first saved. Server-owned; null for teams saved before it was recorded. */
+    createdAt?: string | null;
     leadEmployeeId?: number | null;
     leadName?: string | null;
     teamLabel?: string;
@@ -932,6 +934,8 @@ export interface TeamMoveEmployee {
     teamKeys: string[];
     eligible: boolean;
     reasons: string[];
+    /** D1: when the employee became free to move; they join only a team created after it. */
+    freeSince?: string | null;
 }
 
 export interface TeamMovesView {
