@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TeamTypeError, checkTeamTypeUpdate, normalizeTeamTypeInput, type TeamType } from './teamTypes.js';
+import { TeamTypeError, checkLegacySlotKeys, checkTeamTypeUpdate, normalizeTeamTypeInput, type TeamType } from './teamTypes.js';
 
 const collectionTeam = {
   name: 'فريق تحصيل',
@@ -85,4 +85,33 @@ test('a system type keeps its allowed task types but may change roles and labels
   assert.throws(() => checkTeamTypeUpdate(storedStandard, update({ taskTypes: ['device_demo'] }), false), /ثابتة/);
   const relabeled = update({ slots: [{ ...storedStandard.slots[0], label: 'مشرفة', roleIds: [2, 5] }, storedStandard.slots[1]] });
   assert.doesNotThrow(() => checkTeamTypeUpdate(storedStandard, relabeled, true));
+});
+
+test('F18: the seeded technician slot holds one person; its ownership option may change', () => {
+  for (const maxMembers of [2, '']) {
+    assert.throws(
+      () => update({ slots: [storedStandard.slots[0], { ...storedStandard.slots[1], maxMembers }] }),
+      (err: unknown) => err instanceof TeamTypeError && /تتسع لشخص واحد/.test(err.message),
+    );
+  }
+  const notOwning = update({ slots: [storedStandard.slots[0], { ...storedStandard.slots[1], countsOwnership: false }] });
+  assert.equal(notOwning.slots[1]!.countsOwnership, false);
+  assert.doesNotThrow(() => checkTeamTypeUpdate(storedStandard, notOwning, true));
+});
+
+test('F18: a legacy slot key stays on the slot that holds it; no new slot takes one', () => {
+  const reserved = (err: unknown) => err instanceof TeamTypeError && err.code === 'TEAM_TYPE_SLOT_KEY_RESERVED';
+  // A caller posing as the supervisor of the old readers.
+  const posing = normalizeTeamTypeInput({
+    ...collectionTeam,
+    slots: [collectionTeam.slots[0], { slotKey: 'supervisor', label: 'مسوق', slotFunction: 'caller', maxMembers: 1, roleIds: [6] }],
+  });
+  assert.throws(() => checkLegacySlotKeys(null, posing), reserved);
+  // A custom type gaining a `technician` slot on update.
+  const custom: TeamType = { ...storedStandard, id: 5, key: 'type_x', isSystem: false, slots: [{ ...storedStandard.slots[0], slotKey: 'collector' }] };
+  const gaining = update({ slots: [custom.slots[0], { slotKey: 'technician', label: 'فني', slotFunction: 'field', minMembers: 0, maxMembers: 1, roleIds: [4] }] });
+  assert.throws(() => checkLegacySlotKeys(custom, gaining), reserved);
+  // The seeded type keeps its own keys.
+  assert.doesNotThrow(() => checkLegacySlotKeys(storedStandard, update({})));
+  assert.doesNotThrow(() => checkLegacySlotKeys(null, normalizeTeamTypeInput(collectionTeam)));
 });

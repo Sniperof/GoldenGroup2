@@ -51,6 +51,17 @@ export class TeamTypeError extends Error {
 
 const SLOT_KEY_PATTERN = /^[a-z][a-z0-9_]{1,49}$/;
 
+/**
+ * Slot keys of the seeded shapes that old readers look up by name
+ * (legacyRoleView, team_snapshot, task_team_label). F18: a slot keeps one only
+ * if it already holds it, so no new slot (a caller, say) can pose as the
+ * supervisor or the technician.
+ */
+export const LEGACY_SLOT_KEYS: ReadonlySet<string> = new Set(['supervisor', 'technician', 'trainee', 'telemarketers']);
+
+/** Legacy keys the old readers take one person from (members[key][0]). */
+const SINGLE_PERSON_SLOT_KEYS: ReadonlySet<string> = new Set(['supervisor', 'technician', 'trainee']);
+
 function positiveIntegers(values: unknown): number[] {
   if (!Array.isArray(values)) return [];
   return Array.from(new Set(
@@ -126,6 +137,11 @@ export function normalizeTeamTypeInput(raw: any): TeamTypeInput {
     if (maxMembers != null && maxMembers < Math.max(minMembers, 1)) {
       throw new TeamTypeError(`أكثر عدد في الخانة «${label}» أقل من أقل عدد`);
     }
+    if (SINGLE_PERSON_SLOT_KEYS.has(slotKey) && maxMembers !== 1) {
+      throw new TeamTypeError(
+        `الخانة «${label}» تتسع لشخص واحد، لأن سجلات الزيارات والتقارير تقرأ منها شخصاً واحداً. أضف خانة ميدانية أخرى إن احتجت شخصاً ثانياً`,
+      );
+    }
 
     return {
       slotKey,
@@ -181,6 +197,24 @@ export function checkTeamTypeUpdate(
     const after = [...next.taskTypes].sort().join(',');
     if (before !== after) {
       throw new TeamTypeError('المهام المسموحة لنوع أساسي ثابتة', 409, 'TEAM_TYPE_SYSTEM_LOCKED');
+    }
+  }
+}
+
+/**
+ * F18: a legacy slot key stays on the slot that already holds it. A slot keeps
+ * its function (checkTeamTypeUpdate), so the stored `supervisor` stays a lead
+ * and the stored `technician` a lead or field slot. `existing` is null on create.
+ */
+export function checkLegacySlotKeys(existing: TeamType | null, next: TeamTypeInput): void {
+  const stored = new Set(existing?.slots.map(slot => slot.slotKey) ?? []);
+  for (const slot of next.slots) {
+    if (LEGACY_SLOT_KEYS.has(slot.slotKey) && !stored.has(slot.slotKey)) {
+      throw new TeamTypeError(
+        `المفتاح «${slot.slotKey}» محجوز لخانات النوعين الأساسيين، فلا تأخذه الخانة «${slot.label}»`,
+        400,
+        'TEAM_TYPE_SLOT_KEY_RESERVED',
+      );
     }
   }
 }
@@ -307,6 +341,7 @@ async function inTransaction<T>(work: (db: PoolClient) => Promise<T>): Promise<T
 
 export async function createTeamType(raw: unknown, actorUserId: number): Promise<TeamType> {
   const input = normalizeTeamTypeInput(raw);
+  checkLegacySlotKeys(null, input);
   return inTransaction(async db => {
     await assertReferencesExist(db, input);
     const { rows } = await db.query(
@@ -328,6 +363,7 @@ export async function updateTeamType(id: number, raw: unknown, actorUserId: numb
     const existing = await getTeamType(db, id);
     if (!existing) throw new TeamTypeError('نوع الفريق غير موجود', 404, 'TEAM_TYPE_NOT_FOUND');
     checkTeamTypeUpdate(existing, input, await isTeamTypeInUse(db, id));
+    checkLegacySlotKeys(existing, input);
     await assertReferencesExist(db, input);
     await db.query(
       `UPDATE team_types
