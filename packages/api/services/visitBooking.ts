@@ -31,6 +31,7 @@ import {
 import { refreshVisitType } from './visitClassification.js';
 import { loadClosedTeamKeys, pickCurrentTeamKey } from './teamMove.js';
 import { refuseNewWorkOnClosedTeam } from './closedTeamGuard.js';
+import { resolveAssignmentOwningBranch } from '../policies/routeAssignmentPolicy.js';
 import { syncContactTargetSiblingItems } from './taskListItemSync.js';
 
 export type VisitOriginType =
@@ -181,6 +182,21 @@ export async function assertD18(
       409,
       `لا يوجد توزيع مسارات محفوظ للفريق ${params.teamKey} في تاريخ ${params.scheduledDate} (DEC-004 D18).`,
     );
+  }
+}
+
+/**
+ * The team must belong to the branch the visit is booked in. day_schedules and
+ * route_assignments are global (GAP-DS-005), so a team key from the request is
+ * otherwise trusted as is; the team's branch is its lead's branch.
+ */
+export async function assertTeamOfBranch(
+  db: PoolClient,
+  params: { scheduledDate: string; teamKey: string; branchId: number },
+): Promise<void> {
+  const teamBranchId = await resolveAssignmentOwningBranch(params.scheduledDate, params.teamKey, db);
+  if (teamBranchId == null || teamBranchId !== Number(params.branchId)) {
+    throw new BookingError(409, `الفريق ${params.teamKey} لا يتبع فرع الزيارة، فلا يمكن الحجز معه.`);
   }
 }
 
@@ -374,6 +390,11 @@ export async function bookVisit(input: BookVisitInput): Promise<BookVisitResult>
     await assertD18(db, {
       scheduledDate: input.scheduledDate,
       teamKey: input.teamKey,
+    });
+    await assertTeamOfBranch(db, {
+      scheduledDate: input.scheduledDate,
+      teamKey: input.teamKey,
+      branchId: input.branchId,
     });
 
     // 2. Validate every selected open_task

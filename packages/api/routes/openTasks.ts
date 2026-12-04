@@ -6250,6 +6250,15 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
       return res.status(404).json({ error: 'المهمة غير موجودة' });
     }
     const task = taskRows[0];
+    // The booking right must hold in the task's own branch, not only in the
+    // acting branch the route guard checked.
+    const taskBranchAccess = authorize(getAuthContext(req), {
+      permission: 'telemarketing.appointments.book',
+      branchId: Number(task.branch_id),
+    });
+    if (!taskBranchAccess.allowed) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية حجز مهام هذا الفرع' });
+    }
     const liveStatuses = new Set(['needs_follow_up', 'assigned', 'in_scheduling']);
     if (!liveStatuses.has(task.status)) {
       return res.status(409).json({
