@@ -189,7 +189,7 @@ scheduled ──→ in_progress ──→ ended ──→ completed   (تلقا�
 
 النظام يفرض الفحص الثلاثي عند `POST /telemarketing/book-visit` و `POST /field-visits` و `POST /open-tasks/:id/schedule-from-expected`. لا late-binding، لا تخمين فريق المستقبل.
 
-### `V-R009B` — لا عمل جديد على فريق أُنهيت خطته ([DEC-028](../decisions/DEC-028-employee-second-team-after-plan-end.md) D5، D6 — غير منفَّذ)
+### `V-R009B` — لا عمل جديد على فريق أُنهيت خطته ([DEC-028](../decisions/DEC-028-employee-second-team-after-plan-end.md) D5، D6)
 إذا كانت دورة تخطيط الفريق لليوم `closed` («إنهاء الخطة»، `domains/planning.md` §6.1.1)، يُرفض كل عمل جديد يُضاف إليه: حجز زيارة، وزيارة فورية (V-R020)، ونقل زيارة إليه (DEC-020)، وسحب مهمة إلى زيارة قائمة له (V-R019)، وتغيير موعد زيارة قائمة له. ويبقى مسموحاً: نقل زيارة منه إلى فريق آخر، وتنفيذ الزيارات القائمة وإنهاؤها وإلغاؤها، وإدخال النتائج وتصحيحها.
 
 تُستثنى `emergency_maintenance`، حجزاً وسحباً، إلا إذا كان في طاقم الزيارة موظف انتقل من هذا الفريق إلى فريق آخر.
