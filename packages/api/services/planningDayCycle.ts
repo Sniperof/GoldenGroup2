@@ -35,6 +35,30 @@ const EMPTY_SUMMARY: PlanningDayCycleSummary = {
   activeLocks: 0,
 };
 
+/**
+ * A task the telemarketer was still scheduling for this team and day ($1
+ * branch, $2 date, $3 team). Plan close returns it to waiting even when its
+ * contact target was already closed by something else: an instant visit, «لا
+ * تتصل», or a booking of only some of the customer's tasks. Nothing else ever
+ * releases such a task, and the planning queries read only waiting and
+ * assigned tasks, so it would drop out of every plan. A task with a live
+ * booking keeps its status.
+ */
+const IN_SCHEDULING_FOR_TEAM_DAY = `(
+         ot.status = 'in_scheduling'
+         AND ot.branch_id = $1
+         AND ot.assigned_for_date = $2::date
+         AND ot.assigned_team_key = $3
+         AND NOT EXISTS (
+           SELECT 1
+           FROM visit_tasks live_vt
+           JOIN field_visits live_fv ON live_fv.id = live_vt.field_visit_id
+           WHERE live_vt.source_open_task_id = ot.id
+             AND live_vt.status <> 'cancelled'
+             AND live_fv.status IN ('scheduled', 'in_progress', 'ended')
+         )
+       )`;
+
 function validateScope(branchId: number, date: string, teamKey: string) {
   if (!Number.isInteger(branchId) || branchId <= 0) {
     throw new PlanningDayCycleError('A branch context is required', 'BRANCH_REQUIRED', 400);
@@ -141,7 +165,7 @@ async function loadPreview(
            WHERE ctot.open_task_id = ot.id
              AND st.status IN ('new', 'queued', 'in_call_list', 'contacted')
          )
-       )
+       ) OR ${IN_SCHEDULING_FOR_TEAM_DAY}
      )
      SELECT
        COUNT(*) FILTER (WHERE st.status IN ('new', 'queued', 'in_call_list', 'contacted'))::int AS "contactTargetsClosed",
@@ -274,7 +298,7 @@ export async function closePlanningDayCycle(params: {
              WHERE ctot.contact_target_id = ANY($4::bigint[])
                AND ctot.open_task_id = ot.id
            )
-         )
+         ) OR ${IN_SCHEDULING_FOR_TEAM_DAY}
        )
        UPDATE open_tasks ot
        SET status = candidates.new_status,

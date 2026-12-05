@@ -49,6 +49,40 @@ import { FxRateMissingError, attachUsdDues, getRateOn, snapshotMaintenanceUsdRat
 const router = Router();
 
 /**
+ * A task the previous result created, cancelled on an edit that no longer
+ * wants it — only while it still waits untouched. In planning or in a visit it
+ * is real work now: the edit is refused and the task named, never left behind.
+ */
+async function cancelUntouchedCreatedTask(db: PoolClient, input: {
+  sql: string;
+  params: unknown[];
+  reason: string;
+  label: string;
+}) {
+  const { rows } = await db.query<{ id: number; status: string }>(input.sql, input.params);
+  for (const created of rows) {
+    const { rows: [attempt] } = await db.query(
+      `SELECT vt.field_visit_id FROM visit_tasks vt
+         JOIN field_visits fv ON fv.id = vt.field_visit_id
+        WHERE vt.source_open_task_id = $1 AND vt.status <> 'cancelled' AND fv.status <> 'cancelled'
+        LIMIT 1`,
+      [created.id],
+    );
+    if (attempt || !['open', 'needs_follow_up'].includes(created.status)) {
+      throw new ResultValidationError(
+        `لا يمكن تغيير القرار: ${input.label} #${created.id} التي أنشأتها النتيجة السابقة دخلت الجدولة`
+          + (attempt ? ` (الزيارة #${attempt.field_visit_id})` : ''),
+        409,
+      );
+    }
+    await db.query(
+      `UPDATE open_tasks SET status = 'cancelled', cancellation_reason = $2, updated_at = NOW() WHERE id = $1`,
+      [created.id, input.reason],
+    );
+  }
+}
+
+/**
  * @swagger
  * components:
  *   schemas:
@@ -1383,6 +1417,11 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
       ];
 
       let costsId = meta.costsId;
+      // The result as saved before this request (an edit), read under lock.
+      const { rows: [previousCosts] } = costsId ? await db.query(
+        'SELECT final_decision, follow_up_task_id FROM emergency_result_costs WHERE id = $1 FOR UPDATE',
+        [costsId],
+      ) : { rows: [] as any[] };
       if (costsId) {
         await db.query(
           `UPDATE emergency_result_costs
@@ -1432,6 +1471,54 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
         await recordMaintenanceMovement(db, { taskId, taskType: meta.taskType, visitTaskId: attemptVisitTaskId, kind: 'charge', cumulativeSyp: total, recordedBy });
       }
       await recordMaintenanceMovement(db, { taskId, taskType: meta.taskType, visitTaskId: attemptVisitTaskId, kind: 'payment', cumulativeSyp: totalPaidSyp, recordedBy });
+
+      // An edit of a saved result first undoes what the previous decision
+      // created and the new one does not want (task-path audit 2026-12-05):
+      // a periodic «تمت» created the next periodic, which blocked turning the
+      // task active again (one active periodic per device); a legacy «يحتاج
+      // متابعة» created a follow-up task on every save. Each is cancelled only
+      // while untouched; once it has a visit, the edit is refused and named.
+      const previousDecision: string | null = previousCosts?.final_decision ?? null;
+      if (meta.taskType === 'periodic_maintenance' && previousDecision === 'performed' && finalDecision !== 'performed') {
+        await cancelUntouchedCreatedTask(db, {
+          sql: `SELECT id, status FROM open_tasks
+                 WHERE task_type = 'periodic_maintenance' AND device_id = $2 AND id <> $1
+                   AND status NOT IN ('completed', 'closed', 'cancelled')
+                   AND ((source_context_type = 'periodic_result' AND source_context_id = $1)
+                     OR (source_context_type IS NULL AND creation_origin = 'system_trigger'
+                         AND notes LIKE '%المهمة #' || $1::text || '. %'))
+                 FOR UPDATE`,
+          params: [taskId, meta.installedDeviceId ?? null],
+          reason: 'periodic_result_edited',
+          label: 'الصيانة الدورية التالية',
+        });
+      }
+      const previousFollowUpId = previousCosts?.follow_up_task_id == null ? null : Number(previousCosts.follow_up_task_id);
+      if (previousFollowUpId != null && finalDecision !== 'needs_followup') {
+        await cancelUntouchedCreatedTask(db, {
+          sql: 'SELECT id, status FROM open_tasks WHERE id = $1 FOR UPDATE',
+          params: [previousFollowUpId],
+          reason: 'emergency_result_edited',
+          label: 'مهمة المتابعة',
+        });
+        await db.query('UPDATE emergency_result_costs SET follow_up_task_id = NULL WHERE id = $1', [costsId]);
+      }
+      // A periodic left open by its result must be the device's only open one.
+      if (meta.taskType === 'periodic_maintenance' && meta.installedDeviceId
+          && !['completed', 'closed', 'cancelled'].includes(newTaskStatus)) {
+        const { rows: [otherPeriodic] } = await db.query(
+          `SELECT id FROM open_tasks
+            WHERE task_type = 'periodic_maintenance' AND device_id = $1 AND id <> $2
+              AND status NOT IN ('completed', 'closed', 'cancelled')
+            LIMIT 1`,
+          [meta.installedDeviceId, taskId],
+        );
+        if (otherPeriodic) {
+          throw new ResultValidationError(
+            `لا يمكن تغيير القرار: على الجهاز صيانة دورية مفتوحة أخرى #${otherPeriodic.id}`, 409,
+          );
+        }
+      }
 
       // Update open_task status
       await db.query('UPDATE open_tasks SET status = $1 WHERE id = $2', [newTaskStatus, taskId]);
@@ -1494,7 +1581,10 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
       let followUpTaskId: number | null = null;
       const problemServiceRequestId = meta.problemServiceRequestId ?? meta.sourceServiceRequestId ?? null;
       const isNewPath = problemServiceRequestId != null;
-      if (finalDecision === 'needs_followup' && meta.contractId && !isNewPath) {
+      if (finalDecision === 'needs_followup' && previousFollowUpId != null) {
+        // Saved again as «يحتاج متابعة»: the follow-up already exists.
+        followUpTaskId = previousFollowUpId;
+      } else if (finalDecision === 'needs_followup' && meta.contractId && !isNewPath) {
         const { rows: newTaskRows } = await db.query(
           `INSERT INTO open_tasks
              (client_id, branch_id, contract_id, task_type, task_family, reason,

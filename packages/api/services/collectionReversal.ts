@@ -14,6 +14,8 @@
 //     still open, else back to the waiting queue); an unstarted follow-up task
 //     created by the result is cancelled; the result is stamped reversed.
 // Office results also support golden warranty installments with result-linked payments.
+// A journaled visit result with no payment (rescheduled, refused) is reverted
+// too: no money rows, only the task, its visit line and its follow-up go back.
 // A result can be reversed once; after a new result is recorded on the task,
 // that new result can be reversed on its own.
 // ============================================================
@@ -148,7 +150,8 @@ async function reverseCollection(
   await db.query('SELECT id FROM open_tasks WHERE id = $1 FOR UPDATE', [openTaskId]);
   // A journaled result (office, or a visit result reverted from its visit).
   const visit = office?.visitTaskId != null;
-  const windowHours = office ? await getTaskResultEditWindowHours() : 0;
+  // Only an office result runs on this window; a visit revert checks its own.
+  const windowHours = office && !visit ? await getTaskResultEditWindowHours() : 0;
   const t = office ? (await db.query(
     `SELECT ot.branch_id, ot.client_id, c.branch_id AS client_branch_id, ot.status AS open_task_status,
             ot.last_waiting_status, ot.cancellation_reason,
@@ -172,7 +175,11 @@ async function reverseCollection(
   if (t.warranty_installment_id && !office) {
     throw new CollectionReversalError('عكس التحصيل غير متاح لأقساط الكفالة الذهبية');
   }
-  if (t.paid_amount_syp == null) {
+  // A result with no payment («تأجيل», «رفض الدفع»…) moved no money: reverted
+  // from its journal, it only puts the task back and cancels its follow-up.
+  // Without that journal there is nothing to put back (DEC-023 D10).
+  const unpaid = t.paid_amount_syp == null;
+  if (unpaid && !office) {
     throw new CollectionReversalError('النتيجة المسجَّلة لا تتضمن دفعة لعكسها');
   }
   if (t.reversed_at || t.result_reverted_at) {
@@ -219,7 +226,8 @@ async function reverseCollection(
         || effects.openTask.after.status !== t.open_task_status
         || effects.openTask.after.last_waiting_status !== t.last_waiting_status
         || effects.openTask.after.cancellation_reason !== t.cancellation_reason
-        || !paymentIds?.length || new Set(paymentIds).size !== paymentIds.length) {
+        || !paymentIds || (unpaid ? paymentIds.length > 0 : paymentIds.length === 0)
+        || new Set(paymentIds).size !== paymentIds.length) {
       throw new CollectionReversalError('تغيّرت المهمة أو آثار التحصيل منذ تسجيل النتيجة', 409);
     }
     const { rows: [laterAttempt] } = office && !visit ? await db.query(
@@ -267,7 +275,7 @@ async function reverseCollection(
     [installmentId],
   );
   if (effects) {
-    const { rowCount: laterPayments } = await db.query(
+    const { rowCount: laterPayments } = unpaid ? { rowCount: 0 } : await db.query(
       `SELECT 1 FROM ${table} WHERE installment_id = $1 AND id > $2 LIMIT 1`,
       [installmentId, Math.max(...paymentIds!)],
     );
@@ -306,7 +314,7 @@ async function reverseCollection(
     if (contractStatus === 'cancelled') {
       throw new CollectionReversalError('لا يمكن عكس تحصيل على عقد ملغى. راجع الإدارة لمعالجة التصحيح.', 409);
     }
-    if (contractStatus === 'completed') reopenContractId = Number(cRows[0].id);
+    if (contractStatus === 'completed' && !unpaid) reopenContractId = Number(cRows[0].id);
   } else if (kind === 'warranty') {
     const { rows: [warranty] } = await db.query(
       `SELECT w.status, d.customer_id, d.branch_id
@@ -347,7 +355,7 @@ async function reverseCollection(
       [Number(t.payment_entry_id), installmentId],
     ));
   }
-  if (entries.length === 0) throw new CollectionReversalError('لم يُعثر على دفعات غير معكوسة لهذه النتيجة', 409);
+  if (entries.length === 0 && !unpaid) throw new CollectionReversalError('لم يُعثر على دفعات غير معكوسة لهذه النتيجة', 409);
 
   const note = `عكس التحصيل — السبب: ${why}`;
   const refundIds: number[] = [];
@@ -460,8 +468,11 @@ async function reverseCollection(
     }
   }
 
-  // 4) balances (contract entries recompute through their trigger as well)
-  if (kind === 'contract') {
+  // 4) balances (contract entries recompute through their trigger as well);
+  // a result with no payment changed none.
+  if (unpaid) {
+    // nothing to recompute
+  } else if (kind === 'contract') {
     await db.query('SELECT recompute_installment_balance($1)', [installmentId]);
     // A completed contract owes money again → back to active (completion only
     // ever advances active → completed, it never reopens on its own).
@@ -565,8 +576,8 @@ async function reverseCollection(
   );
   const undone = [
     `${operationLabel}`,
-    `عكس ${refundIds.length} دفعة بحركة معاكسة`,
-    `رصيد القسط يعود ${Number(t.paid_amount_syp).toLocaleString('en-US')} ل.س`,
+    unpaid ? 'نتيجة بلا دفعة — لا قيود مالية' : `عكس ${refundIds.length} دفعة بحركة معاكسة`,
+    unpaid ? null : `رصيد القسط يعود ${Number(t.paid_amount_syp).toLocaleString('en-US')} ل.س`,
     cancelledFollowup != null ? `إلغاء مهمة المتابعة #${cancelledFollowup}` : null,
   ].filter(Boolean).join(' · ');
   await db.query(

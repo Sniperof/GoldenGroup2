@@ -29,9 +29,10 @@ function usd(value: unknown): string {
   return `$${Number(value).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 }
 
-// D3: «عكس التحصيل» — appends opposite entries (nothing is edited or deleted)
-// and makes the task collectable again. Behind collections.reverse.
-function ReverseCollectionAction({ taskId, reversal, officeResultId }: { taskId: number; reversal: any; officeResultId?: number }) {
+// D3: «عكس التحصيل» of an office result — appends opposite entries (nothing is
+// edited or deleted) and makes the task collectable again. Behind
+// collections.reverse. A visit result is reverted from its visit.
+function ReverseCollectionAction({ taskId, reversal, officeResultId }: { taskId: number; reversal: any; officeResultId: number }) {
   const { user, hasPermission } = useAuthStore();
   const canReverse = user?.isSuperAdmin === true || hasPermission('collections.reverse');
   const [open, setOpen] = useState(false);
@@ -46,8 +47,7 @@ function ReverseCollectionAction({ taskId, reversal, officeResultId }: { taskId:
   const submit = async (reason: ResultReasonInput) => {
     setBusy(true); setError('');
     try {
-      if (officeResultId) await api.openTasks.reverseOfficeCollection(taskId, officeResultId, reason);
-      else await api.openTasks.reverseCollection(taskId, reason);
+      await api.openTasks.reverseOfficeCollection(taskId, officeResultId, reason);
       window.location.reload();
     } catch (e: any) {
       setError(e?.message ?? 'فشل عكس التحصيل');
@@ -134,7 +134,8 @@ function collectionIndicator({ task }: TaskDetailData) {
 }
 
 // Revert sits under the result only for an office result (task-detail-page.md §3.5).
-// The visit collection keeps its existing D3 reversal.
+// A visit collection is read-only here and reverted from its visit (DEC-023 D1);
+// the result tab already says so and links to the visit.
 function collectionResultActions({ task }: TaskDetailData) {
   const office = task.officeCollection?.result;
   if (office && task.lastAttempt?.channel === 'office') {
@@ -156,8 +157,8 @@ function collectionResultActions({ task }: TaskDetailData) {
       </div>
     );
   }
-  if (task.collectionReversal) {
-    return <ReverseCollectionAction taskId={Number(task.id)} reversal={task.collectionReversal} />;
+  if (task.collectionReversal?.reversedAt) {
+    return <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">تم عكس هذا التحصيل.</div>;
   }
   return null;
 }

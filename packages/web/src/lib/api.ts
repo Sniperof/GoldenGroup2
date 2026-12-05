@@ -1907,9 +1907,6 @@ export const api = {
     listByDevice: (deviceId: number) => request<any[]>(`/open-tasks/device/${deviceId}`),
     collectableInstallments: (clientId: number) => request<any[]>(`/open-tasks/client/${clientId}/collectable-installments`),
     get: (id: number) => request<any>(`/open-tasks/${id}`),
-    /** D3: «عكس التحصيل» of the latest paid result (permission collections.reverse). */
-    reverseCollection: (id: number, reason: ResultReasonInput) =>
-      request<any>(`/open-tasks/${id}/reverse-collection`, { method: 'POST', body: JSON.stringify(reason) }),
     officeCollectionQuote: (id: number) =>
       request<{ collectionDay: string; rate: number | null; usdDue: any | null; remainingBalance: number }>(
         `/open-tasks/${id}/office-collection/quote`,

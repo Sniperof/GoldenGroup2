@@ -4926,6 +4926,46 @@ export async function applyDeviceRetrievalResult(
       );
     }
 
+    // The tasks cancelled above leave their visits too. A cancelled task kept
+    // 'pending' in a visit blocks that visit's completion for good: its own
+    // result is then refused (the device is gone) and nothing clears the line.
+    // A visit not started yet and left with no task is cancelled, as an office
+    // detach does (DEC-027 D5). The journal below records both for a revert.
+    if (cancelledOpenTaskIds.length > 0) {
+      const { rows: leftLines } = await db.query(
+        `UPDATE visit_tasks vt
+            SET status = 'cancelled', updated_at = NOW()
+           FROM field_visits fv
+          WHERE fv.id = vt.field_visit_id
+            AND vt.source_open_task_id = ANY($1::int[])
+            AND vt.status IN ('pending', 'in_progress')
+            AND fv.status IN ('scheduled', 'in_progress', 'ended')
+          RETURNING vt.field_visit_id`,
+        [cancelledOpenTaskIds],
+      );
+      const leftVisitIds = [...new Set(leftLines.map((row: any) => Number(row.field_visit_id)))];
+      if (leftVisitIds.length > 0) {
+        const { rows: emptiedVisits } = await db.query(
+          `UPDATE field_visits fv
+              SET status = 'cancelled', cancellation_notes = $2, updated_at = NOW()
+            WHERE fv.id = ANY($1::int[])
+              AND fv.status = 'scheduled'
+              AND NOT EXISTS (
+                SELECT 1 FROM visit_tasks rest
+                 WHERE rest.field_visit_id = fv.id AND rest.status <> 'cancelled'
+              )
+            RETURNING fv.id`,
+          [leftVisitIds, 'أُلغيت مهامها بعد سحب الجهاز'],
+        );
+        if (emptiedVisits.length > 0) {
+          await db.query(
+            'UPDATE visit_scheduled_alerts SET resolved_at = NOW() WHERE visit_id = ANY($1::int[]) AND resolved_at IS NULL',
+            [emptiedVisits.map((row: any) => Number(row.id))],
+          );
+        }
+      }
+    }
+
     await db.query(
       `UPDATE visit_tasks
           SET status = $1,
