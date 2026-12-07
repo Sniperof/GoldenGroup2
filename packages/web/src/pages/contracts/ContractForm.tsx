@@ -330,8 +330,8 @@ export default function ContractForm() {
                 api.spareParts.list({ activeOnly: true }),
                 // Optional lookups: a 403 here must not abort the whole form.
                 api.employees.closers().catch(() => []),
-                api.systemLists.list({ category: 'no_closing_reasons' }).catch(() => []),
-                api.systemLists.list({ category: 'contract_sale_source' }).catch(() => []),
+                api.systemLists.list({ category: 'no_closing_reasons', activeOnly: true }).catch(() => []),
+                api.systemLists.list({ category: 'contract_sale_source', activeOnly: true }).catch(() => []),
                 api.employees.list(creationContext?.branchId).catch(() => []),
                 isEdit && editId ? api.contracts.get(Number(editId)) : Promise.resolve(null),
                 Promise.resolve(creationContext),

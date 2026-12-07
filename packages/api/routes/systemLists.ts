@@ -126,15 +126,19 @@ router.get('/', requirePermission('admin.system_lists.view', 'admin.system_lists
 });
 
 // GET /api/system-lists/:code/items
+// The pick-list read behind every operational form (task reasons, result
+// reasons…): a disabled item never appears there, whoever is asking. The
+// management screen reads through GET / instead; a manager who really needs the
+// disabled rows here asks with ?includeInactive=true.
 router.get('/:code/items', requirePermission('admin.system_lists.view', 'admin.system_lists.manage', 'reference_data.lookup'), async (req, res) => {
   try {
     const { code } = req.params;
-    const isManagementRead = canManageSystemListsView(req);
+    const includeInactive = req.query.includeInactive === 'true' && canManageSystemListsView(req);
     const { rows } = await pool.query(
       `SELECT id, category, value, is_active AS "isActive", display_order AS "displayOrder", metadata
        FROM system_lists
        WHERE category = $1
-         ${isManagementRead ? '' : 'AND is_active = TRUE'}
+         ${includeInactive ? '' : 'AND is_active = TRUE'}
        ORDER BY display_order ASC, id ASC`,
       [code]
     );

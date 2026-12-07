@@ -143,15 +143,15 @@ function offerSummaryText(offer: PreOfferDraft, deviceName: string): string {
   ].filter(Boolean).join('\n');
 }
 
+// The admin's list is the source of truth: the built-in reasons are used only
+// when the list has no active item at all. Merging them in brought a disabled
+// default reason straight back into the form.
 function buildReasonOptions(listItems: SystemList[]): CreationReasonOption[] {
   const mapped = listItems
+    .filter((item) => item.isActive !== false)
     .map((item) => ({ value: item.value, label: item.value }))
     .filter((item) => item.value.trim().length > 0);
-  const merged = [
-    ...mapped,
-    ...FALLBACK_DEVICE_DEMO_CREATION_REASONS.filter((fallback) => !mapped.some((item) => item.value === fallback.value)),
-  ];
-  return merged;
+  return mapped.length > 0 ? mapped : FALLBACK_DEVICE_DEMO_CREATION_REASONS;
 }
 
 function buildReceiptHtml(args: {
