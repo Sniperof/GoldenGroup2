@@ -237,6 +237,7 @@ export default function MainLayout() {
     { id: 'devices', label: 'الأجهزة والمخزون', icon: Gem, items: [
       ...((can('devices.nav') || can('devices.view') || can('device_models.manage') || can('spare_parts.manage')) ? [{ path: '/devices', label: 'دليل الأجهزة وقطع الغيار', icon: Gem }] : []),
       ...(can('installed_devices.view') ? [{ path: '/installed-devices', label: 'الأجهزة المركّبة', icon: HardDrive }] : []),
+      ...(can('installed_devices.periodic_tracking.view') ? [{ path: '/periodic-tracking', label: 'متابعة الصيانة الدورية', icon: CalendarCheck }] : []),
     ] },
     { id: 'hr', label: 'الموارد البشرية', icon: Users, items: [
       ...(can('employees.nav') ? [{ path: '/employees', label: 'الموظفون', icon: Users }] : []),

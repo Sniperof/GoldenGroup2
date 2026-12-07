@@ -11,6 +11,7 @@ import { authorize } from '../services/authorizationService.js';
 import { assertGeoUnitInScope } from '../services/geoScopeService.js';
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { createManualPeriodicMaintenanceTask } from '../services/periodicMaintenanceTasks.js';
+import { loadPeriodicCommitmentLabels } from '../services/periodicCommitmentLabels.js';
 import { syncServiceAgreementMovements } from '../services/financialMovements.js';
 import { insertServiceAgreementPayment, normalizeServiceAgreementPayment } from '../services/serviceAgreementPayments.js';
 import {
@@ -273,7 +274,11 @@ router.get('/paged', requirePermission('installed_devices.view', 'clients.device
       pool.query(`SELECT COUNT(*)::int AS total ${fromJoins} ${where}`, params),
     ]);
 
-    res.json({ items: pageResult.rows, total: countResult.rows[0]?.total ?? 0, page, limit });
+    // DEC-031: the commitment label of each device, for the rows the user may see it on.
+    const labels = await loadPeriodicCommitmentLabels(authContext, pageResult.rows);
+    const items = pageResult.rows.map((row: any) => ({ ...row, periodicCommitment: labels.get(Number(row.id)) ?? null }));
+
+    res.json({ items, total: countResult.rows[0]?.total ?? 0, page, limit });
   } catch (err: any) {
     console.error('[installed-devices] paged failed:', err);
     res.status(500).json({ error: 'فشل تحميل الأجهزة', detail: err?.message });

@@ -16,6 +16,7 @@ const enabledSettings: PeriodicMaintenanceSettings = {
   defaultIntervalMonths: 6,
   attachWarningDays: 14,
   attachAllowedStatuses: ['open'],
+  commitmentGraceDays: 30,
 };
 
 test('service-request periodic creation preserves each approved schedule anchor', async () => {

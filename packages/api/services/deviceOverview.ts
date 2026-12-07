@@ -6,6 +6,7 @@
 import type { AuthContext } from '@golden-crm/shared';
 import pool from '../db.js';
 import { authorize } from './authorizationService.js';
+import { loadPeriodicCommitmentLabels, type PeriodicCommitmentLabel } from './periodicCommitmentLabels.js';
 
 const CLOSED_TASK_STATUSES = ['completed', 'cancelled', 'closed'];
 
@@ -28,6 +29,8 @@ export interface DeviceOverview {
     warrantyOverdue: number;
   } | null;
   openTasks: { count: number; nearestDueDate: string | null } | null;
+  /** DEC-031: null when the user may not see periodic tracking on this branch. */
+  periodicCommitment: PeriodicCommitmentLabel | null;
 }
 
 function can(authContext: AuthContext, branchId: number | null, permissions: string[]) {
@@ -50,7 +53,7 @@ export async function loadDeviceOverview(
   const skip = Promise.resolve({ rows: [] as any[] });
   const id = device.id;
 
-  const [nextMaint, lastMaint, warranty, contract, golden, open] = await Promise.all([
+  const [nextMaint, lastMaint, warranty, contract, golden, open, commitment] = await Promise.all([
     canTasks ? pool.query(
       `SELECT id, due_date, status FROM open_tasks
         WHERE device_id = $1 AND task_type = 'periodic_maintenance' AND status <> ALL($2::text[])
@@ -107,6 +110,7 @@ export async function loadDeviceOverview(
         WHERE device_id = $1 AND status <> ALL($2::text[])`,
       [id, CLOSED_TASK_STATUSES],
     ) : skip,
+    loadPeriodicCommitmentLabels(authContext, [device]),
   ]);
 
   const w = warranty.rows[0];
@@ -138,5 +142,6 @@ export async function loadDeviceOverview(
       warrantyOverdue: Number(g?.overdue ?? 0),
     } : null,
     openTasks: canTasks ? { count: Number(open.rows[0]?.count ?? 0), nearestDueDate: dateOnly(open.rows[0]?.nearest) } : null,
+    periodicCommitment: commitment.get(id) ?? null,
   };
 }

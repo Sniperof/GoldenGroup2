@@ -62,6 +62,7 @@ import {
   deliverGoldenWarrantyCardLinks,
 } from './goldenWarrantyCardDelivery.js';
 import {
+  cancelOpenPeriodicMaintenanceForDisconnection,
   cancelUpcomingPeriodicMaintenanceForTransfer,
   generateFirstPeriodicMaintenanceTask,
   PeriodicMaintenanceTransferError,
@@ -4533,6 +4534,11 @@ export async function applyDeviceDisconnectionResult(
           WHERE id = $1`,
         [Number(vt.device_id)],
       );
+      // DEC-031 D11: an out-of-service device carries no open periodic.
+      await cancelOpenPeriodicMaintenanceForDisconnection(db, {
+        installedDeviceId: Number(vt.device_id),
+        performedByUserId,
+      });
     }
 
     const { rows: disconnectionRows } = await db.query(

@@ -543,6 +543,74 @@ export interface PagedInstalledDevicesResponse {
   limit: number;
 }
 
+/** DEC-031 — the state of a device's current periodic, or why it has none. */
+export type PeriodicTrackingState = 'outside' | 'within' | 'neutral' | 'no_periodic' | 'not_covered';
+export type PeriodicCommitmentStatus = 'neutral' | 'within' | 'outside';
+
+export interface PeriodicTrackingRow {
+  id: number;
+  deviceStatus: string;
+  branchId: number | null;
+  serialNumber: string | null;
+  deviceModelName: string | null;
+  customerId: number;
+  customerName: string | null;
+  branchName: string | null;
+  installationGeoUnitName: string | null;
+  isGoldenWarranty: boolean;
+  intervalDays: number | null;
+  currentTaskId: number | null;
+  currentTaskStatus: string | null;
+  originalDueDate: string | null;
+  expectedDate: string | null;
+  /** Today minus the original due date: negative = days left before it. */
+  daysFromDue: number | null;
+  state: PeriodicTrackingState;
+  lastExecutedTaskId: number | null;
+  lastExecutedDate: string | null;
+  lastExecutedState: PeriodicCommitmentStatus | null;
+  lastExecutedSource: 'execution' | 'backfill' | null;
+  executedNeutral: number;
+  executedWithin: number;
+  executedOutside: number;
+}
+
+/** DEC-031: the commitment label of a device in the devices table and the device page. */
+export interface PeriodicCommitmentLabel {
+  state: PeriodicTrackingState;
+  daysFromDue: number | null;
+  originalDueDate: string | null;
+  currentTaskId: number | null;
+  graceDays: number;
+  /** DEC-031 D11: shown beside the state; the count is unchanged. */
+  deviceFaulty: boolean;
+  executedNeutral: number;
+  executedWithin: number;
+  executedOutside: number;
+}
+
+export interface PeriodicTrackingParams {
+  branchId?: number | null;
+  search?: string;
+  state?: string;
+  deviceModel?: string;
+  goldenWarranty?: string;
+  geoIds?: string;
+  sortKey?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  limit?: number;
+}
+
+export interface PeriodicTrackingResponse {
+  items: PeriodicTrackingRow[];
+  total: number;
+  page: number;
+  limit: number;
+  counts: Record<PeriodicTrackingState, number>;
+  graceDays: number;
+}
+
 export interface PagedInstalledDevicesParams {
   branchId?: number | null;      // narrows a GLOBAL viewer to one branch (X-Branch-Id)
   customerId?: number;
@@ -823,6 +891,8 @@ export interface DeviceOverview {
     warrantyOverdue: number;
   } | null;
   openTasks: { count: number; nearestDueDate: string | null } | null;
+  /** DEC-031: null when the user may not see periodic tracking on this branch. */
+  periodicCommitment: PeriodicCommitmentLabel | null;
 }
 
 /** One line of the installed-device change log (migration 498). Values are readable text. */
@@ -844,7 +914,7 @@ export interface DeviceActivityEntry {
   performedByName: string | null;
 }
 
-export type DeviceLifecycleCategory = 'entry' | 'status' | 'tasks' | 'contract' | 'warranties' | 'possession';
+export type DeviceLifecycleCategory = 'entry' | 'status' | 'tasks' | 'contract' | 'warranties' | 'possession' | 'commitment';
 
 /** One milestone of the device lifecycle timeline (derived on the server). */
 export interface DeviceLifecycleEvent {
@@ -1789,6 +1859,21 @@ export const api = {
       const suffix = query.size > 0 ? `?${query.toString()}` : '';
       return request<PagedInstalledDevicesResponse>(
         `/installed-devices/paged${suffix}`,
+        branchId != null ? { headers: { 'X-Branch-Id': String(branchId) } } : undefined,
+      );
+    },
+    /** DEC-031: periodic maintenance tracking — one row per device, with per-state counts. */
+    listPeriodicTracking: (params: PeriodicTrackingParams = {}) => {
+      const { branchId, ...rest } = params;
+      const query = new URLSearchParams();
+      Object.entries(rest).forEach(([key, value]) => {
+        if (value !== undefined && value !== null && value !== '' && value !== 'all') {
+          query.set(key, String(value));
+        }
+      });
+      const suffix = query.size > 0 ? `?${query.toString()}` : '';
+      return request<PeriodicTrackingResponse>(
+        `/periodic-tracking${suffix}`,
         branchId != null ? { headers: { 'X-Branch-Id': String(branchId) } } : undefined,
       );
     },

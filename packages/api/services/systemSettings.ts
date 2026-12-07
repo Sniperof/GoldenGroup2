@@ -93,6 +93,7 @@ export const SYSTEM_SETTING_DEFAULTS = {
   periodic_default_interval_months: 6,
   periodic_attach_warning_days: 14,
   periodic_attach_allowed_statuses: ['open', 'assigned', 'in_scheduling', 'scheduled', 'waiting_execution'],
+  periodic_commitment_grace_days: 30,          // DEC-031 D2
 } as const;
 
 export interface PeriodicMaintenanceSettings {
@@ -101,6 +102,8 @@ export interface PeriodicMaintenanceSettings {
   defaultIntervalMonths: number;
   attachWarningDays: number;
   attachAllowedStatuses: string[];
+  /** DEC-031 D2: days on each side of the original due date that form the commitment window. */
+  commitmentGraceDays: number;
 }
 
 export async function getPeriodicMaintenanceSettings(): Promise<PeriodicMaintenanceSettings> {
@@ -111,12 +114,14 @@ export async function getPeriodicMaintenanceSettings(): Promise<PeriodicMaintena
     defaultIntervalMonths,
     attachWarningDays,
     attachAllowedStatuses,
+    commitmentGraceDays,
   ] = await Promise.all([
     getSystemSettingBoolean('periodic_auto_generate_enabled', defaults.periodic_auto_generate_enabled),
     getSystemSettingBoolean('periodic_manual_creation_enabled', defaults.periodic_manual_creation_enabled),
     getSystemSettingNumber('periodic_default_interval_months', defaults.periodic_default_interval_months),
     getSystemSettingNumber('periodic_attach_warning_days', defaults.periodic_attach_warning_days),
     getSystemSettingJson<string[]>('periodic_attach_allowed_statuses', [...defaults.periodic_attach_allowed_statuses]),
+    getSystemSettingNumber('periodic_commitment_grace_days', defaults.periodic_commitment_grace_days),
   ]);
 
   return {
@@ -127,5 +132,8 @@ export async function getPeriodicMaintenanceSettings(): Promise<PeriodicMaintena
     attachAllowedStatuses: Array.isArray(attachAllowedStatuses)
       ? attachAllowedStatuses.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
       : [...defaults.periodic_attach_allowed_statuses],
+    commitmentGraceDays: Number.isFinite(commitmentGraceDays)
+      ? Math.max(0, Math.floor(commitmentGraceDays))
+      : defaults.periodic_commitment_grace_days,
   };
 }

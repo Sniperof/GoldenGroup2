@@ -35,6 +35,7 @@ const DEFAULT_PERIODIC_SETTINGS = {
     periodic_default_interval_months: '6',
     periodic_attach_warning_days: '14',
     periodic_attach_allowed_statuses: '["open","assigned","in_scheduling","scheduled","waiting_execution"]',
+    periodic_commitment_grace_days: '30',
 };
 const DEFAULT_NAME_NOMINATION_SETTINGS = {
     name_nomination_max_names_per_request: '50',
@@ -618,6 +619,7 @@ export default function SystemSettings() {
                             {([
                                 ['periodic_default_interval_months', 'الفترة الافتراضية بالأشهر', 1],
                                 ['periodic_attach_warning_days', 'تنبيه الربط قبل عدد أيام', 0],
+                                ['periodic_commitment_grace_days', 'أيام السماح قبل الاستحقاق وبعده (فترة الالتزام)', 0],
                             ] as const).map(([key, label, min]) => (
                                 <div key={key} className="border border-slate-100 rounded-xl p-4">
                                     <label className="block text-xs font-bold text-slate-600 mb-1.5">{label}</label>

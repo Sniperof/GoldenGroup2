@@ -9,6 +9,8 @@ import BranchScopeIndicator from '../../components/BranchScopeIndicator';
 import { useGeoCascade, GeoCascadeFields } from '../../components/filters/GeoCascadeFilter';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
+import type { PeriodicCommitmentLabel } from '../../lib/api';
+import { PERIODIC_STATE_CONFIG, PeriodicCommitmentCell } from '../../components/devices/PeriodicCommitmentBadge';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
@@ -38,6 +40,8 @@ interface InstalledDevice {
     contractNumber: string | null;
     customerName: string | null;
     branchName: string | null;
+    /** DEC-031: null when the user may not see periodic tracking on this device's branch. */
+    periodicCommitment?: PeriodicCommitmentLabel | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -114,6 +118,8 @@ export default function InstalledDevicesList() {
     const [branchOptions, setBranchOptions] = useState<{ id: number; name: string }[]>([]);
 
     const canViewDevices = hasPermission('installed_devices.view');
+    // DEC-031: the server fills the label only on rows the user may see it on.
+    const canViewPeriodicTracking = hasPermission('installed_devices.periodic_tracking.view');
 
     // Branch scope follows installed_devices.view (NOT identity): only a GLOBAL
     // viewer may narrow by branch; BRANCH is server-scoped. Devices are branch-only.
@@ -328,6 +334,13 @@ export default function InstalledDevicesList() {
                 return <span className={`px-2.5 py-1 rounded-full text-xs font-medium border ${s.style}`}>{s.label}</span>;
             },
         },
+        ...(canViewPeriodicTracking ? [{
+            key: 'periodicCommitment', label: 'حالة الدورية',
+            exportValue: (d: InstalledDevice) => d.periodicCommitment ? PERIODIC_STATE_CONFIG[d.periodicCommitment.state]?.label ?? '' : '',
+            render: (d: InstalledDevice) => d.periodicCommitment
+                ? <PeriodicCommitmentCell label={d.periodicCommitment} />
+                : <span className="text-xs text-slate-400">—</span>,
+        } satisfies ColumnDef<InstalledDevice>] : []),
     ];
 
     if (!canViewDevices) {

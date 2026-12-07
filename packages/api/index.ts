@@ -46,6 +46,7 @@ import serviceAgreementsRouter from './routes/serviceAgreements.js';
 import duesRouter from './routes/dues.js';
 import deviceModelsRouter from './routes/deviceModels.js';
 import installedDevicesRouter from './routes/installedDevices.js';
+import periodicTrackingRouter from './routes/periodicTracking.js';
 import sparePartsRouter from './routes/spareParts.js';
 import maintenanceRequestsRouter from './routes/maintenanceRequests.js';
 import emergencyTicketsRouter from './routes/emergencyTickets.js';
@@ -281,6 +282,7 @@ app.use('/api/gifts', requireAuth, giftsRouter);
 app.use('/api/service-agreements', serviceAgreementsRouter); // DEC-CT-02
 app.use('/api/device-models', deviceModelsRouter);
 app.use('/api/installed-devices', installedDevicesRouter);
+app.use('/api/periodic-tracking', periodicTrackingRouter);
 app.use('/api/device-warranties', deviceWarrantiesRouter);
 app.use('/api/devices', devicePossessionRouter); // DEC-CT-09
 app.use('/api/device-parts', devicePartsRouter);

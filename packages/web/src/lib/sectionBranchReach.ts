@@ -17,6 +17,7 @@ export const SECTION_VIEW_PERMISSIONS: ReadonlyArray<readonly [prefix: string, p
   ['/contracts', 'contracts.view_list'],
   ['/employees', 'employees.view_list'],
   ['/installed-devices', 'installed_devices.view'],
+  ['/periodic-tracking', 'installed_devices.periodic_tracking.view'],
   ['/complaints', 'complaints.view_list'],
   ['/admin/users', 'admin.users.view_list'],
   ['/tasks/open', 'open_tasks.view'],
