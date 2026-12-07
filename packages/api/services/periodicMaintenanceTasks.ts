@@ -275,6 +275,81 @@ export async function cancelUpcomingPeriodicMaintenanceForContractCancel(
   return taskIds;
 }
 
+/**
+ * DEC-031 D11 — a successful disconnection takes the device out of service, so
+ * its open periodic is no longer field work: cancel it with its visit tasks.
+ * Unlike the contract-cancel path this never blocks the disconnection result:
+ * a periodic already being executed is left alone. A re-installed device gets
+ * a fresh first periodic when it is activated again.
+ */
+export async function cancelOpenPeriodicMaintenanceForDisconnection(
+  db: Queryable,
+  input: {
+    installedDeviceId: number;
+    performedByUserId: number | null;
+  },
+): Promise<number[]> {
+  const { rows } = await db.query(
+    `SELECT ot.id, ot.status
+       FROM open_tasks ot
+      WHERE ot.task_type = 'periodic_maintenance'
+        AND ot.device_id = $1
+        AND ot.status = ANY($2::text[])
+        AND NOT EXISTS (
+          SELECT 1
+            FROM visit_tasks vt
+            JOIN field_visits fv ON fv.id = vt.field_visit_id
+            LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
+           WHERE vt.source_open_task_id = ot.id
+             AND vt.status = 'in_progress'
+             AND fv.status IN ('in_progress', 'ended')
+             AND vtr.final_decision IS NULL
+        )
+      ORDER BY ot.id
+      FOR UPDATE OF ot`,
+    [input.installedDeviceId, [...UPCOMING_PERIODIC_STATUSES]],
+  );
+  if (rows.length === 0) return [];
+
+  const taskIds = rows.map(row => Number(row.id));
+  const previousStatuses = rows.map(row => String(row.status));
+
+  await db.query(
+    `UPDATE open_tasks
+        SET status = 'cancelled',
+            cancellation_reason = 'فك الجهاز',
+            updated_at = NOW()
+      WHERE id = ANY($1::int[])`,
+    [taskIds],
+  );
+
+  await db.query(
+    `UPDATE visit_tasks
+        SET status = 'cancelled',
+            updated_at = NOW()
+      WHERE source_open_task_id = ANY($1::int[])
+        AND status NOT IN ('completed', 'cancelled')`,
+    [taskIds],
+  );
+
+  await db.query(
+    `INSERT INTO task_activity_log (
+       task_id, event_type, performed_by, role, old_value, new_value, reason
+     )
+     SELECT transition.task_id,
+            'status_change',
+            $3,
+            'system',
+            transition.old_status,
+            'cancelled',
+            'device_disconnected'
+       FROM unnest($1::int[], $2::text[]) AS transition(task_id, old_status)`,
+    [taskIds, previousStatuses, input.performedByUserId],
+  );
+
+  return taskIds;
+}
+
 function parseMaintenancePlanDays(plan: string | null | undefined, defaultMonths: number): number {
   const value = String(plan ?? '').trim().toLowerCase();
   if (!value) return defaultMonths * 30;
@@ -537,6 +612,75 @@ export async function generateFirstPeriodicMaintenanceTask(
 }
 
 /**
+ * DEC-031 D4/D5: freeze the commitment state a periodic was executed in —
+ * within from `graceDays` before its original due date to `graceDays` after
+ * it, neutral before that window, outside beyond it. The execution day is the latest visit of the task that did
+ * the work (the periodic itself, or the emergency that covered it); with no
+ * visit, the day the result is recorded. Already frozen → left as is, so a
+ * re-save or a later grace change never reclassifies it.
+ */
+export async function freezePeriodicCommitmentStatus(
+  db: Queryable,
+  periodicTaskId: number,
+  executedByTaskId: number,
+  graceDays: number,
+): Promise<void> {
+  await db.query(
+    `INSERT INTO open_task_periodic_payload (open_task_id)
+     SELECT id FROM open_tasks WHERE id = $1 AND task_type = 'periodic_maintenance'
+     ON CONFLICT (open_task_id) DO NOTHING`,
+    [periodicTaskId],
+  );
+  await db.query(
+    `UPDATE open_task_periodic_payload p
+        SET commitment_status = CASE
+              WHEN v.visit_date < p.original_due_date - $3::int THEN 'neutral'
+              WHEN v.visit_date <= p.original_due_date + $3::int THEN 'within'
+              ELSE 'outside'
+            END,
+            commitment_visit_date = v.visit_date,
+            commitment_grace_days = $3::int,
+            commitment_source = 'execution',
+            commitment_classified_at = NOW(),
+            updated_at = NOW()
+       FROM (
+         SELECT COALESCE(
+                  (SELECT fv.scheduled_date::date
+                     FROM visit_tasks vt
+                     JOIN field_visits fv ON fv.id = vt.field_visit_id
+                    WHERE vt.source_open_task_id = $2
+                    ORDER BY vt.id DESC
+                    LIMIT 1),
+                  CURRENT_DATE
+                ) AS visit_date
+       ) v
+      WHERE p.open_task_id = $1
+        AND p.commitment_status IS NULL
+        AND p.original_due_date IS NOT NULL`,
+    [periodicTaskId, executedByTaskId, Math.max(0, Math.floor(graceDays))],
+  );
+}
+
+/**
+ * A periodic result re-saved away from `performed` is no longer executed:
+ * its live-frozen state goes (a backfilled one is history and stays).
+ */
+export async function clearPeriodicCommitmentStatus(db: Queryable, periodicTaskId: number): Promise<void> {
+  await db.query(
+    `UPDATE open_task_periodic_payload
+        SET commitment_status = NULL,
+            commitment_visit_date = NULL,
+            commitment_grace_days = NULL,
+            commitment_source = NULL,
+            commitment_classified_at = NULL,
+            updated_at = NOW()
+      WHERE open_task_id = $1
+        AND commitment_source = 'execution'`,
+    [periodicTaskId],
+  );
+}
+
+/**
  * Eager next periodic task. The cycle restarts from the day the work was
  * actually EXECUTED (the date of the last visit that carried it), not from the
  * previous task's planned due date: a periodic done early or late shifts the
@@ -550,6 +694,9 @@ export async function generateNextPeriodicMaintenanceTask(
   executedByTaskId: number = completedPeriodicTaskId,
 ): Promise<PeriodicMaintenanceGenerationResult> {
   const settings = await getPeriodicMaintenanceSettings();
+  // Both execution paths (performed, covered within an emergency) end here, so
+  // the state is frozen here — even when generating the next one is switched off.
+  await freezePeriodicCommitmentStatus(db, completedPeriodicTaskId, executedByTaskId, settings.commitmentGraceDays);
   if (!settings.autoGenerateEnabled) {
     return { createdTaskId: null, skippedReason: 'auto_generation_disabled', dueDate: null, intervalDays: null };
   }

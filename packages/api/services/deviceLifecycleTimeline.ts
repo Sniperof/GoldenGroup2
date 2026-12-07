@@ -11,8 +11,10 @@
 import type { AuthContext } from '@golden-crm/shared';
 import pool from '../db.js';
 import { authorize } from './authorizationService.js';
+import { PERIODIC_TRACKING_PERMISSION } from './periodicCommitmentLabels.js';
+import { getPeriodicMaintenanceSettings } from './systemSettings.js';
 
-export type DeviceLifecycleCategory = 'entry' | 'status' | 'tasks' | 'contract' | 'warranties' | 'possession';
+export type DeviceLifecycleCategory = 'entry' | 'status' | 'tasks' | 'contract' | 'warranties' | 'possession' | 'commitment';
 
 export interface DeviceLifecycleEvent {
   key: string;
@@ -36,6 +38,7 @@ const CATEGORY_PERMISSIONS: Partial<Record<DeviceLifecycleCategory, string[]>> =
   tasks: ['open_tasks.view', 'field_visits.view', 'clients.visits.view'],
   contract: ['contracts.view_list', 'clients.purchase_history.view'],
   possession: ['installed_devices.possession.view'],
+  commitment: [PERIODIC_TRACKING_PERMISSION],
 };
 
 const NON_MILESTONE_DECISIONS = ['cancelled', 'rescheduled', 'reschedule'];
@@ -80,7 +83,24 @@ const HOLDER_LABELS: Record<string, string> = {
 
 const WARRANTY_LABELS: Record<string, string> = { contract: 'كفالة العقد', golden: 'كفالة ذهبية' };
 
+const COMMITMENT_LABELS: Record<string, string> = {
+  neutral: 'وهي حيادية', within: 'ضمن الالتزام', outside: 'خارج الالتزام',
+};
+
+// Coded cancellation reasons a periodic can carry; free text passes through.
+const PERIODIC_CANCEL_REASONS: Record<string, string> = {
+  device_retrieved_for_replacement: 'سُحب الجهاز للاستبدال',
+  activation_reversed: 'أُلغي تشغيل الجهاز',
+  result_reverted: 'أُلغيت النتيجة',
+};
+
 const MIN_RELIABLE = Date.UTC(2010, 0, 1);
+
+/** YYYY-MM-DD shifted by whole days, on the UTC calendar. */
+function addDays(date: string, days: number): string {
+  const t = Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)));
+  return new Date(t + days * 86_400_000).toISOString().slice(0, 10);
+}
 
 function toIso(value: unknown): string | null {
   if (value == null) return null;
@@ -120,11 +140,13 @@ export async function listDeviceLifecycle(
   const can = (category: keyof typeof CATEGORY_PERMISSIONS) =>
     (CATEGORY_PERMISSIONS[category] ?? []).some(permission =>
       authorize(authContext, { permission, branchId: device.branchId }).allowed);
-  const allowed = { tasks: can('tasks'), contract: can('contract'), possession: can('possession') };
+  const allowed = {
+    tasks: can('tasks'), contract: can('contract'), possession: can('possession'), commitment: can('commitment'),
+  };
   const id = device.id;
   const skip = Promise.resolve({ rows: [] as any[] });
 
-  const [entry, statusMoves, tasks, results, warranties, possession] = await Promise.all([
+  const [entry, statusMoves, tasks, results, warranties, possession, periodics, settings] = await Promise.all([
     pool.query(
       `SELECT d.created_at, d.device_source, d.delivery_date, d.installation_date, d.activated_at,
               d.contract_id, ct.contract_number, ct.contract_date, ct.cancelled_at, ct.cancellation_reason,
@@ -196,6 +218,18 @@ export async function listDeviceLifecycle(
         WHERE p.device_id = $1`,
       [id],
     ) : skip,
+    allowed.commitment ? pool.query(
+      `SELECT ot.id, ot.status, ot.updated_at, ot.cancellation_reason,
+              p.original_due_date::text AS original_due, p.commitment_status, p.commitment_visit_date::text AS visit_date,
+              p.commitment_grace_days, p.commitment_source
+         FROM open_tasks ot
+         JOIN open_task_periodic_payload p ON p.open_task_id = ot.id
+        WHERE ot.device_id = $1
+          AND ot.task_type = 'periodic_maintenance'
+          AND p.original_due_date IS NOT NULL`,
+      [id],
+    ) : skip,
+    allowed.commitment ? getPeriodicMaintenanceSettings() : Promise.resolve(null),
   ]);
 
   const events: DeviceLifecycleEvent[] = [];
@@ -330,6 +364,52 @@ export async function listDeviceLifecycle(
       title: `انتقلت الحيازة إلى ${holder}`, detail: null, actor: p.actor ?? null,
       link: p.holder_type === 'customer' && p.holder_id != null ? { type: 'client', id: Number(p.holder_id) } : null,
     }));
+  }
+
+  // ── Commitment (DEC-031 D12) ─────────────────────────────────────────────
+  // Derived from the frozen original due date and the grace days: the window
+  // opens at due − grace and is exceeded the day after due + grace. Each step
+  // shows only once it happened — before the execution, the cancellation or
+  // today, whichever ends the periodic's run.
+  for (const p of periodics.rows) {
+    const due = dateOnlyOf(p.original_due);
+    if (!due) continue;
+    const executed = p.commitment_status != null && p.visit_date != null;
+    const grace = executed ? Number(p.commitment_grace_days) : Number(settings?.commitmentGraceDays ?? 0);
+    const endedAt = ['completed', 'closed', 'cancelled'].includes(p.status) ? dateOnlyOf(toIso(p.updated_at)) : null;
+    const cutoff = [executed ? dateOnlyOf(p.visit_date) : endedAt, today].filter(Boolean).sort()[0] as string;
+    const link = { type: 'task' as const, id: Number(p.id), taskType: 'periodic_maintenance' };
+    const dueDetail = `الاستحقاق الأصلي ${due} · السماح ${grace} يوماً`;
+
+    const windowStart = addDays(due, -grace);
+    if (windowStart <= cutoff) {
+      events.push(event({
+        key: `commitment-in:${p.id}`, category: 'commitment', kind: 'commitment_entered', at: windowStart, dateOnly: true,
+        title: `دخلت الدورية #${p.id} فترة الالتزام`, detail: dueDetail, actor: null, link,
+      }));
+    }
+    const outsideStart = addDays(due, grace + 1);
+    if (outsideStart <= cutoff) {
+      events.push(event({
+        key: `commitment-out:${p.id}`, category: 'commitment', kind: 'commitment_exceeded', at: outsideStart, dateOnly: true,
+        title: `خرجت الدورية #${p.id} عن فترة الالتزام`, detail: dueDetail, actor: null, link,
+      }));
+    }
+    if (executed) {
+      events.push(event({
+        key: `commitment-done:${p.id}`, category: 'commitment', kind: `commitment_executed_${p.commitment_status}`,
+        at: dateOnlyOf(p.visit_date)!, dateOnly: true,
+        title: `نُفِّذت الدورية #${p.id} ${COMMITMENT_LABELS[p.commitment_status] ?? ''}`.trim(),
+        detail: joinDetail(dueDetail, p.commitment_source === 'backfill' && 'تصنيف بأثر رجعي'),
+        actor: null, link,
+      }));
+    } else if (p.status === 'cancelled' && endedAt) {
+      events.push(event({
+        key: `commitment-cancel:${p.id}`, category: 'commitment', kind: 'periodic_cancelled', at: toIso(p.updated_at)!, dateOnly: false,
+        title: `أُلغيت الدورية #${p.id}`,
+        detail: p.cancellation_reason ? (PERIODIC_CANCEL_REASONS[p.cancellation_reason] ?? p.cancellation_reason) : null, actor: null, link,
+      }));
+    }
   }
 
   // Newest first; a date-only event sorts as the end of its day.

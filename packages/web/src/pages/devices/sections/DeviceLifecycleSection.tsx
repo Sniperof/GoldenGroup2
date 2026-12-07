@@ -5,7 +5,8 @@
 // which field is the «سجل التغييرات» section.
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Activity, Award, CalendarClock, FileSignature, Loader2, PackagePlus, Route, Siren, UserCheck, type LucideIcon,
+  Activity, AlertTriangle, Award, CalendarCheck, CalendarClock, CircleDashed, FileSignature, Hourglass, Loader2,
+  PackagePlus, Route, Siren, UserCheck, XCircle, type LucideIcon,
 } from '../../../components/ui/icons';
 import LifecycleTimeline, {
   LifecycleStat, formatLifecycleDate, type LifecycleCategoryMeta, type TimelineEvent,
@@ -21,6 +22,8 @@ const CATEGORIES: Record<DeviceLifecycleCategory, LifecycleCategoryMeta> = {
   contract: { label: 'العقد', icon: FileSignature, tone: { icon: 'bg-violet-100 text-violet-700', chipOn: 'border-violet-200 bg-violet-50 text-violet-800', pill: 'bg-violet-50 text-violet-700' } },
   warranties: { label: 'الكفالات', icon: Award, tone: { icon: 'bg-amber-100 text-amber-700', chipOn: 'border-amber-200 bg-amber-50 text-amber-800', pill: 'bg-amber-50 text-amber-700' } },
   possession: { label: 'الحيازة', icon: UserCheck, tone: { icon: 'bg-teal-100 text-teal-700', chipOn: 'border-teal-200 bg-teal-50 text-teal-800', pill: 'bg-teal-50 text-teal-700' } },
+  // DEC-031 D12: how each periodic moved through its commitment window.
+  commitment: { label: 'الالتزام بالدورية', icon: CalendarCheck, tone: { icon: 'bg-amber-100 text-amber-700', chipOn: 'border-amber-200 bg-amber-50 text-amber-800', pill: 'bg-amber-50 text-amber-700' } },
 };
 
 // Emergencies stand out; a cancelled contract or warranty fades.
@@ -29,6 +32,12 @@ const KIND_OVERRIDES: Record<string, { icon: LucideIcon; tone: string }> = {
   contract_cancelled: { icon: FileSignature, tone: 'bg-slate-100 text-slate-500' },
   warranty_cancelled: { icon: Award, tone: 'bg-slate-100 text-slate-500' },
   warranty_expired: { icon: Award, tone: 'bg-slate-100 text-slate-500' },
+  commitment_entered: { icon: Hourglass, tone: 'bg-amber-100 text-amber-700' },
+  commitment_exceeded: { icon: AlertTriangle, tone: 'bg-red-100 text-red-700' },
+  commitment_executed_within: { icon: CalendarCheck, tone: 'bg-emerald-100 text-emerald-700' },
+  commitment_executed_outside: { icon: CalendarCheck, tone: 'bg-red-100 text-red-700' },
+  commitment_executed_neutral: { icon: CircleDashed, tone: 'bg-slate-100 text-slate-600' },
+  periodic_cancelled: { icon: XCircle, tone: 'bg-slate-100 text-slate-500' },
 };
 
 function linkTo(event: DeviceLifecycleEvent): string | null {

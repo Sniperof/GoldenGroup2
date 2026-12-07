@@ -9,6 +9,7 @@ import {
 } from '../../../components/ui/icons';
 import type { DeviceOverview } from '../../../lib/api';
 import { getOpenTaskDetailPath } from '../../../lib/taskRoutes';
+import { FaultyDeviceFlag, PERIODIC_STATE_CONFIG, PeriodicStateBadge, periodicStateDetail } from '../../../components/devices/PeriodicCommitmentBadge';
 
 const LOCALE = 'ar-SY-u-nu-latn';
 
@@ -150,6 +151,25 @@ function MaintenanceIndicator({ m }: { m: NonNullable<DeviceOverview['maintenanc
   );
 }
 
+// DEC-031: the commitment state of the current periodic and the executed counters.
+function CommitmentIndicator({ c }: { c: NonNullable<DeviceOverview['periodicCommitment']> }) {
+  const cfg = PERIODIC_STATE_CONFIG[c.state];
+  const detail = periodicStateDetail(c.state, c.daysFromDue, c.graceDays);
+  const executed = c.executedNeutral + c.executedWithin + c.executedOutside;
+  return (
+    <Indicator icon={cfg.icon} label="حالة الالتزام بالدورية" tone={cfg.badge.replace(/\s*border-\S+/, '')}>
+      <div className="mt-0.5 flex flex-wrap items-center gap-1">
+        <PeriodicStateBadge state={c.state} size="sm" />
+        {c.deviceFaulty && c.currentTaskId != null && <FaultyDeviceFlag />}
+      </div>
+      <Sub>{detail ?? cfg.hint}</Sub>
+      {executed > 0 && (
+        <Sub>المنفذة: {c.executedWithin} ضمن · {c.executedOutside} خارج · {c.executedNeutral} حيادي</Sub>
+      )}
+    </Indicator>
+  );
+}
+
 function WarrantyIndicator({ w }: { w: DeviceOverview['warranty'] }) {
   if (!w) {
     return (
@@ -216,6 +236,7 @@ export function DeviceOverviewStrip({ device, overview }: { device: any; overvie
       {overview && (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-2">
           {overview.maintenance && <MaintenanceIndicator m={overview.maintenance} />}
+          {overview.periodicCommitment && <CommitmentIndicator c={overview.periodicCommitment} />}
           <WarrantyIndicator w={overview.warranty} />
           {overview.balance && <BalanceIndicator b={overview.balance} />}
           {overview.openTasks && <OpenWorkIndicator o={overview.openTasks} />}

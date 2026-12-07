@@ -32,6 +32,7 @@ import { createInstallmentCollectionTasksForMaintenance } from '../services/inst
 import {
   findPeriodicAttachmentCandidate,
   generateNextPeriodicMaintenanceTask,
+  clearPeriodicCommitmentStatus,
   supersedePeriodicWithinEmergency,
 } from '../services/periodicMaintenanceTasks.js';
 import {
@@ -1652,6 +1653,7 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
         if (finalDecision === 'performed') {
           nextPeriodicTask = await generateNextPeriodicMaintenanceTask(db, taskId, recordedBy);
         } else {
+          await clearPeriodicCommitmentStatus(db, taskId);
           nextPeriodicTask = {
             createdTaskId: null,
             skippedReason: 'periodic_result_requires_followup',
