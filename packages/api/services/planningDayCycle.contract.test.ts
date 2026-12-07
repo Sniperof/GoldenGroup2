@@ -48,6 +48,19 @@ test('only unfinished planning tasks are released and every release is audited',
   assert.match(service, /COUNT\(\*\) FILTER \(WHERE st\.status = 'booked'\)/);
 });
 
+test('a scheduling task of the team and day is released even when its target was closed elsewhere', () => {
+  // An instant visit, «لا تتصل» or a partial booking closes the contact target
+  // first; the close must still return the task by its team and day.
+  assert.match(service, /const IN_SCHEDULING_FOR_TEAM_DAY = `\([\s\S]*ot\.status = 'in_scheduling'[\s\S]*ot\.assigned_for_date = \$2::date[\s\S]*ot\.assigned_team_key = \$3[\s\S]*NOT EXISTS \([\s\S]*live_fv\.status IN \('scheduled', 'in_progress', 'ended'\)/);
+  // Counted in the preview and applied in the release.
+  const uses = service.match(/OR \$\{IN_SCHEDULING_FOR_TEAM_DAY\}/g) ?? [];
+  assert.equal(uses.length, 2);
+  const preview = service.slice(service.indexOf('async function loadPreview'), service.indexOf('export async function previewPlanningDayCycleClose'));
+  assert.match(preview, /OR \$\{IN_SCHEDULING_FOR_TEAM_DAY\}/);
+  const close = service.slice(service.indexOf('export async function closePlanningDayCycle'), service.indexOf('export async function closeExpiredPlanningDayCycles'));
+  assert.match(close, /OR \$\{IN_SCHEDULING_FOR_TEAM_DAY\}/);
+});
+
 test('closed cycles reject planning, generation and telemarketer writes', () => {
   assert.match(planningRoute, /assertPlanningDayCycleWritable\(pool, branchId, date, teamKey\)/);
   assert.match(telemarketingRoute, /assertPlanningDayCycleWritable\(pgClient, branchId, date, teamKey\)/);

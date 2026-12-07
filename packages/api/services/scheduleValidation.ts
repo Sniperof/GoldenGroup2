@@ -2,7 +2,7 @@
 // (DEC-026 D3/D4). Pure: the route loads employees, branch types and the
 // stored row, this decides.
 
-import { TEAM_KEY_PATTERN, type ScheduledTeam, type TeamTypeCatalog } from './daySchedule.js';
+import { TEAM_KEY_PATTERN, teamIdentity, type ScheduledTeam, type TeamTypeCatalog } from './daySchedule.js';
 
 export interface ScheduleEmployeeInfo {
   id: number;
@@ -13,7 +13,7 @@ export interface ScheduleEmployeeInfo {
   canAppearInSchedule: boolean;
 }
 
-export type ScheduleValidationResult = { ok: true } | { ok: false; error: string };
+export type ScheduleValidationResult = { ok: true } | { ok: false; error: string; teamIndex?: number };
 
 export class SchedulePayloadError extends Error {}
 
@@ -23,10 +23,15 @@ function fail(error: string): ScheduleValidationResult {
 
 /**
  * Parse the request body into own teams. Entries are `{ key?, teamType, members }`
- * or `{ key, locked: true }` placeholders (skipped). A missing key is filled by
+ * or `{ key, locked: true }` placeholders (skipped). A missing key, or one
+ * `isKnownKey` rejects (a key the stored day does not hold), is filled by
  * `assignKey` (a fresh, never-used `team_N`).
  */
-export function parseScheduleTeams(body: unknown, assignKey: () => string): ScheduledTeam[] {
+export function parseScheduleTeams(
+  body: unknown,
+  assignKey: () => string,
+  isKnownKey: (key: string) => boolean = () => true,
+): ScheduledTeam[] {
   const raw = (body as any)?.teams;
   if (!Array.isArray(raw)) throw new SchedulePayloadError('صيغة جدول الفرق غير صحيحة');
   const teams: ScheduledTeam[] = [];
@@ -42,7 +47,7 @@ export function parseScheduleTeams(body: unknown, assignKey: () => string): Sche
     }
     let key = typeof entry.key === 'string' ? entry.key : '';
     if (key && !TEAM_KEY_PATTERN.test(key)) throw new SchedulePayloadError(`مفتاح الفريق ${position} غير صالح`);
-    if (!key) key = assignKey();
+    if (!key || !isKnownKey(key)) key = assignKey();
     if (keys.has(key)) throw new SchedulePayloadError(`مفتاح الفريق ${key} مكرر`);
     keys.add(key);
 
@@ -77,56 +82,90 @@ export function validateScheduledTeams(params: {
   employees: Map<number, ScheduleEmployeeInfo>;
   branchId: number;
   /**
-   * Employees allowed in more than one team of the day after a move checked by
-   * planTeamMoves (DEC-028). Never twice in the same team.
+   * Employees allowed in more than one team of the day, as checked by
+   * planTeamMoves: a move after the plan ended (DEC-028) or a caller serving
+   * several teams (DEC-029). Never twice in the same team.
    */
   repeatableEmployeeIds?: Set<number>;
+  /**
+   * The stored teams of the day. A stored team the save leaves unchanged is
+   * not re-validated, and in a changed team only members new to their slot are
+   * checked: rules that changed since the team was saved (an employee
+   * deactivated or moved, a role or permission edited, a type's slots edited)
+   * must not block every later save of the day, since a frozen or closed team
+   * can be neither fixed nor deleted. Duplicates are always checked.
+   */
+  storedTeams?: ScheduledTeam[];
 }): ScheduleValidationResult {
   const { teams, catalog, branchTeamTypes, storedTypeByKey, employees, branchId } = params;
   const repeatable = params.repeatableEmployeeIds ?? new Set<number>();
   const placedIn = new Map<number, { teamKey: string; label: string }>();
+  const storedByKey = new Map((params.storedTeams ?? []).map(team => [team.key, team]));
+
+  // The duplicate message when `id` is already placed (and may not repeat), else null.
+  const place = (id: number, teamKey: string, label: string): string | null => {
+    const previous = placedIn.get(id);
+    if (previous && (previous.teamKey === teamKey || !repeatable.has(id))) {
+      return `لا يمكن تكرار الموظف #${id} في أكثر من خانة (${previous.label} و ${label})`;
+    }
+    placedIn.set(id, { teamKey, label });
+    return null;
+  };
 
   for (const [index, team] of teams.entries()) {
     const position = `الفريق ${index + 1}`;
+    const failAt = (error: string): ScheduleValidationResult => ({ ok: false, error, teamIndex: index });
     const type = catalog.get(team.teamType);
-    if (!type) return fail(`${position}: نوع الفريق غير موجود`);
+    const stored = storedByKey.get(team.key);
+    const unchanged = stored != null && teamIdentity(stored, team.key) === teamIdentity(team, team.key);
+
+    if (unchanged) {
+      for (const [slotKey, ids] of Object.entries(team.members)) {
+        const slotLabel = type?.slots.find(slot => slot.slotKey === slotKey)?.label ?? slotKey;
+        for (const id of ids) {
+          const duplicate = place(id, team.key, `${position} (${slotLabel})`);
+          if (duplicate) return failAt(duplicate);
+        }
+      }
+      continue;
+    }
+
+    if (!type) return failAt(`${position}: نوع الفريق غير موجود`);
     const keepsStoredType = storedTypeByKey.get(team.key) === team.teamType;
     if (!keepsStoredType && (!type.isActive || !branchTeamTypes.has(type.key))) {
-      return fail(`${position}: نوع «${type.name}» غير مفعّل لهذا الفرع`);
+      return failAt(`${position}: نوع «${type.name}» غير مفعّل لهذا الفرع`);
     }
 
     const slotByKey = new Map(type.slots.map(slot => [slot.slotKey, slot]));
     for (const slotKey of Object.keys(team.members)) {
-      if (!slotByKey.has(slotKey)) return fail(`${position}: خانة غير معروفة في نوع «${type.name}»`);
+      if (!slotByKey.has(slotKey)) return failAt(`${position}: خانة غير معروفة في نوع «${type.name}»`);
     }
 
     for (const slot of type.slots) {
       const ids = team.members[slot.slotKey] ?? [];
       if (ids.length < slot.minMembers) {
-        return fail(slot.minMembers === 1
+        return failAt(slot.minMembers === 1
           ? `${position} يجب أن يضم ${slot.label}`
           : `${position}: خانة ${slot.label} تحتاج ${slot.minMembers} أشخاص على الأقل`);
       }
       if (slot.maxMembers != null && ids.length > slot.maxMembers) {
-        return fail(`${position}: خانة ${slot.label} تقبل ${slot.maxMembers} أشخاص كحد أقصى`);
+        return failAt(`${position}: خانة ${slot.label} تقبل ${slot.maxMembers} أشخاص كحد أقصى`);
       }
 
+      const keptInSlot = new Set(stored?.teamType === team.teamType ? stored.members[slot.slotKey] ?? [] : []);
       for (const id of ids) {
-        const label = `${position} (${slot.label})`;
-        const previous = placedIn.get(id);
-        if (previous && (previous.teamKey === team.key || !repeatable.has(id))) {
-          return fail(`لا يمكن تكرار الموظف #${id} في أكثر من خانة (${previous.label} و ${label})`);
-        }
-        placedIn.set(id, { teamKey: team.key, label });
+        const duplicate = place(id, team.key, `${position} (${slot.label})`);
+        if (duplicate) return failAt(duplicate);
+        if (keptInSlot.has(id)) continue;
 
         const employee = employees.get(id);
-        if (!employee) return fail(`الموظف #${id} غير موجود`);
+        if (!employee) return failAt(`الموظف #${id} غير موجود`);
         const who = employee.name ? `${employee.name} (#${id})` : `#${id}`;
-        if (employee.status !== 'active') return fail(`الموظف ${who} غير نشط ولا يمكن حفظه في جدول الفرق`);
-        if (!employee.canAppearInSchedule) return fail(`الموظف ${who} لا يملك صلاحية الظهور في جدولة الفرق`);
-        if (Number(employee.branchId) !== Number(branchId)) return fail(`الموظف ${who} لا يتبع الفرع الحالي`);
+        if (employee.status !== 'active') return failAt(`الموظف ${who} غير نشط ولا يمكن حفظه في جدول الفرق`);
+        if (!employee.canAppearInSchedule) return failAt(`الموظف ${who} لا يملك صلاحية الظهور في جدولة الفرق`);
+        if (Number(employee.branchId) !== Number(branchId)) return failAt(`الموظف ${who} لا يتبع الفرع الحالي`);
         if (employee.roleId == null || !slot.roleIds.includes(employee.roleId)) {
-          return fail(`دور الموظف ${who} لا يناسب خانة ${slot.label}`);
+          return failAt(`دور الموظف ${who} لا يناسب خانة ${slot.label}`);
         }
       }
     }

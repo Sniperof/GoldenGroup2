@@ -1914,9 +1914,6 @@ export const api = {
     listByDevice: (deviceId: number) => request<any[]>(`/open-tasks/device/${deviceId}`),
     collectableInstallments: (clientId: number) => request<any[]>(`/open-tasks/client/${clientId}/collectable-installments`),
     get: (id: number) => request<any>(`/open-tasks/${id}`),
-    /** D3: «عكس التحصيل» of the latest paid result (permission collections.reverse). */
-    reverseCollection: (id: number, reason: ResultReasonInput) =>
-      request<any>(`/open-tasks/${id}/reverse-collection`, { method: 'POST', body: JSON.stringify(reason) }),
     officeCollectionQuote: (id: number) =>
       request<{ collectionDay: string; rate: number | null; usdDue: any | null; remainingBalance: number }>(
         `/open-tasks/${id}/office-collection/quote`,
@@ -2095,7 +2092,7 @@ export const api = {
       request<Array<{ visitId: string; scheduledTime: string | null; cancelledAt: string }>>(
         `/schedules/${date}/office-collection-notices`,
       ),
-    save: (date: string, data: { teams: Array<Partial<DayScheduleTeam> & Record<string, unknown>> }) => request<DaySchedule>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
+    save: (date: string, data: { teams: Array<Partial<DayScheduleTeam> & Record<string, unknown>>; revision?: string }) => request<DaySchedule>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
     // DEC-028 D3: who may move to a new team now, and why not (computed, never stored).
     teamMoves: (date: string) => request<TeamMovesView>(`/schedules/${date}/team-moves`),
   },

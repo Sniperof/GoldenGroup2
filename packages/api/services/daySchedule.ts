@@ -16,6 +16,7 @@
 // task-list ids expect, but they are explicit and never reused: removing a
 // team no longer shifts the others.
 
+import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import pool from '../db.js';
 import { listTeamTypes, type TeamType, type TeamTypeSlot } from './teamTypes.js';
@@ -37,6 +38,13 @@ export interface ScheduledTeam {
    * of their earlier team ended. Set by the server only; not part of identity.
    */
   joinedAt?: Record<string, string>;
+  /**
+   * DEC-028 D1: ISO time the server first saved this team. Set by the server
+   * only; not part of identity. A mover joins only a team created after their
+   * plan ended; a team saved before this was recorded has none and counts as
+   * planned earlier.
+   */
+  createdAt?: string;
 }
 
 export interface ResolvedTeam extends ScheduledTeam {
@@ -92,10 +100,20 @@ export function normalizeJoinedAt(raw: unknown, members: Record<string, number[]
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** A valid ISO time, else undefined. */
+export function normalizeIsoTime(raw: unknown): string | undefined {
+  return typeof raw === 'string' && !Number.isNaN(Date.parse(raw)) ? raw : undefined;
+}
+
 function keyedTeam(entry: any): ScheduledTeam {
   const members = normalizeMembers(entry.members);
   const joinedAt = normalizeJoinedAt(entry.joinedAt, members);
-  return { key: entry.key, teamType: entry.teamType, members, ...(joinedAt ? { joinedAt } : {}) };
+  const createdAt = normalizeIsoTime(entry.createdAt);
+  return {
+    key: entry.key, teamType: entry.teamType, members,
+    ...(joinedAt ? { joinedAt } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
 }
 
 /** Normalize a stored day_schedules row (either shape) into keyed teams. */
@@ -259,6 +277,27 @@ export async function loadResolvedTeam(db: Queryable, date: string, key: string)
  * rows written before phase 2) together with its key. Null when there is no
  * team (removed, or a placeholder).
  */
+/**
+ * Fingerprint of a set of stored teams (type, members, join times). The
+ * scheduler loads it with the teams and sends it back on save, so a save made
+ * from an outdated copy (another planner, a second tab) is refused instead of
+ * silently dropping or reverting teams.
+ */
+export function scheduleRevision(teams: ScheduledTeam[]): string {
+  const canonical = [...teams]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(team => {
+      const members = normalizeMembers(team.members);
+      const joinedAt = normalizeJoinedAt(team.joinedAt, members) ?? {};
+      return [
+        team.key,
+        teamIdentity({ key: team.key, teamType: team.teamType, members }, team.key),
+        Object.keys(joinedAt).sort().map(id => [id, joinedAt[id]]),
+      ];
+    });
+  return createHash('sha1').update(JSON.stringify(canonical)).digest('hex').slice(0, 16);
+}
+
 export function teamIdentity(entry: unknown, key: string): string | null {
   if (!entry || typeof entry !== 'object' || (entry as any).locked === true) return null;
   let team: ScheduledTeam | null;
@@ -301,7 +340,12 @@ export function serializeScheduledTeams(teams: ScheduledTeam[]): { teams: Schedu
     teams: teams.map(team => {
       const members = normalizeMembers(team.members);
       const joinedAt = normalizeJoinedAt(team.joinedAt, members);
-      return { key: team.key, teamType: team.teamType, members, ...(joinedAt ? { joinedAt } : {}) };
+      const createdAt = normalizeIsoTime(team.createdAt);
+      return {
+        key: team.key, teamType: team.teamType, members,
+        ...(joinedAt ? { joinedAt } : {}),
+        ...(createdAt ? { createdAt } : {}),
+      };
     }),
     solos: [],
   };

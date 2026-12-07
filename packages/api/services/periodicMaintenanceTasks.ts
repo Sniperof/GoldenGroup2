@@ -643,13 +643,15 @@ export async function generateNextPeriodicMaintenanceTask(
        task_type, task_family, reason,
        status, due_date, priority,
        source, creation_origin, origin,
-       notes, created_by
+       notes, created_by,
+       source_context_type, source_context_id
      ) VALUES (
        $1, $2, $3, $4,
        'periodic_maintenance', 'maintenance', 'other',
        'open', $5::date, 'medium',
        'system', 'system_trigger', 'system',
-       $6, $7
+       $6, $7,
+       'periodic_result', $8
      )
      ON CONFLICT DO NOTHING
      RETURNING id`,
@@ -661,6 +663,8 @@ export async function generateNextPeriodicMaintenanceTask(
       dueDate,
       `صيانة دورية تالية مولدة تلقائياً بعد تنفيذ المهمة #${completedPeriodicTaskId}. الفاصل: ${intervalDays} يوم.`,
       createdByUserId,
+      // The periodic whose «تمت» created it: an edit of that result finds it here.
+      completedPeriodicTaskId,
     ],
   );
 

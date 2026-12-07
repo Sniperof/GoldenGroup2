@@ -172,7 +172,23 @@ export async function listEmployees(filter?: {
          WHERE u3.employee_id = e.id
            AND u3.is_active = TRUE
          ORDER BY u3.id
-         LIMIT 1) AS "roleId"`
+         LIMIT 1) AS "roleId",
+       -- What the scheduler shows to tell people apart: the account role, the
+       -- means to reach the field, and how long they have worked.
+       (SELECT r4.display_name
+          FROM hr_users u4
+          JOIN roles r4 ON r4.id = u4.role_id
+         WHERE u4.employee_id = e.id
+           AND u4.is_active = TRUE
+         ORDER BY u4.id
+         LIMIT 1) AS "roleName",
+       COALESCE(e.has_car, a.has_car) AS "hasCar",
+       COALESCE(e.driving_license, CASE
+         WHEN a.driving_license IN ('true', 'TRUE', 'yes', 'YES', '1') THEN TRUE
+         WHEN a.driving_license IN ('false', 'FALSE', 'no', 'NO', '0') THEN FALSE
+         ELSE NULL
+       END) AS "drivingLicense",
+       to_char(COALESCE(e.start_work_date, e.hire_date), 'YYYY-MM-DD') AS "startWorkDate"`
     : '';
 
   // Accept either a single branch (legacy callers) or a union of branches

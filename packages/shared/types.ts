@@ -237,6 +237,8 @@ export interface Employee {
     teamSlotType?: 'SUPERVISOR' | 'TECHNICIAN' | 'TRAINEE' | 'TELEMARKETER' | null;
     /** Account role (hr_users.role_id); a schedule slot accepts a list of roles (DEC-026). */
     roleId?: number | null;
+    /** Display name of that role (schedule pool only). */
+    roleName?: string | null;
     avatar?: string;
     jobTitle?: string | null;
     academicQualification?: string | null;
@@ -922,6 +924,8 @@ export interface ScheduledTeamView {
     members: Record<string, number[]>;
     /** DEC-028: employee id → ISO time they joined this team after leaving another. Server-owned. */
     joinedAt?: Record<string, string>;
+    /** DEC-028 D1: ISO time the team was first saved. Server-owned; null for teams saved before it was recorded. */
+    createdAt?: string | null;
     leadEmployeeId?: number | null;
     leadName?: string | null;
     teamLabel?: string;
@@ -934,6 +938,8 @@ export interface TeamMoveEmployee {
     teamKeys: string[];
     eligible: boolean;
     reasons: string[];
+    /** D1: when the employee became free to move; they join only a team created after it. */
+    freeSince?: string | null;
 }
 
 export interface TeamMovesView {
@@ -954,6 +960,12 @@ export type DayScheduleTeam = ScheduledTeamView | LockedTeamView;
 export interface DaySchedule {
     date?: string;
     teams: DayScheduleTeam[];
+    /** Fingerprint of the visible teams; sent back on save so an outdated copy is refused. */
+    revision?: string;
+    /** Names of the visible teams' members, for people outside the schedule pool. */
+    memberNames?: Record<string, string>;
+    /** The types the visible teams use, inactive ones included (a stored team keeps its type). */
+    teamTypes?: TeamTypeDef[];
 }
 
 export function isLockedTeam(team: DayScheduleTeam | null | undefined): team is LockedTeamView {

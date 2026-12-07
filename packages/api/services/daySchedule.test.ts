@@ -5,6 +5,7 @@ import {
   nextTeamKey,
   normalizeDaySchedule,
   resolveTeam,
+  scheduleRevision,
   serializeScheduledTeams,
 } from './daySchedule.js';
 import type { TeamType } from './teamTypes.js';
@@ -112,4 +113,28 @@ test('an unknown type resolves to an empty team instead of throwing', () => {
 test('serialization writes the new shape and empties solos', () => {
   const stored = serializeScheduledTeams([{ key: 'team_0', teamType: 'standard', members: { supervisor: [10], telemarketers: [] } }]);
   assert.deepEqual(stored, { teams: [{ key: 'team_0', teamType: 'standard', members: { supervisor: [10] } }], solos: [] });
+});
+
+test('a team keeps its server-stamped creation time through storage; an invalid one is dropped', () => {
+  const stored = serializeScheduledTeams([
+    { key: 'team_0', teamType: 'standard', members: { supervisor: [10] }, createdAt: '2026-12-04T11:30:00.000Z' },
+    { key: 'team_1', teamType: 'standard', members: { supervisor: [12] }, createdAt: 'not a time' },
+  ]);
+  assert.equal(stored.teams[0]!.createdAt, '2026-12-04T11:30:00.000Z');
+  assert.equal('createdAt' in stored.teams[1]!, false);
+  const read = normalizeDaySchedule({ teams: stored.teams });
+  assert.equal(read[0]!.createdAt, '2026-12-04T11:30:00.000Z');
+});
+
+test('the schedule revision follows teams, members and join times, not their order or empty slots', () => {
+  const a = { key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [11] } };
+  const b = { key: 'team_1', teamType: 'standard', members: { supervisor: [12], technician: [13] }, joinedAt: { '13': '2026-12-04T10:00:00.000Z' } };
+  const base = scheduleRevision([a, b]);
+  assert.equal(scheduleRevision([b, a]), base);
+  assert.equal(scheduleRevision([{ ...a, members: { ...a.members, telemarketers: [] } }, b]), base);
+  // What a save writes reads back with the same revision.
+  assert.equal(scheduleRevision(serializeScheduledTeams([a, b]).teams), base);
+  assert.notEqual(scheduleRevision([a]), base);
+  assert.notEqual(scheduleRevision([{ ...a, members: { supervisor: [10], technician: [14] } }, b]), base);
+  assert.notEqual(scheduleRevision([a, { ...b, joinedAt: { '13': '2026-12-04T11:00:00.000Z' } }]), base);
 });

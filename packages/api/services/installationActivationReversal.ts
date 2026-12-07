@@ -393,6 +393,9 @@ interface DeviceStageJournal extends StageJournal {
   possession: { closed: Array<{ id: number; end_at: string }>; createdIds: number[] };
   taskRow: { before: Row | null; after: Row | null };
   cancelledTasks: Array<{ id: number; before: Row; after: Row | null }>;
+  /** Visit lines of those tasks, and visits left empty (journals since the fix). */
+  cancelledVisitTasks?: Array<{ id: number; visitId: number; before: string; after: string }>;
+  cancelledVisits?: Array<{ id: number; before: string; after: string; cancellationNotes: string | null }>;
   technicalStateId: number | null;
   blocked: string | null;
 }
@@ -474,6 +477,14 @@ export function reverseVisitDeviceStage(taskType: string) {
         fail(`لا يمكن التراجع لأن المهمة #${task.id} التي ألغاها ${label} تغيّرت`);
       }
     }
+    for (const visit of effects.cancelledVisits ?? []) {
+      const { rows: [now] } = await db.query('SELECT status FROM field_visits WHERE id = $1 FOR UPDATE', [visit.id]);
+      if (!now || now.status !== visit.after) fail(`لا يمكن التراجع لأن الزيارة #${visit.id} التي ألغاها ${label} تغيّرت`);
+    }
+    for (const line of effects.cancelledVisitTasks ?? []) {
+      const { rows: [now] } = await db.query('SELECT status FROM visit_tasks WHERE id = $1 FOR UPDATE', [line.id]);
+      if (!now || now.status !== line.after) fail(`لا يمكن التراجع لأن مهمة الزيارة #${line.id} التي ألغاها ${label} تغيّرت`);
+    }
 
     // ── The operation (D11), recorded before every log write ─────────────
     const { rows: removedPossession } = (effects.possession?.createdIds ?? []).length > 0
@@ -492,6 +503,8 @@ export function reverseVisitDeviceStage(taskType: string) {
       device: { id: effects.device.id, columns: deviceColumns },
       warranties: warrantyChanges.map(change => ({ id: change.after.id, columns: change.columns })),
       taskColumns, restoredTaskIds: (effects.cancelledTasks ?? []).map(task => task.id),
+      restoredVisitTaskIds: (effects.cancelledVisitTasks ?? []).map(line => line.id),
+      restoredVisitIds: (effects.cancelledVisits ?? []).map(visit => visit.id),
       voidedTechnicalStateId: effects.technicalStateId ?? null,
     }, why);
     if (effects.technicalStateId != null) {
@@ -519,6 +532,17 @@ export function reverseVisitDeviceStage(taskType: string) {
          `أُعيدت لأن ${label} الذي ألغاها أُلغي على المهمة #${openTaskId}، عملية تراجع #${operationId}. السبب: ${why}`, operationId],
       );
     }
+    // The lines go back to their visits, and a visit the result emptied is
+    // booked again.
+    for (const visit of effects.cancelledVisits ?? []) {
+      await db.query(
+        'UPDATE field_visits SET status = $2, cancellation_notes = $3, updated_at = NOW() WHERE id = $1',
+        [visit.id, visit.before, visit.cancellationNotes ?? null],
+      );
+    }
+    for (const line of effects.cancelledVisitTasks ?? []) {
+      await db.query('UPDATE visit_tasks SET status = $2, updated_at = NOW() WHERE id = $1', [line.id, line.before]);
+    }
 
     const openTaskStatus = await finishStage(db, openTaskId, target, effects, t, resultId, why, userId, operationId, [
       deviceColumns.length > 0 ? 'الجهاز يعود إلى حالته قبل النتيجة' : null,
@@ -526,6 +550,7 @@ export function reverseVisitDeviceStage(taskType: string) {
       removedPossession.length > 0 ? 'الحيازة تعود لما قبل النتيجة' : null,
       effects.technicalStateId != null ? 'إلغاء القراءة الفنية' : null,
       (effects.cancelledTasks ?? []).length > 0 ? `إعادة ${effects.cancelledTasks.length} مهمة ألغتها النتيجة` : null,
+      (effects.cancelledVisits ?? []).length > 0 ? `إعادة ${effects.cancelledVisits!.length} زيارة أُلغيت معها` : null,
     ].filter((item): item is string => item != null));
     return { visitTaskResultId: resultId, operationId, openTaskStatus };
   };

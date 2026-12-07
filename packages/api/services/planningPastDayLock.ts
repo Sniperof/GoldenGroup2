@@ -21,6 +21,13 @@ export function todayInDamascus(now: Date = new Date()): string {
   return `${byType.get('year')}-${byType.get('month')}-${byType.get('day')}`;
 }
 
+/** A real calendar day (YYYY-MM-DD): Date.parse rolls 2026-02-30 over to March, so round-trip it. */
+export function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const ms = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === value;
+}
+
 /** True when `date` (YYYY-MM-DD) is before today in Damascus. */
 export function isPastPlanningDay(date: string, now: Date = new Date()): boolean {
   return date < todayInDamascus(now);

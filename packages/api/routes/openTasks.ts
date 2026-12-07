@@ -16,7 +16,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { requirePermission, getOrBuildAuthContext } from '../middleware/permission.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
-import { CollectionReversalError, loadReversalTarget, reverseInstallmentCollection, reverseOfficeInstallmentCollection } from '../services/collectionReversal.js';
+import { CollectionReversalError, loadReversalTarget, reverseOfficeInstallmentCollection } from '../services/collectionReversal.js';
 import { applyCustomerSelfActivationResult, applyOfficeDeviceDemoResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyOfferResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
 import { GoldenOfferReversalError, reverseOfficeGoldenOffer } from '../services/goldenOfferReversal.js';
 import { DeviceDemoReversalError, reverseOfficeDeviceDemo } from '../services/deviceDemoReversal.js';
@@ -3324,40 +3324,17 @@ router.get('/attempt-alerts', requirePermission('tasks.supervisor_alerts.view'),
   }
 });
 
-// POST /api/open-tasks/:id/reverse-collection — «عكس التحصيل» (D3, migr 496).
-// Body: { reason } (mandatory). Permission collections.reverse on the task's
-// branch. Reverses the latest paid result of an installment-collection task by
-// appending opposite rows (refund entries, ledger refunds, FX rows) — nothing
-// is edited or deleted — and makes the task collectable again.
-router.post('/:id/reverse-collection', requirePermission('collections.reverse'), async (req, res) => {
-  const authContext = getAuthContext(req);
-  const openTaskId = Number(req.params.id);
-  if (!Number.isInteger(openTaskId) || openTaskId <= 0) {
-    return res.status(400).json({ error: 'معرف المهمة غير صالح' });
-  }
-  const revertReason = await resolveReasonOr400('revert', req, res);
-  if (!revertReason) return;
-  const reason = revertReason.text;
-  const pgClient = await pool.connect();
-  try {
-    await pgClient.query('BEGIN');
-    await useResultReason(pgClient, revertReason);
-    const target = await loadReversalTarget(pgClient, openTaskId);
-    if (target && !authorize(authContext, { permission: 'collections.reverse', branchId: target.branch_id }).allowed) {
-      await pgClient.query('ROLLBACK');
-      return res.status(403).json({ error: 'ليست لديك صلاحية عكس التحصيل لهذا الفرع' });
-    }
-    const result = await reverseInstallmentCollection(pgClient, openTaskId, reason, authContext.userId);
-    await pgClient.query('COMMIT');
-    return res.json({ success: true, ...result });
-  } catch (err: any) {
-    await pgClient.query('ROLLBACK');
-    if (err instanceof CollectionReversalError) return res.status(err.status).json({ error: err.message });
-    console.error('[open-tasks] reverse-collection error:', err);
-    return res.status(500).json({ error: err?.message ?? 'فشل عكس التحصيل' });
-  } finally {
-    pgClient.release();
-  }
+// POST /api/open-tasks/:id/reverse-collection — the old task-page «عكس التحصيل»
+// of a visit result (D3, migr 496). Closed (task-path audit 2026-12-05): it
+// returned the money but left the visit result standing, so the task sat in
+// «قيد التنفيذ» and the visit refused a new result. A visit result is
+// corrected from its visit («تراجع من هنا», DEC-023 D1) and an office result
+// from its own route (/office-collection/:resultId/reverse); a result recorded
+// before the effects journal is not reverted (D10).
+router.post('/:id/reverse-collection', requirePermission('collections.reverse'), (_req, res) => {
+  return res.status(409).json({
+    error: 'تحصيل الزيارة يُصحَّح من صفحة الزيارة بـ«تراجع من هنا» بعد اكتمالها، لا من صفحة المهمة',
+  });
 });
 
 router.get('/:id/office-collection/quote', requirePermission('collections.record_office'), async (req, res) => {
@@ -3941,12 +3918,12 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
             && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
         } : null,
       };
+      // The latest visit collection, read-only here: it is reverted from its visit.
       (taskData as any).collectionReversal = target
         ? {
             visitTaskResultId: Number(target.visit_task_result_id),
             paidAmountSyp: target.paid_amount_syp != null ? Number(target.paid_amount_syp) : null,
             reversedAt: target.reversed_at ?? null,
-            reversible: target.paid_amount_syp != null && !target.reversed_at && !target.warranty_installment_id,
           }
         : null;
     }
@@ -6252,6 +6229,15 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
       return res.status(404).json({ error: 'المهمة غير موجودة' });
     }
     const task = taskRows[0];
+    // The booking right must hold in the task's own branch, not only in the
+    // acting branch the route guard checked.
+    const taskBranchAccess = authorize(getAuthContext(req), {
+      permission: 'telemarketing.appointments.book',
+      branchId: Number(task.branch_id),
+    });
+    if (!taskBranchAccess.allowed) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية حجز مهام هذا الفرع' });
+    }
     const liveStatuses = new Set(['needs_follow_up', 'assigned', 'in_scheduling']);
     if (!liveStatuses.has(task.status)) {
       return res.status(409).json({

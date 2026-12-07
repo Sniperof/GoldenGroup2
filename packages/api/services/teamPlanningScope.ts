@@ -2,9 +2,12 @@ import pool from '../db.js';
 import { legacyRoleView, type ResolvedTeam } from './daySchedule.js';
 
 /**
- * Planning scope of a resolved team: legacy supervisor/technician + every owning
- * member. DEC-028 D4: an employee who moved into this team today (joinedAt) does
- * not bring their owned clients with them.
+ * Planning scope of a resolved team. Its owners are the lead and the members of
+ * field slots that own (DEC-026 D4, ResolvedTeam.ownerEmployeeIds). The legacy
+ * supervisor/technician ids only feed their own outputs (device scope, contact
+ * targets); they never add an owner (F18), so unticking ownership on a slot
+ * keyed `technician` takes effect. DEC-028 D4: an employee who moved into this
+ * team today (joinedAt) does not bring their owned clients with them.
  */
 export function resolveTeamPlanningScopeForTeam(team: ResolvedTeam, branchId: number | null): Promise<TeamPlanningScope> {
   const roles = legacyRoleView(team);
@@ -15,6 +18,24 @@ export function resolveTeamPlanningScopeForTeam(team: ResolvedTeam, branchId: nu
     nonOwnerEmployeeIds: movedInEmployeeIds(team),
     branchId,
   });
+}
+
+/**
+ * The employees whose personally owned clients enter the team load: the given
+ * owner set (lead + owning field slots), or supervisor + technician when none
+ * is given, minus the non-owners (DEC-028 D4). The legacy ids never add to a
+ * given owner set (F18).
+ */
+export function planningOwnerEmployeeIds(team: {
+  supervisor?: number | null;
+  technician?: number | null;
+  ownerEmployeeIds?: number[];
+  nonOwnerEmployeeIds?: number[];
+}): number[] {
+  const nonOwners = new Set(team.nonOwnerEmployeeIds ?? []);
+  const owners = team.ownerEmployeeIds ?? [team.supervisor, team.technician];
+  return [...new Set(owners.filter((id): id is number => id != null).map(Number))]
+    .filter(id => !nonOwners.has(id));
 }
 
 /** Employees who joined the team today after leaving another (DEC-028). */
@@ -50,7 +71,8 @@ export async function resolveTeamPlanningScope(team: {
   technician: number | null | undefined;
   /**
    * DEC-026 D4: every member whose personally owned clients enter the team
-   * load (lead + owning field slots). Defaults to supervisor + technician.
+   * load (lead + owning field slots). When given it is the whole owner set
+   * (F18); when omitted the owners are supervisor + technician.
    */
   ownerEmployeeIds?: number[];
   /**
@@ -64,10 +86,12 @@ export async function resolveTeamPlanningScope(team: {
   const technicianEmployeeId = team.technician != null ? Number(team.technician) : null;
   const branchId = team.branchId != null ? Number(team.branchId) : null;
 
+  const ownerEmployeeIds = planningOwnerEmployeeIds(team);
+  // Looked up together: the owners, and the legacy ids for their own outputs.
   const employeeIds = [...new Set([
     supervisorEmployeeId,
     technicianEmployeeId,
-    ...(team.ownerEmployeeIds ?? []),
+    ...ownerEmployeeIds,
   ].filter((id): id is number => id != null))];
 
   // Fetch company hr_user IDs in parallel with personal lookup when branchId is available
@@ -114,9 +138,7 @@ export async function resolveTeamPlanningScope(team: {
   const supervisorHrUserId = supervisorEmployeeId != null ? (hrUserByEmployee.get(supervisorEmployeeId) ?? null) : null;
   const technicianHrUserId = technicianEmployeeId != null ? (hrUserByEmployee.get(technicianEmployeeId) ?? null) : null;
 
-  const nonOwners = new Set(team.nonOwnerEmployeeIds ?? []);
-  const ownerHrUserIds = employeeIds
-    .filter(id => !nonOwners.has(id))
+  const ownerHrUserIds = ownerEmployeeIds
     .map(id => hrUserByEmployee.get(id) ?? null)
     .filter((id): id is number => id != null);
   const actorHrUserIds = [...new Set([...ownerHrUserIds, ...companyHrUserIds])];

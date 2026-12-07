@@ -8,8 +8,8 @@ import {
   loadDaySchedule,
   type TeamSlot,
   getTeamFromSchedule,
-  getTeamTelemarketerAccessEmployeeIds,
   isEmployeeSupervisorInTeam,
+  isEmployeeTelemarketerInTeam,
   canAccessTaskList,
   canGenerateForTeam,
   BRANCH_LEVEL_ACCESS_ROLES,
@@ -870,6 +870,11 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
   // Determine accessible team keys for telemarketer scope
   const authContext = req.authContext;
   let accessibleTeamKeys: string[] | null = null; // null means all (admin/global)
+  // A team-scoped user's team keys come from ONE day's schedule. Team keys are
+  // reused every day, so every date-bound read below is pinned to that day:
+  // without it, holding team_1 today would expose every day's team_1 lists,
+  // appointments and call logs.
+  let scopeDate: string | null = null;
 
   if (!isSuperAdminOrGlobal(req)) {
     // Check system role (from roles.name) for ADMIN / BRANCH_MANAGER
@@ -888,11 +893,13 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
           const d = new Date();
           return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         })();
+        scopeDate = dateToCheck;
         const schedule = await loadDaySchedule(dateToCheck);
         if (schedule) {
+          // Only the teams the user leads or calls for; a team with no caller
+          // opens to nobody else (F15).
           for (const team of schedule.teams) {
-            const accessIds = await getTeamTelemarketerAccessEmployeeIds(team, branchId);
-            if (isEmployeeSupervisorInTeam(employeeId, team) || accessIds.includes(employeeId)) {
+            if (isEmployeeSupervisorInTeam(employeeId, team) || isEmployeeTelemarketerInTeam(employeeId, team)) {
               accessibleTeamKeys.push(team.key);
             }
           }
@@ -902,6 +909,8 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       }
     }
   }
+
+  const effectiveDate = dateParam || scopeDate || undefined;
 
   // Build task list query with branch filter
   const taskListParams: any[] = [];
@@ -925,10 +934,10 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
     taskListParams.push(...accessibleTeamKeys);
   }
 
-  if (dateParam) {
+  if (effectiveDate) {
     taskListWhere += taskListWhere ? ' AND' : ' WHERE';
     taskListWhere += ` tl.date = $${paramIdx}`;
-    taskListParams.push(dateParam);
+    taskListParams.push(effectiveDate);
     paramIdx++;
   }
 
@@ -995,7 +1004,7 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
     `,
     taskListParams,
   );
-  const availableTeams = await buildAvailableTeamOptions(dateParam, taskListRes.rows);
+  const availableTeams = await buildAvailableTeamOptions(effectiveDate, taskListRes.rows);
 
   // Filter appointments by branch and accessible teams
   // Plan 2026-06-10 Phase 2.4 — legacy telemarketing_appointments query
@@ -1014,9 +1023,9 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
     fieldVisitAppointmentParams.push(branchId);
   }
 
-  if (dateParam) {
+  if (effectiveDate) {
     fieldVisitAppointmentWhere.push(`fv.scheduled_date = $${fvParamIdx++}`);
-    fieldVisitAppointmentParams.push(dateParam);
+    fieldVisitAppointmentParams.push(effectiveDate);
   }
 
   const appointmentTeamKeySql = `COALESCE(fv.team_snapshot->>'teamKey', ct.team_key, tl_origin.team_key)`;
@@ -1152,12 +1161,12 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
   let callLogWhere = '';
   let clParamIdx = 1;
 
-  if (dateParam) {
+  if (effectiveDate) {
     // Scope call logs to task lists that belong to the selected date
     // This avoids returning logs from other dates that share the same branch/team_key
     const dateTaskListRes = await pool.query(
       `SELECT id FROM telemarketing_task_lists WHERE date = $1 AND branch_id = $2`,
-      [dateParam, branchId],
+      [effectiveDate, branchId],
     );
     const dateTaskListIds = dateTaskListRes.rows.map((r: any) => r.id);
 
@@ -1165,7 +1174,7 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       // Further filter by accessible team keys
       const accessibleTaskListRes = await pool.query(
         `SELECT id FROM telemarketing_task_lists WHERE date = $1 AND branch_id = $2 AND team_key = ANY($3::varchar[])`,
-        [dateParam, branchId, accessibleTeamKeys],
+        [effectiveDate, branchId, accessibleTeamKeys],
       );
       const accessibleIds = accessibleTaskListRes.rows.map((r: any) => r.id);
       if (accessibleIds.length === 0) {

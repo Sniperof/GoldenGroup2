@@ -21,10 +21,15 @@ import {
 import type { TeamType } from './teamTypes.js';
 import { buildVisitTeamSnapshot } from './visitBooking.js';
 import {
+  findMoverBackIntoTeam,
+  holdDayAgainstPlanChanges,
+  isEmergencyOnly,
   loadVisitTaskTypes,
+  movedBackMessage,
   refuseIncomingMembersFromClosedTeams,
   refuseNewWorkOnClosedTeam,
 } from './closedTeamGuard.js';
+import { loadClosedTeamKeys } from './teamMove.js';
 import {
   CrewValidationError,
   buildRequestedCrew,
@@ -238,11 +243,29 @@ export async function getTeamReassignmentOptions(visitId: number) {
     .filter(e => acceptedRoles.has(Number(e.role_id)));
   const busy = await findBusyEmployees(pool, visit, employees.map((e) => e.id));
 
-  // Shortcut (D2): the day's teams of the same type as this visit.
+  // Shortcut (D2): the day's teams of the same type as this visit, of the
+  // visit's branch only (a team's branch is its lead's branch; the schedule is
+  // global, GAP-DS-005), and without teams whose plan ended unless the visit is
+  // emergency maintenance only (DEC-028 D5/D6) — the save would refuse them.
   const dayTeams: Array<{ teamKey: string; label: string; slots: CrewSlots }> = [];
   if (visit.scheduled_date) {
-    for (const team of await loadResolvedTeams(pool, visit.scheduled_date)) {
-      if (team.teamType !== type.key) continue;
+    const date = String(visit.scheduled_date).slice(0, 10);
+    const dayTeamsOfType = (await loadResolvedTeams(pool, date)).filter(team => team.teamType === type.key);
+    const leadIds = [...new Set(dayTeamsOfType.map(team => team.leadEmployeeId).filter((id): id is number => id != null))];
+    const branchByLead = new Map<number, number>();
+    if (leadIds.length > 0) {
+      const { rows: leadRows } = await pool.query(
+        'SELECT id, branch_id FROM employees WHERE id = ANY($1::int[])',
+        [leadIds],
+      );
+      leadRows.forEach((r: any) => branchByLead.set(Number(r.id), Number(r.branch_id)));
+    }
+    const closedKeys = isEmergencyOnly(await loadVisitTaskTypes(pool, visit.id))
+      ? new Set<string>()
+      : await loadClosedTeamKeys(pool, date);
+    for (const team of dayTeamsOfType) {
+      if (team.leadEmployeeId == null || branchByLead.get(team.leadEmployeeId) !== Number(visit.branch_id)) continue;
+      if (closedKeys.has(team.key)) continue;
       const crew: CrewSlots = {};
       for (const slot of slots) if (team.members[slot.slotKey]?.length) crew[slot.slotKey] = team.members[slot.slotKey]!;
       dayTeams.push({ teamKey: team.key, label: teamDisplayLabel(team, null, type.name), slots: crew });
@@ -389,19 +412,60 @@ export async function reassignVisitTeam(input: ReassignTeamInput) {
 
     const pickedTeamKey = validTeamKey(input.teamKey);
     const originalKey = String(visit.team_snapshot?.teamKey ?? '');
+    const currentKey = String(visit.reassigned_team_snapshot?.teamKey ?? originalKey);
+    const pickedNewTeam = pickedTeamKey != null && pickedTeamKey !== currentKey;
 
-    // DEC-028 D5/D6: a visit is not moved INTO a team whose plan ended, nor
-    // handed to people whose every team of the day ended (emergency excepted).
-    // Moving a visit OUT of a closed team stays allowed.
     if (visit.scheduled_date) {
+      const date = visit.scheduled_date;
+      // DEC-028: settle against a schedule save or «إنهاء الخطة» before reading the day.
+      await holdDayAgainstPlanChanges(client, date);
+      // D2 shortcut: a picked team is one of the day's teams of this visit's
+      // type and branch, and the crew sent is that team's crew. The key is
+      // written to the visit and later guards trust it.
+      if (pickedNewTeam) {
+        const dayTeam = (await loadResolvedTeams(client, date)).find(team => team.key === pickedTeamKey);
+        let matches = dayTeam != null && dayTeam.teamType === type.key && dayTeam.leadEmployeeId != null;
+        if (matches) {
+          const { rows: leadRows } = await client.query('SELECT branch_id FROM employees WHERE id = $1', [dayTeam!.leadEmployeeId]);
+          const teamCrew: CrewSlots = {};
+          for (const slot of crewSlots(type)) {
+            if (dayTeam!.members[slot.slotKey]?.length) teamCrew[slot.slotKey] = dayTeam!.members[slot.slotKey]!;
+          }
+          matches = Number(leadRows[0]?.branch_id) === Number(visit.branch_id)
+            && crewIdentity(type, teamCrew) === crewIdentity(type, requested);
+        }
+        if (!matches) {
+          throw new TeamReassignmentError(
+            409,
+            'الفريق المختار ليس من فرق هذا اليوم في فرع الزيارة، أو تغيّر أعضاؤه. أعد فتح النافذة واختر من جديد.',
+          );
+        }
+      }
+
+      // DEC-028 D5/D6: a visit is not moved INTO a team whose plan ended, nor
+      // handed to people whose every team of the day ended (emergency excepted).
+      // Moving a visit OUT of a closed team stays allowed.
       const taskTypes = await loadVisitTaskTypes(client, Number(visit.id));
-      const currentKey = String(visit.reassigned_team_snapshot?.teamKey ?? originalKey);
-      const closedRefusal = pickedTeamKey && pickedTeamKey !== currentKey
-        ? await refuseNewWorkOnClosedTeam(client, { date: visit.scheduled_date, teamKey: pickedTeamKey, taskTypes })
-        : await refuseIncomingMembersFromClosedTeams(client, { date: visit.scheduled_date, employeeIds: incomingIds, taskTypes });
+      const closedRefusal = (pickedNewTeam
+        ? await refuseNewWorkOnClosedTeam(client, { date, teamKey: pickedTeamKey, taskTypes })
+        : null)
+        ?? await refuseIncomingMembersFromClosedTeams(client, { date, employeeIds: incomingIds, taskTypes });
       if (closedRefusal) throw new TeamReassignmentError(409, closedRefusal);
+
+      // D6/D7: whoever moved away from the visit's team does not come back to
+      // its visits, emergency ones included.
+      const moverId = await findMoverBackIntoTeam(client, {
+        date,
+        teamKey: pickedNewTeam ? pickedTeamKey : currentKey,
+        employeeIds: incomingIds,
+      });
+      if (moverId != null) {
+        throw new TeamReassignmentError(409, movedBackMessage(eligible.get(moverId)?.name ?? `#${moverId}`));
+      }
     }
-    const toResolved = resolveTeam({ key: pickedTeamKey ?? originalKey, teamType: type.key, members: requested }, type);
+    // A swap of members keeps the team the visit is with now (it may have been
+    // moved to another team earlier), the one every check above used.
+    const toResolved = resolveTeam({ key: pickedTeamKey ?? currentKey, teamType: type.key, members: requested }, type);
     const fromResolved = resolveTeam({ key: String(visit.reassigned_team_snapshot?.teamKey ?? originalKey), teamType: type.key, members: current }, type);
 
     // D3: responsible = the lead, and must be an active account.

@@ -214,7 +214,7 @@ LIMIT 1
 | # | الفجوة | السياق المتأثر | الوضع الحالي | المطلوب |
 |---|--------|---------------|-------------|---------|
 | 1 | `clientNeighborhood` بيرجّع ID ناصي (مثلاً `"123"`) — مش name | `openTasks.ts` | بيعرض رقم مش اسم | `addressShort` يحلّل ID → name |
-| 2 | `field_visits` بتخزّن `client_name` كـ flat text — مش من `clients` | `fieldVisits.ts` | اسم قديم إذا تغيّر الزبون | نرجّع من `clients` مباشرة |
+| 2 | الزيارة والمهمة بتعرضوا اسم وجوال الزبون أحياناً من النسخة المحفوظة وأحياناً من `clients` | `fieldVisits.ts`، `openTasks.ts` | كل شاشة بتعرض قيمة | **DEC-030 D1:** بشاشات المهام والزيارات الاسم والجوال من النسخة المحفوظة (`open_tasks.client_snapshot`، `field_visits.customer_snapshot`) — مش من `clients`. بطاقة الزبون نفسها بتعرض القيم الحالية |
 | 3 | `telemarketing` بيستخدم `customer_name` + `customer_mobile` flat | `telemarketing.ts` | ما في ربط حقيقي بالزبون | نستخدم `MiniClientSnapshot` |
 | 4 | ما في `ownershipDisplay` بأي سياق | الكل | ما بنعرف مين المسؤول | نضيف حقل المسؤول |
 | 5 | العنوان المختصر مختلف بكل سياق | الكل | مش توحيد | نطبّق `addressShort` قاعدة موحّدة |

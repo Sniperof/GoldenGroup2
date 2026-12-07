@@ -57,6 +57,26 @@ test('parse skips placeholders and gives new teams a fresh key', () => {
   ]);
 });
 
+test('parse gives a key the stored day does not hold a fresh one', () => {
+  let n = 9;
+  const teams = parseScheduleTeams({
+    teams: [
+      { key: 'team_0', teamType: 'standard', members: { supervisor: [10] } },
+      // A deleted team's key, or another branch's old one: not taken over.
+      { key: 'team_7', teamType: 'standard', members: { supervisor: [12] } },
+    ],
+  }, () => `team_${n++}`, key => key === 'team_0');
+  assert.deepEqual(teams.map(t => t.key), ['team_0', 'team_9']);
+});
+
+test('a validation failure names the team position', () => {
+  const result = validate([
+    { key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [11] } },
+    { key: 'team_1', teamType: 'standard', members: { supervisor: [10] } },
+  ]);
+  assert.equal('teamIndex' in result ? result.teamIndex : null, 1);
+});
+
 test('parse rejects malformed entries', () => {
   assert.throws(() => parseScheduleTeams({ teams: [{ members: {} }] }, () => 'team_0'), SchedulePayloadError);
   assert.throws(() => parseScheduleTeams({ teams: [{ key: 'x_1', teamType: 'standard' }] }, () => 'team_0'), SchedulePayloadError);
@@ -114,4 +134,32 @@ test('DEC-028: a moved employee may sit in two teams, never twice in one team', 
     employees: new Map([...employees, [10, emp(10, 2)]]), branchId: 3, repeatableEmployeeIds: new Set([10]),
   });
   assert.match('error' in sameTeam ? sameTeam.error : '', /لا يمكن تكرار الموظف #10/);
+});
+
+test('a stored team left unchanged is not re-checked; a changed team checks only members new to their slot', () => {
+  // team_0 was saved when #51 was active; #51 is on vacation now.
+  const stored = [{ key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [51] } }];
+  const withStored = (teams: any[]) => validateScheduledTeams({
+    teams, catalog, branchTeamTypes: new Set(['standard', collection.key]), storedTypeByKey: new Map([['team_0', 'standard']]),
+    employees, branchId: 3, storedTeams: stored,
+  });
+  const errorOfStored = (teams: any[]) => {
+    const result = withStored(teams);
+    return 'error' in result ? result.error : null;
+  };
+
+  // Without the stored row the same team is refused (today's rule).
+  assert.match(errorOf(validate(stored)) ?? '', /غير نشط/);
+  // Unchanged team + a new team elsewhere: the day can still be saved.
+  assert.deepEqual(withStored([...stored, { key: 'team_1', teamType: collection.key, members: { collector: [40] } }]), { ok: true });
+  // Changed team keeping #51 in the same slot: only the newcomer is checked.
+  assert.deepEqual(withStored([{ key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [51], telemarketers: [20] } }]), { ok: true });
+  // A newcomer who breaks a rule is still refused.
+  assert.match(errorOfStored([{ key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [51], telemarketers: [50] } }]) ?? '', /لا يتبع الفرع/);
+  // Moving #51 to another slot makes them new to that slot.
+  assert.match(errorOfStored([{ key: 'team_0', teamType: 'standard', members: { supervisor: [10], technician: [11], telemarketers: [51] } }]) ?? '', /غير نشط/);
+  // Slot counts are still enforced on a changed team.
+  assert.match(errorOfStored([{ key: 'team_0', teamType: 'standard', members: { supervisor: [10] } }]) ?? '', /يجب أن يضم فني/);
+  // Duplicates are always checked, even against an unchanged team.
+  assert.match(errorOfStored([...stored, { key: 'team_1', teamType: 'standard', members: { supervisor: [10], technician: [11] } }]) ?? '', /لا يمكن تكرار الموظف #10/);
 });

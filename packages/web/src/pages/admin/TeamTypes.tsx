@@ -31,6 +31,9 @@ type Draft = {
   taskTypes: string[];
 };
 
+/** Seeded slots the old visit and report readers take one person from (F18); the server enforces it too. */
+const SINGLE_PERSON_SLOT_KEYS: ReadonlySet<string> = new Set(['supervisor', 'technician', 'trainee']);
+
 const FUNCTION_LABELS: Record<TeamSlotFunction, string> = {
   lead: 'رئيس الفريق',
   field: 'ميداني',
@@ -314,8 +317,16 @@ export default function TeamTypes() {
                           <label className="flex items-center gap-1 text-xs text-slate-500">من
                             <input type="number" min={0} value={slot.minMembers} onChange={e => updateSlot(index, { minMembers: e.target.value })} className="w-14 rounded border border-slate-200 px-1.5 py-1 text-sm" />
                           </label>
-                          <label className="flex items-center gap-1 text-xs text-slate-500">إلى
-                            <input type="number" min={1} placeholder="∞" value={slot.maxMembers} onChange={e => updateSlot(index, { maxMembers: e.target.value })} className="w-14 rounded border border-slate-200 px-1.5 py-1 text-sm" />
+                          <label className="flex items-center gap-1 text-xs text-slate-500" title={SINGLE_PERSON_SLOT_KEYS.has(slot.slotKey) ? 'سجلات الزيارات والتقارير تقرأ من هذه الخانة شخصاً واحداً' : undefined}>إلى
+                            <input
+                              type="number"
+                              min={1}
+                              placeholder="∞"
+                              value={slot.maxMembers}
+                              disabled={SINGLE_PERSON_SLOT_KEYS.has(slot.slotKey)}
+                              onChange={e => updateSlot(index, { maxMembers: e.target.value })}
+                              className="w-14 rounded border border-slate-200 px-1.5 py-1 text-sm disabled:bg-slate-50 disabled:text-slate-500"
+                            />
                           </label>
                         </>
                       )}

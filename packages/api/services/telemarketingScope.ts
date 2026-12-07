@@ -96,35 +96,6 @@ export function isEmployeeSupervisorInTeam(employeeId: number, team: TeamSlot): 
   return team.leadEmployeeId === employeeId;
 }
 
-export async function getTeamTelemarketerAccessEmployeeIds(
-  team: TeamSlot,
-  branchId: number | null,
-): Promise<number[]> {
-  const assignedTelemarketers = team.callerEmployeeIds;
-
-  if (assignedTelemarketers.length > 0) {
-    return assignedTelemarketers;
-  }
-
-  if (branchId == null) {
-    return [];
-  }
-
-  const { rows } = await pool.query<{ employee_id: number }>(
-    `SELECT e.id AS employee_id
-       FROM hr_users u
-       JOIN employees e ON e.id = u.employee_id
-      WHERE u.branch_id = $1
-        AND u.employee_id IS NOT NULL
-        AND u.is_active = TRUE
-        AND e.status = 'active'
-        AND e.role = 'telemarketer'`,
-    [branchId],
-  );
-
-  return rows.map(row => Number(row.employee_id));
-}
-
 /**
  * Determine whether the current user can access a given task list.
  *
@@ -133,11 +104,14 @@ export async function getTeamTelemarketerAccessEmployeeIds(
  * - ADMIN or BRANCH_MANAGER role (system role): allowed within their acting branch.
  * - A team lead is allowed for their own team.
  * - A telemarketing member is allowed when their employee id is in one of the
- *   team's caller slots (or in the explicit empty-team fallback pool).
+ *   team's caller slots.
  *
  * Operational membership is the subject boundary. It must not depend on the
  * denormalized employees.role label: permission + branch + team membership are
- * already the complete authorization inputs.
+ * already the complete authorization inputs. A team with no caller has no
+ * branch-wide pool of callers (F15, 2026-12-05): its lists stay with its lead
+ * and the branch managers until the manager places a caller in it, who may be
+ * a caller shared with other teams (DEC-029).
  */
 export async function canAccessTaskList(
   authContext: { userId: number; roleId: number | null; isSuperAdmin: boolean; actingBranchId: number | null; grants: any[]; allowedBranchIds?: number[] },
@@ -190,10 +164,8 @@ export async function canAccessTaskList(
   // Team lead: always allowed for their own team.
   if (isEmployeeSupervisorInTeam(employeeId, team)) return true;
 
-  // Telemarketer: must be explicitly part of the team, or part of the branch
-  // fallback pool only when the team has no assigned telemarketers.
-  const accessIds = await getTeamTelemarketerAccessEmployeeIds(team, taskList.branchId);
-  return accessIds.includes(employeeId);
+  // Caller: must sit in one of the team's caller slots.
+  return isEmployeeTelemarketerInTeam(employeeId, team);
 }
 
 /**

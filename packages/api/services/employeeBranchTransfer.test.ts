@@ -59,6 +59,18 @@ test('transfer blocks up front on open work outside the target branch', () => {
   );
 });
 
+test('F7: transfer is refused while the employee sits in a team of today or later', () => {
+  // Inside the transaction: lock the employee row, check the schedules, and
+  // only then move the branch.
+  assert.match(
+    employeeService,
+    /await client\.query\('BEGIN'\);[\s\S]*SELECT id FROM employees WHERE id = \$1 FOR UPDATE[\s\S]*findUpcomingSchedulePlacements\(client, input\.employeeId, todayInDamascus\(\)\)[\s\S]*code: 'EMPLOYEE_IN_SCHEDULE'[\s\S]*UPDATE employees SET branch_id = \$1, branch = \$2 WHERE id = \$3/,
+  );
+  // The schedule save reads its members with the matching shared lock.
+  const schedulesRoute = readFileSync(new URL('../routes/schedules.ts', import.meta.url), 'utf8');
+  assert.match(schedulesRoute, /async function loadScheduleEmployees[\s\S]*?FOR SHARE OF e/);
+});
+
 test('transfer moves record + account together and nulls both manager sides', () => {
   assert.match(employeeService, /export async function transferEmployeeBranch/);
   assert.match(employeeService, /UPDATE employees SET branch_id = \$1, branch = \$2 WHERE id = \$3/);

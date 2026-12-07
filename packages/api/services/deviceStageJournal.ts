@@ -5,8 +5,9 @@
 // ============================================================
 // The applier takes a snapshot before it writes and the journal compares it
 // with a second snapshot after: the device row, the device's warranties (a
-// device trigger may change them), its open possession records, the task row
-// and the device's other open tasks (retrieval may cancel them). The revert
+// device trigger may change them), its open possession records, the task row,
+// the device's other open tasks (retrieval may cancel them) and those tasks'
+// open visit lines with their visits (cancelled with them). The revert
 // (installationActivationReversal.reverseVisitDeviceStage) puts back only what
 // changed, and only while it is still as the result left it (D3).
 // ============================================================
@@ -22,12 +23,14 @@ export interface DeviceStageSnapshot {
   openPossessionIds: number[];
   task: Row | null;
   deviceTasks: Array<{ id: number; status: string; cancellation_reason: string | null; last_waiting_status: string | null }>;
+  /** Open visit lines of those tasks, with their visit's state. */
+  deviceVisitTasks: Array<{ id: number; status: string; visitId: number; visitStatus: string; visitCancellationNotes: string | null }>;
 }
 
 const TERMINAL = ['completed', 'closed', 'cancelled'];
 
 export async function captureDeviceStage(db: Queryable, deviceId: number, openTaskId: number): Promise<DeviceStageSnapshot> {
-  const [device, warranties, possession, task, deviceTasks] = [
+  const [device, warranties, possession, task, deviceTasks, deviceVisitTasks] = [
     (await db.query('SELECT to_jsonb(d) AS row FROM installed_devices d WHERE d.id = $1', [deviceId])).rows[0]?.row ?? null,
     (await db.query('SELECT to_jsonb(w) AS row FROM device_warranties w WHERE w.device_id = $1 ORDER BY w.id', [deviceId])).rows.map(r => r.row),
     (await db.query('SELECT id FROM device_possession_log WHERE device_id = $1 AND end_at IS NULL ORDER BY id', [deviceId])).rows,
@@ -37,11 +40,29 @@ export async function captureDeviceStage(db: Queryable, deviceId: number, openTa
         WHERE device_id = $1 AND id <> $2 AND status <> ALL($3::text[]) ORDER BY id`,
       [deviceId, openTaskId, TERMINAL],
     )).rows,
+    (await db.query(
+      `SELECT vt.id, vt.status, fv.id AS visit_id, fv.status AS visit_status,
+              fv.cancellation_notes AS visit_cancellation_notes
+         FROM visit_tasks vt
+         JOIN field_visits fv ON fv.id = vt.field_visit_id
+         JOIN open_tasks ot ON ot.id = vt.source_open_task_id
+        WHERE ot.device_id = $1 AND ot.id <> $2 AND ot.status <> ALL($3::text[])
+          AND vt.status IN ('pending', 'in_progress')
+        ORDER BY vt.id`,
+      [deviceId, openTaskId, TERMINAL],
+    )).rows,
   ];
   return {
     device, warranties, task,
     openPossessionIds: possession.map((row: any) => Number(row.id)),
     deviceTasks: deviceTasks.map((row: any) => ({ ...row, id: Number(row.id) })),
+    deviceVisitTasks: deviceVisitTasks.map((row: any) => ({
+      id: Number(row.id),
+      status: String(row.status),
+      visitId: Number(row.visit_id),
+      visitStatus: String(row.visit_status),
+      visitCancellationNotes: row.visit_cancellation_notes ?? null,
+    })),
   };
 }
 
@@ -79,6 +100,27 @@ export async function writeDeviceStageJournal(db: Queryable, input: {
     'SELECT id, status, cancellation_reason, last_waiting_status FROM open_tasks WHERE id = ANY($1::bigint[])',
     [changedTasks.map(pair => pair.before.id)],
   ) : { rows: [] as any[] };
+  // The lines (and the visits they emptied) that left with those tasks.
+  const linesBefore = input.before.deviceVisitTasks ?? [];
+  const { rows: linesAfter } = linesBefore.length > 0 ? await db.query(
+    `SELECT vt.id, vt.status, fv.id AS visit_id, fv.status AS visit_status
+       FROM visit_tasks vt JOIN field_visits fv ON fv.id = vt.field_visit_id
+      WHERE vt.id = ANY($1::bigint[])`,
+    [linesBefore.map(line => line.id)],
+  ) : { rows: [] as any[] };
+  const cancelledVisitTasks = linesBefore
+    .map(line => ({ line, now: linesAfter.find((row: any) => Number(row.id) === line.id) }))
+    .filter(pair => pair.now && pair.now.status !== pair.line.status)
+    .map(pair => ({ id: pair.line.id, visitId: pair.line.visitId, before: pair.line.status, after: String(pair.now.status) }));
+  const cancelledVisits = [...new Map(linesBefore.map(line => [line.visitId, line])).values()]
+    .map(line => ({ line, now: linesAfter.find((row: any) => Number(row.visit_id) === line.visitId) }))
+    .filter(pair => pair.now && pair.now.visit_status !== pair.line.visitStatus)
+    .map(pair => ({
+      id: pair.line.visitId,
+      before: pair.line.visitStatus,
+      after: String(pair.now.visit_status),
+      cancellationNotes: pair.line.visitCancellationNotes,
+    }));
 
   await db.query(
     `INSERT INTO task_result_effects (visit_task_result_id, effect_type, payload)
@@ -98,6 +140,8 @@ export async function writeDeviceStageJournal(db: Queryable, input: {
         before: pair.before,
         after: cancelledAfter.find((row: any) => Number(row.id) === pair.before.id) ?? null,
       })),
+      cancelledVisitTasks,
+      cancelledVisits,
       technicalStateId: input.technicalStateId ?? null,
       blocked: input.blocked ?? null,
     })],
