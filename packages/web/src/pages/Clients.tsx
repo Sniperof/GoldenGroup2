@@ -173,6 +173,7 @@ export default function Clients() {
     const [debouncedSearch, setDebouncedSearch] = useState(searchTerm);
     const [filterClass, setFilterClass] = useSessionState(`${listKey}:filterClass`, 'all');
     const [filterMediator, setFilterMediator] = useSessionState(`${listKey}:filterMediator`, 'all');
+    const [filterMediatorStage, setFilterMediatorStage] = useSessionState(`${listKey}:filterMediatorStage`, 'all');
 
     // Enriched catalog (§7) — all live in one unified, collapsible panel.
     const [filtersOpen, setFiltersOpen] = useSessionState(`${listKey}:filtersOpen`, false);
@@ -234,7 +235,7 @@ export default function Clients() {
 
     // Any filter/branch change resets to the first page.
     useDidUpdateEffect(() => { setPage(1); }, [
-        filterClass, filterMediator, branchContextId,
+        filterClass, filterMediator, filterMediatorStage, branchContextId,
         filterOwner, filterRating, filterGov, filterRegion, filterSubarea, filterHood,
         filterHasDevice, filterTaskType, filterRoute, filterWaterSource, filterDataQuality, dateFrom, dateTo,
     ]);
@@ -284,7 +285,7 @@ export default function Clients() {
         return {
             branchId: branchParam,
             search: debouncedSearch,
-            filterClass, filterMediator,
+            filterClass, filterMediator, filterMediatorStage,
             filterReferrerName: debouncedReferrerName,
             geoIds: geoIdsCsv,
             routeGeoIds: routeGeoIdsCsv,
@@ -296,7 +297,7 @@ export default function Clients() {
             serial: debouncedSerial,
             createdFrom: dateFrom, createdTo: dateTo,
         };
-    }, [isGlobalClients, branchContextId, debouncedSearch, filterClass, filterMediator, debouncedReferrerName, geoIdsCsv, routeGeoIdsCsv,
+    }, [isGlobalClients, branchContextId, debouncedSearch, filterClass, filterMediator, filterMediatorStage, debouncedReferrerName, geoIdsCsv, routeGeoIdsCsv,
         effectiveOwner, filterRating, filterWaterSource, filterDataQuality, filterHasDevice, filterTaskType, debouncedSerial, dateFrom, dateTo]);
 
     const fetchClients = useCallback(async () => {
@@ -532,6 +533,7 @@ export default function Clients() {
     const DATA_QUALITY_LABELS: Record<string, string> = { correct: 'صحيحة', incorrect: 'غير صحيحة', needs_edit: 'تحتاج تعديل' };
     const YESNO_LABELS: Record<string, string> = { yes: 'نعم', no: 'لا' };
     const MEDIATOR_LABELS: Record<string, string> = { Personal: 'شخصي', Employee: 'موظف', Client: 'زبون حالي' };
+    const MEDIATOR_STAGE_LABELS: Record<string, string> = { LEAD: 'مرشح (Lead)', FOP: 'مستهدف (FOP)', OP: 'زبون فعلي (OP)' };
 
     // «ملكية الفرع»: a GLOBAL viewer on "all branches" can target each branch's
     // ownership; once one branch is in scope, a single option is enough.
@@ -540,7 +542,7 @@ export default function Clients() {
         : [{ value: 'branch', label: 'ملكية الفرع' }];
 
     const clearAllFilters = useCallback(() => {
-        setSearchTerm(''); setFilterClass('all'); setFilterMediator('all'); setFilterReferrerName('');
+        setSearchTerm(''); setFilterClass('all'); setFilterMediator('all'); setFilterMediatorStage('all'); setFilterReferrerName('');
         setFilterGov('all'); setFilterRegion('all'); setFilterSubarea('all'); setFilterHood('all');
         setFilterOwner('all'); setFilterRating('all');
         setFilterHasDevice('all'); setFilterTaskType('all');
@@ -552,6 +554,7 @@ export default function Clients() {
     const filterChips: Chip[] = [];
     if (filterClass !== 'all') filterChips.push({ key: 'class', label: 'التصنيف', value: filterClass, onRemove: () => setFilterClass('all') });
     if (filterMediator !== 'all') filterChips.push({ key: 'mediator', label: 'نوع الوسيط', value: MEDIATOR_LABELS[filterMediator] ?? filterMediator, onRemove: () => setFilterMediator('all') });
+    if (filterMediatorStage !== 'all') filterChips.push({ key: 'mediatorStage', label: 'تصنيف الوسيط', value: MEDIATOR_STAGE_LABELS[filterMediatorStage] ?? filterMediatorStage, onRemove: () => setFilterMediatorStage('all') });
     if (filterReferrerName) filterChips.push({ key: 'referrerName', label: 'اسم الوسيط', value: filterReferrerName, onRemove: () => setFilterReferrerName('') });
     if (deepestGeo) filterChips.push({ key: 'geo', label: 'المنطقة', value: geoName(deepestGeo), onRemove: resetGeo });
     if (effectiveOwner !== 'all') filterChips.push({ key: 'owner', label: 'المسؤول', value: branchOwnershipOptions.find(o => o.value === filterOwner)?.label ?? ownerOptions.find(o => String(o.id) === filterOwner)?.name ?? filterOwner, onRemove: () => setFilterOwner('all') });
@@ -619,6 +622,18 @@ export default function Clients() {
             }
         },
         { key: 'referrerName', label: 'اسم الوسيط', sortable: false, render: (c) => <span className="text-sm font-medium text-slate-700">{c.referrerName || '--'}</span> },
+        {
+            // The mediator's own classification — shown only when the mediator is a client.
+            key: 'referrerLifecycleStage', label: 'تصنيف الوسيط', sortable: false,
+            render: (c) => {
+                const stage = c.referrerType === 'Client' ? c.referrerLifecycleStage : null;
+                if (stage === 'OP') return <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold border border-emerald-200 w-fit inline-block">زبون فعلي (OP)</span>;
+                if (stage === 'FOP') return <span className="px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 text-xs font-bold border border-orange-200 w-fit inline-block">مستهدف (FOP)</span>;
+                if (stage === 'LEAD') return <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-xs font-bold border border-slate-200 w-fit inline-block">مرشح (Lead)</span>;
+                return <span className="text-sm text-slate-400">--</span>;
+            },
+            getValue: (c) => (c.referrerType === 'Client' ? c.referrerLifecycleStage ?? '' : ''),
+        },
     ];
 
     const visibleClientColumns: ColumnDef<Client & { lifecycleStage: string }>[] = [
@@ -846,6 +861,10 @@ export default function Clients() {
                         <FilterField label="نوع الوسيط">
                             <Select className="w-full" value={filterMediator} onChange={setFilterMediator} ariaLabel="نوع الوسيط"
                                 options={[{ value: 'all', label: 'كل أنواع الوسيط' }, { value: 'Personal', label: 'شخصي' }, { value: 'Employee', label: 'موظف' }, { value: 'Client', label: 'زبون حالي' }]} />
+                        </FilterField>
+                        <FilterField label="تصنيف الوسيط">
+                            <Select className="w-full" value={filterMediatorStage} onChange={setFilterMediatorStage} ariaLabel="تصنيف الوسيط"
+                                options={[{ value: 'all', label: 'كل تصنيفات الوسيط' }, { value: 'LEAD', label: 'Lead - مرشح' }, { value: 'FOP', label: 'FOP - مستهدف' }, { value: 'OP', label: 'OP - فعلي' }]} />
                         </FilterField>
                         <FilterField label="اسم الوسيط">
                             <input type="text" value={filterReferrerName} onChange={e => setFilterReferrerName(e.target.value)} placeholder="بحث باسم الوسيط"
