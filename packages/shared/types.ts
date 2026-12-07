@@ -563,6 +563,8 @@ export interface Client {
     referrerType?: string;
     referrerId?: number;
     referrerName?: string;
+    /** Lifecycle stage of the mediator when it is a client (paged list only). */
+    referrerLifecycleStage?: 'OP' | 'FOP' | 'LEAD' | null;
     referralNotes?: string;
     referralEntityId?: number | null;
     referralDate?: string;

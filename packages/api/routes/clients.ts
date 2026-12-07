@@ -675,6 +675,20 @@ const CLIENT_SORT_COLUMNS: Record<string, string> = {
   lifecycleStage: `(${buildClientLifecycleStatusSql('c')})`,
 };
 
+// The list's «تصنيف الوسيط» column: the mediator's own lifecycle stage when the
+// mediator is a client. Only the paged list carries it, so the per-row lookup
+// runs for one page of rows, never for the shared CLIENT_SELECT reads.
+const PAGED_CLIENT_SELECT = CLIENT_SELECT.replace(
+  '  FROM clients c',
+  `    , CASE WHEN c.referrer_type = 'Client' AND c.referral_entity_id IS NOT NULL THEN (
+        SELECT ${buildClientLifecycleStatusSql('mediator_client')}
+          FROM clients mediator_client
+         WHERE mediator_client.id = c.referral_entity_id
+           AND mediator_client.deleted_at IS NULL
+      ) END AS "referrerLifecycleStage"
+  FROM clients c`,
+);
+
 function buildPagedClientRowsQuery(
   where: string,
   orderBy: string,
@@ -683,7 +697,7 @@ function buildPagedClientRowsQuery(
   scope: string,
 ): string {
   if (scope !== 'ASSIGNED') {
-    return `${CLIENT_SELECT}${where} ORDER BY ${orderBy} LIMIT ${limitRef} OFFSET ${offsetRef}`;
+    return `${PAGED_CLIENT_SELECT}${where} ORDER BY ${orderBy} LIMIT ${limitRef} OFFSET ${offsetRef}`;
   }
 
   // With very few personal assignments, PostgreSQL may otherwise satisfy the
@@ -691,7 +705,7 @@ function buildPagedClientRowsQuery(
   // enrichment for tens of thousands of branch-visible clients before the
   // assignment semi-join rejects them. Materialize the authorized/filter-matched
   // IDs first so enrichment runs only for rows the caller can actually receive.
-  const scopedSelect = CLIENT_SELECT.replace(
+  const scopedSelect = PAGED_CLIENT_SELECT.replace(
     '  FROM clients c',
     '  FROM scoped_client_ids scoped\n  JOIN clients c ON c.id = scoped.id',
   );
@@ -1015,6 +1029,19 @@ function appendClientListFilterConditions(query: any, params: any[], conditions:
   if (filterMediator) {
     params.push(filterMediator);
     conditions.push(`c.referrer_type = $${params.length}`);
+  }
+
+  // The mediator's own lifecycle stage — the «تصنيف الوسيط» column. Only a client
+  // mediator has one, so this filter implies a client-type mediator.
+  const filterMediatorStage = typeof query.filterMediatorStage === 'string' ? query.filterMediatorStage.toUpperCase() : '';
+  if (['OP', 'FOP', 'LEAD'].includes(filterMediatorStage)) {
+    params.push(filterMediatorStage);
+    conditions.push(`(c.referrer_type = 'Client' AND EXISTS (
+      SELECT 1 FROM clients mediator_filter
+       WHERE mediator_filter.id = c.referral_entity_id
+         AND mediator_filter.deleted_at IS NULL
+         AND (${buildClientLifecycleStatusSql('mediator_filter')}) = $${params.length}
+    ))`);
   }
 
   // Primary mediator's name (partial) — the same value the «اسم الوسيط» column shows.

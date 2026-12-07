@@ -67,8 +67,11 @@ function deepestGeoId(selection: GeoSelection) {
   return selection.neighborhoodId || selection.subId || selection.regionId || selection.govId || '';
 }
 
-function normalizeCreationReasons(rows: any, fallback: CreationReasonOption[]) {
-  const items = Array.isArray(rows)
+// The admin's reference list is the source of truth: an empty result means
+// every reason was disabled, and creation is blocked with a clear message. The
+// FALLBACK_* lists are used only when the list could not be loaded at all.
+function normalizeCreationReasons(rows: any): CreationReasonOption[] {
+  return Array.isArray(rows)
     ? rows
         .filter((row: any) => row?.isActive !== false)
         .map((row: any) => ({
@@ -78,8 +81,26 @@ function normalizeCreationReasons(rows: any, fallback: CreationReasonOption[]) {
         }))
         .filter((item: CreationReasonOption) => item.value && item.label)
     : [];
-  return items.length > 0 ? items : fallback;
 }
+
+// Loads one creation-reason list; null while loading. Falls back to the
+// built-in reasons only when the request itself fails.
+function useCreationReasons(enabled: boolean, code: string, fallback: CreationReasonOption[]) {
+  const [items, setItems] = useState<CreationReasonOption[] | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    setItems(null);
+    api.systemLists.getItemsByCode(code)
+      .then((rows: any[]) => { if (active) setItems(normalizeCreationReasons(rows)); })
+      .catch(() => { if (active) setItems(fallback); });
+    return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, code]);
+  return items;
+}
+
+const NO_ACTIVE_REASON_MESSAGE ='لا يوجد سبب فعّال لإنشاء هذه المهمة. فعّل سبباً واحداً على الأقل من القوائم المرجعية.';
 
 function selectedCreationReason(current: string, options: CreationReasonOption[]) {
   return options.some((item) => item.value === current) ? current : (options[0]?.value ?? '');
@@ -127,11 +148,11 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
   const [showSuspensionModal, setShowSuspensionModal] = useState(false);
   const [suspensionNotes, setSuspensionNotes] = useState('');
   const [suspensionHistory, setSuspensionHistory] = useState<any[]>([]);
-  const [deliveryCreationReasons, setDeliveryCreationReasons] = useState<DeliveryCreationReason[]>(FALLBACK_DELIVERY_CREATION_REASONS);
-  const [installationCreationReasons, setInstallationCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_INSTALLATION_CREATION_REASONS);
-  const [installationCreationReason, setInstallationCreationReason] = useState(FALLBACK_INSTALLATION_CREATION_REASONS[0].value);
-  const [disconnectionCreationReasons, setDisconnectionCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_DISCONNECTION_CREATION_REASONS);
-  const [disconnectionCreationReason, setDisconnectionCreationReason] = useState(FALLBACK_DISCONNECTION_CREATION_REASONS[0].value);
+  const [deliveryCreationReasons, setDeliveryCreationReasons] = useState<DeliveryCreationReason[]>([]);
+  const [installationCreationReasons, setInstallationCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [installationCreationReason, setInstallationCreationReason] = useState('');
+  const [disconnectionCreationReasons, setDisconnectionCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [disconnectionCreationReason, setDisconnectionCreationReason] = useState('');
   const next = ALLOWED_NEXT_TASK[device?.status];
   // Guard against duplicate scheduling — backend rejects with 409 if a task
   // of the same type is already open on this device. Hide the button when
@@ -158,81 +179,35 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
     api.geoUnits.list().then((rows) => setGeoUnits(Array.isArray(rows) ? rows : [])).catch(() => setGeoUnits([]));
   }, [showInstallationModal]);
 
-  useEffect(() => {
-    if (next?.type !== 'device_delivery') return;
-    api.systemLists.getItemsByCode('device_delivery_creation_reasons')
-      .then((rows: any[]) => {
-        const items = Array.isArray(rows)
-          ? rows
-              .filter((row: any) => row?.isActive !== false)
-              .map((row: any) => ({
-                value: String(row.value ?? '').trim(),
-                label: String(row.metadata?.label ?? row.value ?? '').trim(),
-                systemReason: row.metadata?.systemReason ? String(row.metadata.systemReason).trim() : null,
-              }))
-              .filter((item: DeliveryCreationReason) => item.value && item.label)
-          : [];
-        setDeliveryCreationReasons(items.length > 0 ? items : FALLBACK_DELIVERY_CREATION_REASONS);
-      })
-      .catch(() => setDeliveryCreationReasons(FALLBACK_DELIVERY_CREATION_REASONS));
-  }, [next?.type]);
+  const loadedDeliveryReasons = useCreationReasons(next?.type === 'device_delivery', 'device_delivery_creation_reasons', FALLBACK_DELIVERY_CREATION_REASONS);
+  const loadedInstallationReasons = useCreationReasons(next?.type === 'device_installation', 'device_installation_creation_reasons', FALLBACK_INSTALLATION_CREATION_REASONS);
+  const loadedDisconnectionReasons = useCreationReasons(next?.type === 'device_disconnection', 'device_disconnection_creation_reasons', FALLBACK_DISCONNECTION_CREATION_REASONS);
+  const reasonsLoading = (next?.type === 'device_delivery' && loadedDeliveryReasons === null)
+    || (next?.type === 'device_installation' && loadedInstallationReasons === null)
+    || (next?.type === 'device_disconnection' && loadedDisconnectionReasons === null);
 
+  useEffect(() => { setDeliveryCreationReasons(loadedDeliveryReasons ?? []); }, [loadedDeliveryReasons]);
   useEffect(() => {
-    if (next?.type !== 'device_installation') return;
-    api.systemLists.getItemsByCode('device_installation_creation_reasons')
-      .then((rows: any[]) => {
-        const items = Array.isArray(rows)
-          ? rows
-              .filter((row: any) => row?.isActive !== false)
-              .map((row: any) => ({
-                value: String(row.value ?? '').trim(),
-                label: String(row.metadata?.label ?? row.value ?? '').trim(),
-                systemReason: row.metadata?.systemReason ? String(row.metadata.systemReason).trim() : null,
-              }))
-              .filter((item: CreationReasonOption) => item.value && item.label)
-          : [];
-        const nextItems = items.length > 0 ? items : FALLBACK_INSTALLATION_CREATION_REASONS;
-        setInstallationCreationReasons(nextItems);
-        setInstallationCreationReason((current) => (
-          nextItems.some((item) => item.value === current) ? current : nextItems[0].value
-        ));
-      })
-      .catch(() => {
-        setInstallationCreationReasons(FALLBACK_INSTALLATION_CREATION_REASONS);
-        setInstallationCreationReason((current) => (
-          FALLBACK_INSTALLATION_CREATION_REASONS.some((item) => item.value === current)
-            ? current
-            : FALLBACK_INSTALLATION_CREATION_REASONS[0].value
-        ));
-      });
-  }, [next?.type]);
+    const items = loadedInstallationReasons ?? [];
+    setInstallationCreationReasons(items);
+    setInstallationCreationReason((current) => selectedCreationReason(current, items));
+  }, [loadedInstallationReasons]);
+  useEffect(() => {
+    const items = loadedDisconnectionReasons ?? [];
+    setDisconnectionCreationReasons(items);
+    setDisconnectionCreationReason((current) => selectedCreationReason(current, items));
+  }, [loadedDisconnectionReasons]);
 
-  useEffect(() => {
-    if (next?.type !== 'device_disconnection') return;
-    api.systemLists.getItemsByCode('device_disconnection_creation_reasons')
-      .then((rows: any[]) => {
-        const nextItems = normalizeCreationReasons(rows, FALLBACK_DISCONNECTION_CREATION_REASONS);
-        setDisconnectionCreationReasons(nextItems);
-        setDisconnectionCreationReason((current) => (
-          nextItems.some((item) => item.value === current) ? current : nextItems[0].value
-        ));
-      })
-      .catch(() => {
-        setDisconnectionCreationReasons(FALLBACK_DISCONNECTION_CREATION_REASONS);
-        setDisconnectionCreationReason((current) => (
-          FALLBACK_DISCONNECTION_CREATION_REASONS.some((item) => item.value === current)
-            ? current
-            : FALLBACK_DISCONNECTION_CREATION_REASONS[0].value
-        ));
-      });
-  }, [next?.type]);
+  function missingReasonMessage(requiredMessage: string, options: CreationReasonOption[]) {
+    if (reasonsLoading) return 'جارٍ تحميل أسباب الإنشاء، حاول بعد لحظة';
+    return options.length === 0 ? NO_ACTIVE_REASON_MESSAGE : requiredMessage;
+  }
 
   function getDeliveryCreationReason(reasonCode: string) {
     return (
       deliveryCreationReasons.find((item) => item.systemReason === reasonCode)
       ?? deliveryCreationReasons[0]
-      ?? FALLBACK_DELIVERY_CREATION_REASONS[0]
-    ).value;
+    )?.value ?? '';
   }
 
   function openInstallationModal() {
@@ -241,11 +216,7 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
     setDetailedAddress(device?.installationAddressText ?? '');
     setMapPosition(device?.installationLat && device?.installationLng ? [Number(device.installationLat), Number(device.installationLng)] : null);
     setShowMap(false);
-    setInstallationCreationReason((current) => (
-      installationCreationReasons.some((item) => item.value === current)
-        ? current
-        : installationCreationReasons[0]?.value ?? FALLBACK_INSTALLATION_CREATION_REASONS[0].value
-    ));
+    setInstallationCreationReason((current) => selectedCreationReason(current, installationCreationReasons));
     setModalError(null);
     setShowInstallationModal(true);
   }
@@ -263,7 +234,7 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
 
   function openDisconnectionModal() {
     if (!next) return;
-    const options = disconnectionCreationReasons.length > 0 ? disconnectionCreationReasons : FALLBACK_DISCONNECTION_CREATION_REASONS;
+    const options = disconnectionCreationReasons;
     setDisconnectionCreationReason((current) => selectedCreationReason(current, options));
     setModalError(null);
     setShowDisconnectionModal(true);
@@ -313,6 +284,11 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
       openDisconnectionModal();
       return;
     }
+    const deliveryCreationReason = next.type === 'device_delivery' ? getDeliveryCreationReason(next.reason) : undefined;
+    if (next.type === 'device_delivery' && !deliveryCreationReason) {
+      void alertDialog(missingReasonMessage('سبب إنشاء مهمة التسليم مطلوب', deliveryCreationReasons));
+      return;
+    }
     setBusy(true);
     try {
       await api.openTasks.create({
@@ -322,7 +298,7 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
         taskType: next.type,
         taskFamily: 'delivery',
         reason: next.reason,
-        creationReason: next.type === 'device_delivery' ? getDeliveryCreationReason(next.reason) : undefined,
+        creationReason: deliveryCreationReason,
         contractId: device.contractId,
         deliveryAddress: device.installationAddressText || undefined,
         dueDate: new Date().toISOString().split('T')[0],
@@ -338,12 +314,12 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
 
   async function createDisconnectionTask() {
     if (!next || next.type !== 'device_disconnection') return;
-    const options = disconnectionCreationReasons.length > 0 ? disconnectionCreationReasons : FALLBACK_DISCONNECTION_CREATION_REASONS;
+    const options = disconnectionCreationReasons;
     const creationOption = selectedCreationOption(disconnectionCreationReason, options);
     const creationReason = creationOption?.value ?? '';
     const taskReason = creationOption?.systemReason || next.reason;
     if (!creationReason) {
-      setModalError('سبب إنشاء مهمة فك الجهاز مطلوب');
+      setModalError(missingReasonMessage('سبب إنشاء مهمة فك الجهاز مطلوب', options));
       return;
     }
 
@@ -430,8 +406,9 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
       setModalError('موقع التركيب المخطط يتطلب منطقة وعنوانا تفصيليا');
       return;
     }
-    if (!installationCreationReason.trim()) {
-      setModalError('سبب إنشاء مهمة التركيب مطلوب');
+    const installationReason = selectedCreationReason(installationCreationReason, installationCreationReasons).trim();
+    if (!installationReason) {
+      setModalError(missingReasonMessage('سبب إنشاء مهمة التركيب مطلوب', installationCreationReasons));
       return;
     }
 
@@ -445,7 +422,7 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
         taskType: 'device_installation',
         taskFamily: 'delivery',
         reason: 'other',
-        creationReason: installationCreationReason,
+        creationReason: installationReason,
         contractId: device.contractId,
         deliveryAddress: addressLabel || addressText,
         dueDate,
@@ -464,9 +441,7 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
     }
   }
 
-  const disconnectionCreationOptions = next?.type === 'device_disconnection'
-    ? (disconnectionCreationReasons.length > 0 ? disconnectionCreationReasons : FALLBACK_DISCONNECTION_CREATION_REASONS)
-    : FALLBACK_DISCONNECTION_CREATION_REASONS;
+  const disconnectionCreationOptions = disconnectionCreationReasons;
   const selectedDisconnectionCreationReason = selectedCreationReason(disconnectionCreationReason, disconnectionCreationOptions);
 
   return (
