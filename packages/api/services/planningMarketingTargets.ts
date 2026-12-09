@@ -1086,6 +1086,31 @@ export async function getPlanningWorkScope(params: {
   );
   const scopeId: number | null = scopeRows[0]?.id ?? null;
 
+  // No stations → the live branch of the task query below cannot match
+  // (`= ANY($2)` on an empty array); only tasks already committed to this
+  // team/day's contact targets can still appear. Skip the heavy query when
+  // there are none (2026-12-09: a team without a route cost ~18 s on staging
+  // to return zero rows).
+  if (zoneIds.length === 0) {
+    const { rowCount: committedCount } = includeCommittedSnapshot
+      ? await db.query(
+        `SELECT 1 FROM contact_target_open_tasks
+          WHERE branch_id = $1 AND date = $2::date AND team_key = $3
+          LIMIT 1`,
+        [branchId, date, teamKey],
+      )
+      : { rowCount: 0 };
+    if (!committedCount) {
+      return {
+        ...empty,
+        scopeId,
+        supervisorHrUserId,
+        technicianHrUserId,
+        actorHrUserIds,
+      };
+    }
+  }
+
   // Build task scope bottom-up from the task's actual execution location:
   //   1) client-basis task  -> clients.neighborhood
   //   2) device-basis task  -> open_tasks.device_id -> installed_devices.installation_geo_unit_id

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -145,6 +145,7 @@ export default function PlanOverview() {
   const [teamDashboards, setTeamDashboards] = useState<Record<string, PlanningCurationDashboardResponse>>({});
   const [workScopes, setWorkScopes] = useState<Record<string, WorkScope>>({});
   const [dashboardFailures, setDashboardFailures] = useState(0);
+  const operationalDateRef = useRef<string | null>(null);
   const [scopeDialogTeamKey, setScopeDialogTeamKey] = useState<string | null>(null);
 
   const refresh = useCallback(() => setRefreshVersion(value => value + 1), []);
@@ -222,9 +223,24 @@ export default function PlanOverview() {
       return () => { cancelled = true; };
     }
 
+    // Each team's numbers are shown as soon as its own requests return; the
+    // page no longer waits for the slowest team (2026-12-09). Values of teams
+    // still loading stay from the previous load instead of blinking to zero.
+    // Team keys repeat across days, so another day's values are never kept.
+    const sameDay = operationalDateRef.current === date;
+    operationalDateRef.current = date;
+    const keepCurrentTeams = <T,>(current: Record<string, T>) => {
+      if (!sameDay) return {};
+      const keys = new Set(teamCards.map(card => card.key));
+      return Object.fromEntries(Object.entries(current).filter(([key]) => keys.has(key)));
+    };
+
     const loadOperationalData = async () => {
       setOperationalLoading(true);
-      const results = await Promise.all(teamCards.map(async card => {
+      setTeamDashboards(current => keepCurrentTeams(current));
+      setWorkScopes(current => keepCurrentTeams(current));
+      setDashboardFailures(0);
+      await Promise.all(teamCards.map(async card => {
         const hasRoute = Boolean(card.assignment?.routes?.length);
         const [dashboard, scope] = await Promise.all([
           api.planning.curationDashboard({ date, teamKey: card.key, page: 1, limit: 1 })
@@ -236,14 +252,18 @@ export default function PlanOverview() {
             ? api.workScopes.get(date, card.key).catch(() => null)
             : Promise.resolve(null),
         ]);
-        return { key: card.key, dashboard, scope };
+        if (cancelled) return;
+        setTeamDashboards(current => {
+          const { [card.key]: _previous, ...rest } = current;
+          return dashboard ? { ...rest, [card.key]: dashboard } : rest;
+        });
+        setWorkScopes(current => {
+          const { [card.key]: _previous, ...rest } = current;
+          return scope ? { ...rest, [card.key]: scope } : rest;
+        });
+        if (!dashboard) setDashboardFailures(count => count + 1);
       }));
       if (cancelled) return;
-      setTeamDashboards(Object.fromEntries(
-        results.flatMap(item => item.dashboard ? [[item.key, item.dashboard] as const] : []),
-      ));
-      setWorkScopes(Object.fromEntries(results.filter(item => item.scope).map(item => [item.key, item.scope])));
-      setDashboardFailures(results.filter(item => !item.dashboard).length);
       setOperationalLoading(false);
     };
 
