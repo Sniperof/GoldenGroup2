@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { AuthContext } from '@golden-crm/shared';
+import { getOutcomeMeta } from '@golden-crm/shared';
 import pool from '../db.js';
 import { JWT_SECRET } from '../config/env.js';
 import { authorize } from './authorizationService.js';
@@ -48,6 +49,19 @@ export type PlanningDashboardFilters = {
   attemptsMin?: number;
   phoneState?: 'VALID' | 'MISSING';
   exclusionLayers?: Array<PlanningExclusionLayer | 'NONE'>;
+  /** Outcome code of the contact's latest call; 'NONE' = no call yet. */
+  lastCallOutcomes?: string[];
+};
+
+/** One telemarketing call on a contact target (telemarketing_call_logs). */
+export type PlanningContactCall = {
+  id: string;
+  outcome: string;
+  notes: string | null;
+  calledAt: string | null;
+  calledByName: string | null;
+  contactLabel: string | null;
+  contactNumber: string | null;
 };
 
 export type PlanningCurationSelector =
@@ -113,6 +127,10 @@ export type PlanningContactRow = {
     closingReason: string | null;
     attemptCount: number;
   } | null;
+  /** Latest call on this contact target, for the manager's review. */
+  lastCall: PlanningContactCall | null;
+  /** Every call, newest first. Filled only on the rows of the returned page. */
+  callHistory?: PlanningContactCall[];
   listState: {
     generated: boolean;
     itemCount: number;
@@ -165,6 +183,7 @@ export type PlanningDashboardResponse = {
     taskTypes: Array<{ value: string; label: string; count: number }>;
     taskFamilies: Array<{ value: string; label: string; count: number }>;
     priorities: Array<{ value: string; label: string; count: number }>;
+    lastCallOutcomes: Array<{ value: string; label: string; count: number }>;
   };
   queryFingerprint: string;
 };
@@ -201,6 +220,7 @@ type ContactTargetMeta = {
   itemCount: number;
   committedTaskCount: number;
   attemptCount: number;
+  lastCall: PlanningContactCall | null;
 };
 
 type BuiltDashboard = Omit<PlanningDashboardResponse, 'rows' | 'pagination'> & {
@@ -312,6 +332,9 @@ export function normalizePlanningDashboardFilters(
   const phoneState = ['VALID', 'MISSING'].includes(String(filters.phoneState))
     ? filters.phoneState
     : undefined;
+  const lastCallOutcomes = uniqueStrings(filters.lastCallOutcomes)
+    .filter(value => /^[a-z_]{1,50}$/.test(value) || value === 'NONE')
+    .slice(0, 50);
   const lifecycleStatuses = uniqueStrings(filters.lifecycleStatuses)
     .filter(value => ['ready', 'queued', 'in_call_list', 'contacted', 'closed'].includes(value)) as PlanningLifecycleStatus[];
   const exclusionLayers = uniqueStrings(filters.exclusionLayers)
@@ -356,6 +379,7 @@ export function normalizePlanningDashboardFilters(
       : {}),
     ...(phoneState ? { phoneState } : {}),
     ...(exclusionLayers.length ? { exclusionLayers } : {}),
+    ...(lastCallOutcomes.length ? { lastCallOutcomes } : {}),
   };
 }
 
@@ -543,6 +567,13 @@ async function loadContactTargetMeta(
        ct.closing_reason AS "closingReason",
        COUNT(DISTINCT tli.id)::int AS "itemCount",
        COUNT(DISTINCT call_log.id)::int AS "attemptCount",
+       last_call.id AS "lastCallId",
+       last_call.outcome AS "lastCallOutcome",
+       last_call.notes AS "lastCallNotes",
+       last_call.called_at AS "lastCallAt",
+       last_call.called_by_name AS "lastCallByName",
+       last_call.contact_label AS "lastCallContactLabel",
+       last_call.contact_number AS "lastCallContactNumber",
        COUNT(DISTINCT ctot.open_task_id) FILTER (
          WHERE ot.status IN (
            'in_scheduling', 'scheduled', 'waiting_execution',
@@ -554,6 +585,14 @@ async function loadContactTargetMeta(
        ON tli.contact_target_id = ct.id
      LEFT JOIN telemarketing_call_logs call_log
        ON call_log.contact_target_id = ct.id
+     LEFT JOIN LATERAL (
+       SELECT ${CALL_SUMMARY_COLUMNS}
+         FROM telemarketing_call_logs l
+         ${CALL_SUMMARY_JOINS}
+        WHERE l.contact_target_id = ct.id
+        ORDER BY l.timestamp DESC NULLS LAST, l.id DESC
+        LIMIT 1
+     ) last_call ON TRUE
      LEFT JOIN contact_target_open_tasks ctot
        ON ctot.contact_target_id = ct.id
       AND ctot.date = $2::date
@@ -564,7 +603,8 @@ async function loadContactTargetMeta(
        AND ct.team_key = $3
        AND ct.target_type = 'client'
        AND ct.target_id = ANY($4::int[])
-     GROUP BY ct.id
+     GROUP BY ct.id, last_call.id, last_call.outcome, last_call.notes, last_call.called_at,
+              last_call.called_by_name, last_call.contact_label, last_call.contact_number
      ORDER BY ct.updated_at DESC, ct.id DESC`,
     [branchId, date, teamKey, clientIds],
   );
@@ -586,7 +626,90 @@ async function loadContactTargetMeta(
       itemCount: Number(row.itemCount ?? 0),
       committedTaskCount: Number(row.committedTaskCount ?? 0),
       attemptCount: Number(row.attemptCount ?? 0),
+      lastCall: row.lastCallId == null
+        ? null
+        : toContactCall({
+          id: row.lastCallId,
+          outcome: row.lastCallOutcome,
+          notes: row.lastCallNotes,
+          calledAt: row.lastCallAt,
+          calledByName: row.lastCallByName,
+          contactLabel: row.lastCallContactLabel,
+          contactNumber: row.lastCallContactNumber,
+        }),
     });
+  }
+  return result;
+}
+
+// Who called is hr_users.id (telemarketing.ts getCallerId); the name is the
+// linked employee's, else the login name.
+const CALL_SUMMARY_COLUMNS = `
+  l.id,
+  l.outcome,
+  NULLIF(BTRIM(l.notes), '') AS notes,
+  l.timestamp AS called_at,
+  COALESCE(caller_emp.name, caller_user.name, caller_user.username) AS called_by_name,
+  l.contact_label,
+  l.contact_number`;
+const CALL_SUMMARY_JOINS = `
+  LEFT JOIN hr_users caller_user ON caller_user.id = l.called_by
+  LEFT JOIN employees caller_emp ON caller_emp.id = caller_user.employee_id`;
+
+function toContactCall(row: any): PlanningContactCall {
+  return {
+    id: String(row.id),
+    outcome: String(row.outcome),
+    notes: row.notes ?? null,
+    calledAt: row.calledAt == null ? null : new Date(row.calledAt).toISOString(),
+    calledByName: row.calledByName ?? null,
+    contactLabel: row.contactLabel ?? null,
+    contactNumber: row.contactNumber ?? null,
+  };
+}
+
+function lastCallOutcomeFacet(rows: PlanningContactRow[]) {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const value = row.lastCall?.outcome ?? 'NONE';
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([value, count]) => ({
+      value,
+      label: value === 'NONE' ? 'لا يوجد اتصال' : getOutcomeMeta(value).label,
+      count,
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/** Full call history for the contact targets of one page, in one query. */
+async function loadCallHistory(
+  db: Queryable,
+  contactTargetIds: number[],
+): Promise<Map<number, PlanningContactCall[]>> {
+  const result = new Map<number, PlanningContactCall[]>();
+  if (contactTargetIds.length === 0) return result;
+  const { rows } = await db.query(
+    `SELECT l.contact_target_id AS "contactTargetId", ${CALL_SUMMARY_COLUMNS}
+       FROM telemarketing_call_logs l
+       ${CALL_SUMMARY_JOINS}
+      WHERE l.contact_target_id = ANY($1::bigint[])
+      ORDER BY l.timestamp DESC NULLS LAST, l.id DESC`,
+    [contactTargetIds],
+  );
+  for (const row of rows) {
+    const key = Number(row.contactTargetId);
+    if (!result.has(key)) result.set(key, []);
+    result.get(key)!.push(toContactCall({
+      id: row.id,
+      outcome: row.outcome,
+      notes: row.notes,
+      calledAt: row.called_at,
+      calledByName: row.called_by_name,
+      contactLabel: row.contact_label,
+      contactNumber: row.contact_number,
+    }));
   }
   return result;
 }
@@ -782,6 +905,7 @@ async function buildDashboard(params: {
             attemptCount: target.attemptCount,
           }
         : null,
+      lastCall: target?.lastCall ?? null,
       listState: {
         generated: target != null && target.itemCount > 0,
         itemCount: target?.itemCount ?? 0,
@@ -821,6 +945,12 @@ async function buildDashboard(params: {
     if (filters.minTaskCount != null && row.counts.totalTasks < filters.minTaskCount) continue;
     if (filters.maxTaskCount != null && row.counts.totalTasks > filters.maxTaskCount) continue;
     if (!matchesExclusionFilter(row, filters)) continue;
+    if (
+      filters.lastCallOutcomes?.length
+      && !filters.lastCallOutcomes.includes(row.lastCall?.outcome ?? 'NONE')
+    ) {
+      continue;
+    }
     if (row.counts.matchingTasks === 0) continue;
     filteredRows.push(row);
   }
@@ -932,6 +1062,7 @@ async function buildDashboard(params: {
       priorities: [...priorityFacetMap.entries()]
         .map(([value, rows]) => ({ value, label: value, count: rows.size }))
         .sort((a, b) => a.label.localeCompare(b.label, 'ar')),
+      lastCallOutcomes: lastCallOutcomeFacet(allRows),
     },
     queryFingerprint,
   };
@@ -956,6 +1087,16 @@ export async function getPlanningCurationDashboard(params: {
   const totalPages = Math.max(1, Math.ceil(totalContacts / limit));
   const safePage = Math.min(page, totalPages);
   const offset = (safePage - 1) * limit;
+  const pageRows = built.filteredRows.slice(offset, offset + limit);
+  // Call history only for this page's rows, in one query (never per row).
+  const calledTargetIds = pageRows
+    .filter(row => row.contactTarget && row.contactTarget.attemptCount > 0)
+    .map(row => row.contactTarget!.id);
+  const historyByTarget = await loadCallHistory(pool, calledTargetIds);
+  const rows = pageRows.map(row => ({
+    ...row,
+    callHistory: row.contactTarget ? historyByTarget.get(row.contactTarget.id) ?? [] : [],
+  }));
 
   return {
     date: built.date,
@@ -963,7 +1104,7 @@ export async function getPlanningCurationDashboard(params: {
     teamLabel: built.teamLabel,
     planState: built.planState,
     generatedAt: built.generatedAt,
-    rows: built.filteredRows.slice(offset, offset + limit),
+    rows,
     pagination: {
       page: safePage,
       limit,

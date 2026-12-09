@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { OPEN_TASK_FAMILY_LABELS } from '@golden-crm/shared';
+import { OPEN_TASK_FAMILY_LABELS, getOutcomeMeta, labelOf, taskStatusLabel } from '@golden-crm/shared';
 import {
   AlertTriangle,
   ArrowRight,
@@ -47,6 +47,7 @@ import {
   type PlanningCurationDashboardResponse,
   type PlanningCurationRow,
   type PlanningCurationSelector,
+  type PlanningContactCall,
   type PlanningCurationTask,
   type PlanningDashboardFilters,
   type PlanningDayCycleSummary,
@@ -127,19 +128,6 @@ const LIFECYCLE_META: Record<
     dot: 'bg-slate-500',
     card: 'border-slate-200 bg-slate-50',
   },
-};
-
-const TASK_STATUS_LABELS: Record<string, string> = {
-  open: 'قيد الانتظار',
-  needs_follow_up: 'تحتاج متابعة',
-  assigned: 'مسندة للتخطيط',
-  in_scheduling: 'قيد الجدولة',
-  scheduled: 'مجدولة',
-  waiting_execution: 'بانتظار التنفيذ',
-  in_execution: 'قيد التنفيذ',
-  ended: 'منتهية',
-  completed: 'مكتملة',
-  closed: 'مغلقة',
 };
 
 const PRIORITY_LABELS: Record<string, string> = {
@@ -263,6 +251,9 @@ function initialFilters(searchParams: URLSearchParams): PlanningDashboardFilters
           exclusionLayers: fromCsv(searchParams.get('exclusions')) as PlanningDashboardFilters['exclusionLayers'],
         }
       : {}),
+    ...(fromCsv(searchParams.get('lastCall')).length
+      ? { lastCallOutcomes: fromCsv(searchParams.get('lastCall')) }
+      : {}),
   };
 }
 
@@ -309,6 +300,86 @@ function contactAttemptLabel(count: number): string {
   if (count === 2) return 'محاولتا اتصال';
   if (count >= 3 && count <= 10) return `${count} محاولات اتصال`;
   return `${count} محاولة اتصال`;
+}
+
+function callOutcomeLabel(code: string): string {
+  return getOutcomeMeta(code).label;
+}
+
+// Colour by outcome group: booked green, follow-up/service amber,
+// not reached red, reached without appointment neutral.
+function callOutcomeTone(code: string): string {
+  const group = getOutcomeMeta(code).group;
+  if (group === 'booked') return 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  if (group === 'follow_up' || group === 'service_request') return 'border-amber-200 bg-amber-50 text-amber-700';
+  if (group === 'not_reached') return 'border-red-200 bg-red-50 text-red-700';
+  return 'border-slate-200 bg-slate-50 text-slate-600';
+}
+
+function formatCallTime(value: string | null): string {
+  if (!value) return '—';
+  return new Date(value).toLocaleString('ar-SY', {
+    day: 'numeric',
+    month: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function LastCallCell({ call, attempts }: { call: PlanningContactCall | null; attempts: number }) {
+  if (!call) {
+    return <span className="text-xs font-bold text-slate-400">لا يوجد اتصال</span>;
+  }
+  return (
+    <div className="max-w-[260px] min-w-[200px]">
+      <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-bold ${callOutcomeTone(call.outcome)}`}>
+        {callOutcomeLabel(call.outcome)}
+      </span>
+      {call.notes && (
+        <p className="mt-1 line-clamp-2 text-xs text-slate-700" title={call.notes}>
+          {call.notes}
+        </p>
+      )}
+      <p className="mt-1 text-[10px] text-slate-400">
+        {formatCallTime(call.calledAt)}
+        {call.calledByName ? ` · ${call.calledByName}` : ''}
+        {attempts > 1 ? ` · ${contactAttemptLabel(attempts)}` : ''}
+      </p>
+    </div>
+  );
+}
+
+function CallHistory({ calls }: { calls: PlanningContactCall[] }) {
+  return (
+    <div className="mb-4">
+      <p className="mb-2 text-sm font-black text-slate-700">سجل الاتصالات</p>
+      {calls.length === 0 ? (
+        <p className="text-xs text-slate-400">لم يُسجَّل أي اتصال على جهة الاتصال هذه.</p>
+      ) : (
+        <ol className="space-y-1.5">
+          {calls.map(call => (
+            <li key={call.id} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className={`rounded-full border px-2 py-0.5 font-bold ${callOutcomeTone(call.outcome)}`}>
+                  {callOutcomeLabel(call.outcome)}
+                </span>
+                <span className="text-slate-500">{formatCallTime(call.calledAt)}</span>
+                {call.calledByName && <span className="font-bold text-slate-600">{call.calledByName}</span>}
+                {call.contactNumber && (
+                  <span dir="ltr" className="font-mono text-slate-400">
+                    {call.contactNumber}{call.contactLabel ? ` (${call.contactLabel})` : ''}
+                  </span>
+                )}
+              </div>
+              <p className={`mt-1 whitespace-pre-wrap text-xs ${call.notes ? 'text-slate-700' : 'text-slate-400'}`}>
+                {call.notes ?? 'بلا ملاحظة'}
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
 }
 
 function fallbackTeamLabel(teamKey: string): string {
@@ -758,6 +829,7 @@ export default function PlanningContactTargets() {
   const teamLabel = data?.teamLabel || teamLabelFromUrl;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -812,6 +884,7 @@ export default function PlanningContactTargets() {
     put('priorities', toCsv(filters.priorities));
     put('due', filters.dueState ?? '');
     put('exclusions', toCsv(filters.exclusionLayers));
+    put('lastCall', toCsv(filters.lastCallOutcomes));
     put('minTasks', filters.minTaskCount == null ? '' : String(filters.minTaskCount));
     put('maxTasks', filters.maxTaskCount == null ? '' : String(filters.maxTaskCount));
     // Clear removed controls from legacy/bookmarked URLs so an invisible
@@ -855,6 +928,7 @@ export default function PlanningContactTargets() {
       });
       if (sequence !== requestSequence.current) return;
       setData(result);
+      setLastRefreshedAt(new Date());
       if (result.pagination.page !== page) setPage(result.pagination.page);
     } catch (error) {
       if (sequence !== requestSequence.current) return;
@@ -872,17 +946,12 @@ export default function PlanningContactTargets() {
     // loadData intentionally owns the complete server query.
   }, [branchId, date, filtersKey, limit, page, sortDir, sortKey, teamKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    const refreshVisibleDashboard = () => {
-      if (document.visibilityState === 'visible') void loadData();
-    };
-    const intervalId = window.setInterval(refreshVisibleDashboard, 30_000);
-    document.addEventListener('visibilitychange', refreshVisibleDashboard);
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', refreshVisibleDashboard);
-    };
-  }, [loadData]);
+  // No polling and no refresh on tab focus: the data reloads only when the
+  // user changes the query (filters, page, sort, date) or presses «تحديث البيانات».
+  const refreshNow = useCallback(() => {
+    if (loading || refreshing) return;
+    void loadData();
+  }, [loadData, loading, refreshing]);
 
   useEffect(() => {
     setSelection(current => EMPTY_SELECTION(current.scope));
@@ -1284,6 +1353,23 @@ export default function PlanningContactTargets() {
                 className="bg-transparent font-mono text-sm outline-none"
               />
             </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={refreshNow}
+                disabled={loading || refreshing}
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-sm font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+                title="إعادة تحميل جهات الاتصال من الخادم — الصفحة لا تتحدث تلقائيًا"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading || refreshing ? 'animate-spin' : ''}`} />
+                {loading || refreshing ? 'جارٍ التحديث…' : 'تحديث البيانات'}
+              </button>
+              <span className="text-[11px] font-bold text-slate-400">
+                {lastRefreshedAt
+                  ? `آخر تحديث ${lastRefreshedAt.toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                  : 'لم يُحمَّل بعد'}
+              </span>
+            </div>
             <button
               type="button"
               onClick={handleSync}
@@ -1522,6 +1608,16 @@ export default function PlanningContactTargets() {
                 onChange={values => updateFilters({
                   exclusionLayers: values as PlanningDashboardFilters['exclusionLayers'],
                 })}
+              />
+              <MultiChoiceFilter
+                label="نتيجة آخر اتصال"
+                values={filters.lastCallOutcomes ?? []}
+                options={(data?.facets.lastCallOutcomes ?? []).map(item => ({
+                  value: item.value,
+                  label: item.label,
+                  count: item.count,
+                }))}
+                onChange={values => updateFilters({ lastCallOutcomes: values })}
               />
 
               <Select
@@ -1794,6 +1890,7 @@ export default function PlanningContactTargets() {
                   <DataTable.Th>
                     <SortButton label="حالة جهة الاتصال" sortKey="status" currentKey={sortKey} direction={sortDir} onSort={handleSort} />
                   </DataTable.Th>
+                  <DataTable.Th>آخر اتصال</DataTable.Th>
                   <DataTable.Th align="center" className="w-20">تفاصيل</DataTable.Th>
                 </DataTable.Row>
               </DataTable.Head>
@@ -1932,6 +2029,9 @@ export default function PlanningContactTargets() {
                             </p>
                           </div>
                         </DataTable.Td>
+                        <DataTable.Td>
+                          <LastCallCell call={row.lastCall ?? null} attempts={row.contactTarget?.attemptCount ?? 0} />
+                        </DataTable.Td>
                         <DataTable.Td align="center">
                           <button
                             type="button"
@@ -1951,7 +2051,8 @@ export default function PlanningContactTargets() {
                       </DataTable.Row>
                       {expanded && (
                         <tr>
-                          <td colSpan={7} className="border-t border-sky-100 bg-slate-50/70 px-5 py-4">
+                          <td colSpan={8} className="border-t border-sky-100 bg-slate-50/70 px-5 py-4">
+                            {row.contactTarget && <CallHistory calls={row.callHistory ?? []} />}
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                               <div>
                                 <p className="text-sm font-black text-slate-700">مهام جهة الاتصال في هذا الموقع</p>
@@ -2021,9 +2122,9 @@ export default function PlanningContactTargets() {
                                           )}
                                         </div>
                                         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                                          <span>{TASK_STATUS_LABELS[task.status] ?? task.status}</span>
+                                          <span>{taskStatusLabel(task.status)}</span>
                                           <span>العائلة: {taskFamilyLabel(task.taskFamily)}</span>
-                                          {task.priority && <span>الأولوية: {PRIORITY_LABELS[task.priority] ?? task.priority}</span>}
+                                          {task.priority && <span>الأولوية: {labelOf(PRIORITY_LABELS, task.priority)}</span>}
                                           {task.dueDate && <span>الاستحقاق: {task.dueDate.slice(0, 10)}</span>}
                                           {task.expectedDate && <span>المتوقع: {task.expectedDate.slice(0, 10)}</span>}
                                         </div>
