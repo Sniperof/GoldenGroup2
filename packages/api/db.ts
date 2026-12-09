@@ -13,8 +13,15 @@ const { Pool } = pg;
 const PG_DATE_OID = 1082;
 pg.types.setTypeParser(PG_DATE_OID, (value: string) => value);
 
+// JIT off for every app connection (2026-12-09). The planning task-scope query
+// (getPlanningWorkScope) is estimated at ~17k rows when it returns ~80, so its
+// cost passes jit_optimize_above_cost and PostgreSQL spends ~60 s compiling
+// 1,300+ functions for a query that executes in ~3 s (measured on staging:
+// 58.5 s → 3.4 s). This app runs short OLTP queries that never pay JIT back.
+// Any PGOPTIONS from the environment is kept and jit=off is added after it.
 const pool = new Pool({
   connectionString: DATABASE_URL,
+  options: [process.env.PGOPTIONS, '-c jit=off'].filter(Boolean).join(' '),
 });
 
 // ── Audit context on every connection (migration 475) ───────────────────────
