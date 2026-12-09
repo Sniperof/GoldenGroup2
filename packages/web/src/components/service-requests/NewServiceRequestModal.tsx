@@ -12,6 +12,7 @@ import { Send, AlertCircle, Loader2, Search, Check } from '../ui/icons';
 import { api } from '../../lib/api';
 import Select from '../ui/Select';
 import Modal from '../ui/Modal';
+import { deviceStatusLabel } from '../devices/DeviceStatusBadge';
 
 type Channel = 'internal_button' | 'client_detail_button' | 'admin_manual' | 'phone';
 
@@ -698,7 +699,7 @@ export default function NewServiceRequestModal({
                   value: String(d.id),
                   label: (d.deviceModelName ?? 'جهاز')
                     + (d.serialNumber ? ` · S/N: ${d.serialNumber}` : '')
-                    + (d.status ? ` · ${d.status}` : ''),
+                    + (d.status ? ` · ${deviceStatusLabel(d.status)}` : ''),
                 }))}
               />
             ))}

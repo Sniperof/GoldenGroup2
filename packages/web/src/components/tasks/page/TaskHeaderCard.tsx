@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { LucideIcon } from '../../ui/icons';
 import { Building2, CalendarDays, Footprints, Link2, Store, UserRound, Smartphone } from '../../ui/icons';
-import { OPEN_TASK_STATUS_LABELS, OPEN_TASK_TYPE_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
+import { labelOf, OPEN_TASK_STATUS_LABELS, OPEN_TASK_TYPE_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
 import { formatDate } from '../shared';
 import { Chip } from './primitives';
 
@@ -53,8 +53,8 @@ export default function TaskHeaderCard({ task, typeIcon: TypeIcon, typeIconColor
   actions?: ReactNode;
 }) {
   const taskType = task.taskType ?? task.task_type;
-  const typeLabel = OPEN_TASK_TYPE_LABELS[taskType as keyof typeof OPEN_TASK_TYPE_LABELS] ?? taskType;
-  const statusLabel = OPEN_TASK_STATUS_LABELS[task.status as OpenTaskStatus] ?? task.status;
+  const typeLabel = labelOf(OPEN_TASK_TYPE_LABELS, taskType);
+  const statusLabel = labelOf(OPEN_TASK_STATUS_LABELS, task.status);
   const priority = task.priority ? PRIORITY[task.priority] : null;
   const clientName = task.clientSnapshot?.name ?? task.clientName;
 

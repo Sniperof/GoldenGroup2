@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import React, { useState, useMemo, useEffect } from 'react';
 import { useChoosesBranches } from '../../hooks/useChoosesBranches';
 import { Link } from 'react-router-dom';
@@ -37,7 +38,7 @@ const referralTypeLabels: Record<string, string> = {
 
 const getReferralTypeLabel = (type?: string | null) => {
     if (!type) return '--';
-    return referralTypeLabels[type] || type;
+    return labelOf(referralTypeLabels, type);
 };
 
 // Canonical Arabic labels for ReferralOriginChannel — matches AddCandidateModal.tsx's
@@ -53,7 +54,7 @@ const channelLabels: Record<string, string> = {
 
 const getChannelLabel = (channel?: string | null) => {
     if (!channel) return '--';
-    return channelLabels[channel] || channel;
+    return labelOf(channelLabels, channel);
 };
 
 // Status badge: covers all 6 real values (the runtime value is 'New' — see the
@@ -565,21 +566,21 @@ export default function CandidatesEntry() {
     // it has its own always-visible box + inline clear). Order mirrors the panel.
     type Chip = { key: string; label: string; value: string; onRemove: () => void };
     const candidateChips: Chip[] = [];
-    if (candidateStatusFilter) candidateChips.push({ key: 'status', label: 'الحالة', value: candidateStatusLabels[candidateStatusFilter] ?? candidateStatusFilter, onRemove: () => { setCandidateStatusFilter(''); setCandidatePage(1); } });
+    if (candidateStatusFilter) candidateChips.push({ key: 'status', label: 'الحالة', value: labelOf(candidateStatusLabels, candidateStatusFilter), onRemove: () => { setCandidateStatusFilter(''); setCandidatePage(1); } });
     if (candidateSupervisorFilter) candidateChips.push({ key: 'supervisor', label: 'المسؤول', value: branchOwnershipOptions.find(o => o.value === candidateSupervisorFilter)?.label ?? ownerNameById.get(candidateSupervisorFilter) ?? candidateSupervisorFilter, onRemove: () => { setCandidateSupervisorFilter(''); setCandidatePage(1); } });
     if (candidateBranchFilter) candidateChips.push({ key: 'branch', label: 'الفرع', value: branchNameById.get(candidateBranchFilter) ?? candidateBranchFilter, onRemove: () => { setCandidateBranchFilter(''); setCandidatePage(1); } });
     if (candidateConvertedFilter) candidateChips.push({ key: 'converted', label: 'التحويل', value: candidateConvertedFilter === 'converted' ? 'محوَّل' : 'غير محوَّل', onRemove: () => { setCandidateConvertedFilter(''); setCandidatePage(1); } });
     if (candidateReferralTypeFilter) candidateChips.push({ key: 'referralType', label: 'نوع الترشيح', value: getReferralTypeLabel(candidateReferralTypeFilter), onRemove: () => { setCandidateReferralTypeFilter(''); setCandidatePage(1); } });
     if (candidateChannelFilter) candidateChips.push({ key: 'channel', label: 'القناة', value: getChannelLabel(candidateChannelFilter), onRemove: () => { setCandidateChannelFilter(''); setCandidatePage(1); } });
     if (candidateDuplicateFilter) candidateChips.push({ key: 'duplicate', label: 'التكرار', value: candidateDuplicateFilter === 'yes' ? 'مكرَّر' : 'غير مكرَّر', onRemove: () => { setCandidateDuplicateFilter(''); setCandidatePage(1); } });
-    if (candidateConfirmationFilter) candidateChips.push({ key: 'confirmation', label: 'تأكيد الترشيح', value: confirmationLabels[candidateConfirmationFilter] ?? candidateConfirmationFilter, onRemove: () => { setCandidateConfirmationFilter(''); setCandidatePage(1); } });
+    if (candidateConfirmationFilter) candidateChips.push({ key: 'confirmation', label: 'تأكيد الترشيح', value: labelOf(confirmationLabels, candidateConfirmationFilter), onRemove: () => { setCandidateConfirmationFilter(''); setCandidatePage(1); } });
     if (candidateCreatorFilter) candidateChips.push({ key: 'creator', label: 'المنشئ', value: ownerNameById.get(candidateCreatorFilter) ?? candidateCreatorFilter, onRemove: () => { setCandidateCreatorFilter(''); setCandidatePage(1); } });
     if (candidateSourceFilter) candidateChips.push({ key: 'source', label: 'مصدر الإدخال', value: candidateSourceFilter === 'fromSheet' ? 'من لائحة' : 'إدخال مباشر', onRemove: () => { setCandidateSourceFilter(''); setCandidatePage(1); } });
     if (candidateGeoFilter) candidateChips.push({ key: 'geo', label: 'المنطقة', value: getNeighborhoodHierarchy(candidateGeoFilter), onRemove: () => { setCandidateGeoFilter(''); setCandidatePage(1); } });
     if (candidateDateFrom || candidateDateTo) candidateChips.push({ key: 'date', label: 'التاريخ', value: `${candidateDateFrom || '…'} → ${candidateDateTo || '…'}`, onRemove: () => { setCandidateDateFrom(''); setCandidateDateTo(''); setCandidatePage(1); } });
 
     const sheetChips: Chip[] = [];
-    if (sheetStatusFilter) sheetChips.push({ key: 'status', label: 'الحالة', value: sheetStatusLabels[sheetStatusFilter] ?? sheetStatusFilter, onRemove: () => { setSheetStatusFilter(''); } });
+    if (sheetStatusFilter) sheetChips.push({ key: 'status', label: 'الحالة', value: labelOf(sheetStatusLabels, sheetStatusFilter), onRemove: () => { setSheetStatusFilter(''); } });
     if (sheetBranchFilter) sheetChips.push({ key: 'branch', label: 'الفرع', value: sheetBranchFilter, onRemove: () => { setSheetBranchFilter(''); } });
     if (sheetOwnerFilter) sheetChips.push({ key: 'owner', label: 'الجامع الفعلي', value: sheetOwnerFilter, onRemove: () => { setSheetOwnerFilter(''); } });
     if (sheetAssignedReviewerFilter) sheetChips.push({ key: 'reviewer', label: 'المُراجِع المُسنَد', value: sheetAssignedReviewerFilter, onRemove: () => { setSheetAssignedReviewerFilter(''); } });

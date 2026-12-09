@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { alertDialog } from '../../lib/dialogs';
 import { useEffect, useState, useCallback } from 'react';
 import {
@@ -123,7 +124,7 @@ export default function PullTaskModal({
 
           <div className="space-y-3">
             {tasks.map((t) => {
-              const st = STATUS_META[t.status] ?? { label: t.status, cls: 'bg-slate-100 text-slate-500' };
+              const st = STATUS_META[t.status] ?? { label: labelOf({}, t.status), cls: 'bg-slate-100 text-slate-500' };
               const pr = t.priority ? PRIORITY_META[t.priority] : null;
               // قسط مربوط بالدولار: المستحق اليوم بدل الرصيد الأصلي.
               const amount = fmtAmount(t.usdDue?.dueTodaySyp ?? t.installmentRemaining ?? t.installmentAmount ?? t.expectedAmount);
@@ -190,7 +191,7 @@ export default function PullTaskModal({
                       )}
                       {t.creationOrigin && (
                         <span className="inline-flex items-center gap-1">
-                          <Tag className="w-3 h-3" /> {ORIGIN_LABELS[t.creationOrigin] ?? t.creationOrigin}
+                          <Tag className="w-3 h-3" /> {labelOf(ORIGIN_LABELS, t.creationOrigin)}
                         </span>
                       )}
                     </div>

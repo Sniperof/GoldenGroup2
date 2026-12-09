@@ -2,6 +2,7 @@
 // ProblemsList — diagnosed problems for a service_request
 // Constitution: maintenance.md §٠.١٩ (لائحة الأعطال)
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, Wrench, Trash2, CheckCircle2, AlertCircle, Edit2, RotateCcw } from '../ui/icons';
@@ -236,10 +237,10 @@ export default function ProblemsList({
               <div className="flex items-start justify-between mb-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className={`text-xs px-2 py-0.5 rounded-full ${STATUS_COLORS[p.status]}`}>
-                    {STATUS_LABELS[p.status] ?? p.status}
+                    {labelOf(STATUS_LABELS, p.status)}
                   </span>
                   <span className="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded">
-                    {PHASE_LABELS[p.addedDuringPhase] ?? p.addedDuringPhase}
+                    {labelOf(PHASE_LABELS, p.addedDuringPhase)}
                   </span>
                   {p.addedDuringPhase === 'field_discovery' && (
                     <span className="text-xs px-1.5 py-0.5 bg-purple-100 text-purple-700 rounded flex items-center gap-1">

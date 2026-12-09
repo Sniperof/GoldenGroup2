@@ -32,7 +32,7 @@ import { api } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchListScope } from '../../hooks/useBranchListScope';
 import { usePermissions } from '../../hooks/usePermissions';
-import { OPEN_TASK_TYPE_LABELS, isHiddenOperationalTaskType } from '@golden-crm/shared';
+import { FIELD_VISIT_STATUS_LABELS, labelOf, OPEN_TASK_TYPE_LABELS, isHiddenOperationalTaskType } from '@golden-crm/shared';
 import { travellingSlots, typedTeam } from '../../components/teams/TeamView';
 
 type VisitView = 'daily' | 'branch' | 'team' | 'documentation' | 'tasks';
@@ -84,15 +84,9 @@ interface VisitRow {
   updatedAt?: string | null;
 }
 
-const VISIT_STATUS_LABELS: Record<string, string> = {
-  scheduled: 'مجدولة',
-  in_progress: 'قيد التنفيذ',
-  ended: 'منتهية ميدانياً',
-  completed: 'مكتملة',
-  not_completed: 'لم تكتمل',
-  cancelled: 'ملغاة',
-  closed: 'مغلقة',
-};
+const VISIT_STATUS_LABELS: Record<string, string> = Object.fromEntries(
+  ['scheduled', 'in_progress', 'ended', 'completed', 'not_completed', 'cancelled', 'closed'].map(key => [key, FIELD_VISIT_STATUS_LABELS[key]]),
+);
 
 const VISIT_STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-sky-50 text-sky-700 border-sky-200',
@@ -354,7 +348,7 @@ function StatusBadge({ status, editing = false }: { status: string; editing?: bo
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
       <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-bold ${VISIT_STATUS_COLORS[status] || 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-        {VISIT_STATUS_LABELS[status] || status}
+        {labelOf(VISIT_STATUS_LABELS, status)}
       </span>
       {/* DEC-023 D6: results of this visit are being corrected. */}
       {editing && (
@@ -761,13 +755,13 @@ export default function VisitsListPage() {
         minWidth: '230px',
         getValue: (row) => row.displayOrder,
         render: (row) => {
-          const fam = familyMeta[row.taskFamily] ?? { label: row.taskFamily, cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+          const fam = familyMeta[row.taskFamily] ?? { label: labelOf({}, row.taskFamily), cls: 'bg-slate-100 text-slate-600 border-slate-200' };
           return (
             <div className="flex flex-col gap-1 min-w-[210px]">
               <span className="font-black text-slate-800">{row.arabicLabel}</span>
               <div className="flex items-center gap-1.5">
                 <span className={`rounded-full border px-2 py-0.5 text-xs font-bold ${fam.cls}`}>{fam.label}</span>
-                <span className="font-mono text-xs text-slate-400">{row.taskType}</span>
+                
               </div>
             </div>
           );

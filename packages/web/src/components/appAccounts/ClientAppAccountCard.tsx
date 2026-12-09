@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Smartphone, Loader2, UserCheck, PauseCircle, PlayCircle } from 'lucide-react';
 import { api } from '../../lib/api';
 import { usePermissions } from '../../hooks/usePermissions';
-import { APP_ACCOUNT_SOURCES } from '@golden-crm/shared';
+import { labelOf, APP_ACCOUNT_SOURCES } from '@golden-crm/shared';
 
 const STATUS_LABEL: Record<string, string> = { active: 'مفعّل', suspended: 'موقوف' };
 const STATUS_COLOR: Record<string, string> = {
@@ -75,7 +75,7 @@ export default function ClientAppAccountCard({ clientId }: { clientId: number })
           <div className="flex items-center justify-between">
             <span className="text-xs text-slate-500">الحالة</span>
             <span className={`text-xs px-2 py-0.5 rounded ${STATUS_COLOR[account.status] ?? ''}`}>
-              {STATUS_LABEL[account.status] ?? account.status}
+              {labelOf(STATUS_LABEL, account.status)}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -84,7 +84,7 @@ export default function ClientAppAccountCard({ clientId }: { clientId: number })
           </div>
           <div className="flex items-center justify-between">
             <span className="text-xs text-slate-500">مصدر الإنشاء</span>
-            <span className="text-sm text-slate-700">{SOURCE_LABEL[account.created_source] ?? account.created_source}</span>
+            <span className="text-sm text-slate-700">{labelOf(SOURCE_LABEL, account.created_source)}</span>
           </div>
           {account.status === 'suspended' && account.suspended_reason && (
             <div className="text-xs text-amber-700 bg-amber-50 rounded p-2">سبب الإيقاف: {account.suspended_reason}</div>

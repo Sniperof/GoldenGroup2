@@ -4,6 +4,7 @@
 // deadline (SLA) with fault progress (§2.1).
 // Source: the service request the task came from; legacy tasks read their
 // emergency ticket instead.
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle, Clock, Hash, Image as ImageIcon, Loader2, MessageSquare, Quote, Target, Video, Wrench,
@@ -169,7 +170,7 @@ export default function EmergencyDetailsTab({ data }: { data: TaskDetailData }) 
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-1.5">
         {req.refNumber && <Chip icon={Hash} tone="bg-white text-slate-600 border-slate-200">{req.refNumber}</Chip>}
-        <Chip>القناة: {req.channel ? REQUEST_CHANNEL_LABELS[req.channel] ?? req.channel : '—'}</Chip>
+        <Chip>القناة: {req.channel ? labelOf(REQUEST_CHANNEL_LABELS, req.channel): '—'}</Chip>
         {priority ? <Chip tone={priority.cls}>أولوية {priority.label}</Chip> : <Chip>الأولوية —</Chip>}
       </div>
 

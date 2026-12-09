@@ -2,7 +2,7 @@ import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../lib/api';
-import { usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { CONTRACT_STATUS_LABELS, labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
 import { DeviceStatusBadge as SharedDeviceStatusBadge } from '../../components/devices/DeviceStatusBadge';
 import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
@@ -52,7 +52,7 @@ function maintenanceIntervalLabel(warrantyMonths?: number | null, warrantyVisits
     const days = Math.round((warrantyMonths * 30) / warrantyVisits);
     return `كل ${days} يوم (${warrantyVisits} زيارة / ${warrantyMonths} شهر)`;
   }
-  if (maintenancePlan) return `كل ${MAINTENANCE_LABELS[maintenancePlan] ?? maintenancePlan}`;
+  if (maintenancePlan) return `كل ${labelOf(MAINTENANCE_LABELS, maintenancePlan)}`;
   return null;
 }
 const SALE_TYPE_LABELS: Record<string, string> = {
@@ -163,7 +163,7 @@ function saleSubtypeLabel(subtype: string) {
     temporary: 'عقد مؤقت',
     free: 'عقد مجاني',
   };
-  return map[subtype] ?? subtype;
+  return labelOf(map, subtype);
 }
 
 // ── UI Components ─────────────────────────────────────────────────────────────
@@ -205,15 +205,15 @@ function LabelVal({
 
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, { cls: string; label: string }> = {
-    draft:     { cls: 'bg-amber-100 text-amber-700',    label: 'مسودة' },
-    active:    { cls: 'bg-emerald-100 text-emerald-700', label: 'نشط' },
+    draft:     { cls: 'bg-amber-100 text-amber-700',    label: CONTRACT_STATUS_LABELS.draft },
+    active:    { cls: 'bg-emerald-100 text-emerald-700', label: CONTRACT_STATUS_LABELS.active },
     // «مكتمل» وحدها توحي بانتهاء كل شيء، بينما هي إغلاق مالي فقط والجهاز
     // قد يكون ما زال بانتظار التوصيل (DEC-CT-01).
     completed: { cls: 'bg-blue-100 text-blue-700',      label: 'مكتمل مالياً' },
-    cancelled: { cls: 'bg-red-100 text-red-700',        label: 'ملغى' },
-    discarded: { cls: 'bg-slate-200 text-slate-700',    label: 'مؤرشف / مرفوض' },
+    cancelled: { cls: 'bg-red-100 text-red-700',        label: CONTRACT_STATUS_LABELS.cancelled },
+    discarded: { cls: 'bg-slate-200 text-slate-700',    label: CONTRACT_STATUS_LABELS.discarded },
   };
-  const m = map[status] ?? { cls: 'bg-slate-100 text-slate-600', label: status };
+  const m = map[status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, status) };
   return <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${m.cls}`}>{m.label}</span>;
 }
 
@@ -1087,12 +1087,12 @@ export default function ContractDetail() {
                     ) : (
                       <div className="space-y-2">
                         {warranties.map((w: any) => {
-                          const st = WARRANTY_STATUS_UI[w.status] ?? { cls: 'bg-slate-100 text-slate-500', label: w.status };
+                          const st = WARRANTY_STATUS_UI[w.status] ?? { cls: 'bg-slate-100 text-slate-500', label: labelOf({}, w.status) };
                           return (
                             <div key={w.id} className="flex items-center justify-between gap-2 text-sm">
                               <div className="min-w-0">
                                 <span className={`font-bold ${w.warrantyType === 'golden' ? 'text-amber-700' : 'text-sky-700'}`}>
-                                  {WARRANTY_TYPE_LABELS[w.warrantyType] ?? w.warrantyType}
+                                  {labelOf(WARRANTY_TYPE_LABELS, w.warrantyType)}
                                 </span>
                                 <span className="text-slate-500 font-mono text-xs mr-2">
                                   {w.startDate || w.endDate
@@ -1119,18 +1119,18 @@ export default function ContractDetail() {
             <CardTitle>💰 الملخص المالي</CardTitle>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4 text-sm">
-              {data.saleType && <LabelVal label="نوع البيع" value={SALE_TYPE_LABELS[data.saleType] ?? data.saleType} />}
+              {data.saleType && <LabelVal label="نوع البيع" value={labelOf(SALE_TYPE_LABELS, data.saleType)} />}
               {data.saleType === 'tradein' && data.oldContractNumber && (
                 <LabelVal label="رقم العقد القديم" value={data.oldContractNumber} mono />
               )}
               {data.saleType === 'tradein' && data.oldDeviceCondition && (
                 <LabelVal
                   label="حالة الجهاز القديم"
-                  value={OLD_DEVICE_CONDITION_LABELS[data.oldDeviceCondition] ?? data.oldDeviceCondition}
+                  value={labelOf(OLD_DEVICE_CONDITION_LABELS, data.oldDeviceCondition)}
                 />
               )}
               {data.saleSubtype && <LabelVal label="الفئة" value={saleSubtypeLabel(data.saleSubtype)} />}
-              {data.saleSource && <LabelVal label="المصدر" value={SALE_SOURCE_LABELS[data.saleSource] ?? data.saleSource} />}
+              {data.saleSource && <LabelVal label="المصدر" value={labelOf(SALE_SOURCE_LABELS, data.saleSource)} />}
               {data.saleReferenceNumber && <LabelVal label="المرجع" value={data.saleReferenceNumber} mono />}
             </div>
 
@@ -1169,7 +1169,7 @@ export default function ContractDetail() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
               <LabelVal label="طريقة الدفع" value={
                 <span className="inline-flex items-center gap-1.5 flex-wrap">
-                  {PAYMENT_LABELS[data.paymentType] ?? data.paymentType ?? '—'}
+                  {labelOf(PAYMENT_LABELS, data.paymentType) ?? '—'}
                   <InstallmentCurrencyBadge currency={data.installmentCurrency} compact />
                 </span>
               } />
@@ -1350,7 +1350,7 @@ export default function ContractDetail() {
                     <span className="font-mono text-xs text-slate-400">{i + 1}</span>
                     <span className="font-mono text-xs text-slate-600">{fmtDateTime(e.receivedAt)}</span>
                     <span className={`text-xs font-bold ${isRefund ? 'text-red-600' : 'text-slate-600'}`}>{kind}</span>
-                    <span className="text-slate-700">{METHOD_LABELS[e.method] ?? e.method}</span>
+                    <span className="text-slate-700">{labelOf(METHOD_LABELS, e.method)}</span>
                     <span className="font-mono text-slate-700">
                       {e.method === 'barter'
                         ? <span className="text-purple-600 text-xs">{e.barterName}</span>
@@ -1498,7 +1498,7 @@ export default function ContractDetail() {
                   closed:        { cls: 'bg-slate-100 text-slate-600',  label: 'مغلقة' },
                   cancelled:     { cls: 'bg-red-100 text-red-600',      label: 'ملغاة' },
                 };
-                const ts = taskStatusMap[t.status] ?? { cls: 'bg-slate-100 text-slate-500', label: t.status };
+                const ts = taskStatusMap[t.status] ?? { cls: 'bg-slate-100 text-slate-500', label: labelOf({}, t.status) };
                 const isEmergency = t.taskFamily === 'emergency' || t.taskType === 'emergency_maintenance';
                 const path = getOpenTaskDetailPath(t.taskType, t.id) ?? '/tasks/group/maintenance';
                 return (

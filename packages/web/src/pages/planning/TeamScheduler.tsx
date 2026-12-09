@@ -393,7 +393,7 @@ export default function TeamScheduler() {
                                             <IconButton icon={X} label="حذف" variant="danger" size="sm" onClick={() => removeTeam(team.localId)} />
                                         </div>
                                         {!type ? (
-                                            <p className="p-4 text-sm text-red-500">نوع الفريق «{team.teamType}» غير موجود في الكتالوج</p>
+                                            <p className="p-4 text-sm text-red-500">نوع هذا الفريق غير موجود في الكتالوج</p>
                                         ) : (
                                             <div className="p-4 grid grid-cols-2 gap-3">
                                                 {type.slots.map(slot => {

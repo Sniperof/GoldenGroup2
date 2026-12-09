@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useInterviewStore } from '../../hooks/useInterviewStore';
@@ -302,7 +303,7 @@ export default function Interviews() {
       key: 'interviewStatus', label: 'الحالة', sortable: true,
       render: (iv) => (
         <span className={`px-2.5 py-1 rounded-full text-xs font-bold whitespace-nowrap ${STATUS_COLORS[iv.interviewStatus] || 'bg-slate-100 text-slate-600'}`}>
-          {STATUS_LABELS[iv.interviewStatus] || iv.interviewStatus}
+          {labelOf(STATUS_LABELS, iv.interviewStatus)}
         </span>
       ),
       getValue: (iv) => iv.interviewStatus,

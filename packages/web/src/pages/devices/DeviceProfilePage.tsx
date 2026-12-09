@@ -11,6 +11,7 @@
 // (faults, technical health, lifecycle, change log) load when opened. The tab
 // is kept in the URL (?tab=).
 
+import { labelOf } from '@golden-crm/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -65,7 +66,7 @@ const MISSING_LABELS: Record<string, string> = {
 
 function missingItems(device: any): string[] {
   const missing = device?.missingFields ?? {};
-  return Object.keys(missing).map(key => MISSING_LABELS[key] ?? key);
+  return Object.keys(missing).map(key => labelOf(MISSING_LABELS, key));
 }
 
 export default function DeviceProfilePage() {

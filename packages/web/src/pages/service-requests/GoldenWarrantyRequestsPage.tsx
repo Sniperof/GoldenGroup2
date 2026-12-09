@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { ShieldCheck } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import RequestsListView, { REQUEST_CHANNEL_LABELS, type NormalizedRequestRow } from '../../components/requests/RequestsListView';
@@ -30,7 +31,7 @@ export default function GoldenWarrantyRequestsPage() {
       extraColumns={[
         { key: 'device', label: 'الجهاز', render: (row) => <span>{row.raw.reportedDeviceSnapshot?.modelName ?? (row.raw.installedDeviceId ? `#${row.raw.installedDeviceId}` : '—')}</span> },
         { key: 'period', label: 'المدة المطلوبة', render: (row) => <span>{row.raw.requestedWarrantyPeriodSnapshot?.label ?? `${row.raw.requestedWarrantyMonths ?? '—'} شهر`}</span> },
-        { key: 'channel', label: 'القناة', render: (row) => <span>{REQUEST_CHANNEL_LABELS[row.raw.channel] ?? row.raw.channel}</span> },
+        { key: 'channel', label: 'القناة', render: (row) => <span>{labelOf(REQUEST_CHANNEL_LABELS, row.raw.channel)}</span> },
       ]}
       detailPath={(row) => `/service-requests/${row.id}`}
       claim={(id) => api.serviceRequests.claim(id)}

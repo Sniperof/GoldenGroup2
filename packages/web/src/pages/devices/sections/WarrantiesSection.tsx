@@ -6,6 +6,7 @@
 // that spawns a `golden_warranty_offer` field task (the entry point for adding a
 // golden warranty). The task then surfaces in /tasks/group/warranty-services.
 
+import { labelOf } from '@golden-crm/shared';
 import { useState } from 'react';
 import { Award, CreditCard } from '../../../components/ui/icons';
 import { WarrantyStatusBadge } from '../../../components/devices/WarrantyStatusBadge';
@@ -108,7 +109,7 @@ export function WarrantiesSection({ warranties, device, onCreated }: Props) {
 
   // Columns mirror the original raw table 1:1 (design-only migration to <SmartTable>).
   const columns: ColumnDef<any>[] = [
-    { key: 'warrantyType', label: 'النوع', render: w => <span className="text-sm font-bold text-slate-700">{TYPE_LABEL[w.warrantyType] ?? w.warrantyType}</span> },
+    { key: 'warrantyType', label: 'النوع', render: w => <span className="text-sm font-bold text-slate-700">{labelOf(TYPE_LABEL, w.warrantyType)}</span> },
     {
       key: 'status', label: 'الحالة',
       render: w => <WarrantyStatusBadge status={w.status} cancellationReason={w.cancellationReason} endDate={w.endDate} />,

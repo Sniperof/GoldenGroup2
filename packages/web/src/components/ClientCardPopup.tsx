@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, MapPin, Phone, Smartphone, UserRound } from './ui/icons';
@@ -203,7 +204,7 @@ export default function ClientCardPopup({ clientId, onClose }: Props) {
                                                             <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">واتساب</span>
                                                         )}
                                                         <span className={`text-xs font-bold px-1.5 py-0.5 rounded border ${CONTACT_STATUS_COLORS[contact.status] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>
-                                                            {CONTACT_STATUS_LABELS[contact.status] || contact.status}
+                                                            {labelOf(CONTACT_STATUS_LABELS, contact.status)}
                                                         </span>
                                                     </div>
                                                 </div>

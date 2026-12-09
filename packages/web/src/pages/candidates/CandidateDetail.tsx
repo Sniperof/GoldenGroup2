@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { CandidateDetail as CandidateDetailDto } from '../../lib/types';
@@ -163,7 +164,7 @@ export default function CandidateDetail() {
     }
 
     const status = STATUS_META[candidate.status] || {
-        label: candidate.status,
+        label: labelOf({}, candidate.status),
         className: 'bg-slate-50 text-slate-700 border-slate-200',
     };
 
@@ -259,12 +260,12 @@ export default function CandidateDetail() {
                                     <div className="flex flex-wrap gap-1">
                                         {phone.type ? (
                                             <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200">
-                                                {CONTACT_TYPE_LABELS[phone.type] || phone.type}
+                                                {labelOf(CONTACT_TYPE_LABELS, phone.type)}
                                             </span>
                                         ) : null}
                                         {phone.status ? (
                                             <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200">
-                                                {CONTACT_STATUS_LABELS[phone.status] || phone.status}
+                                                {labelOf(CONTACT_STATUS_LABELS, phone.status)}
                                             </span>
                                         ) : null}
                                     </div>
@@ -314,9 +315,9 @@ export default function CandidateDetail() {
                 <Card title="معلومات الترشيح" icon={Users}>
                     <div className="grid gap-3 sm:grid-cols-2">
                         <Field label="طريقة الإدخال" value={candidate.referral.entryMode === 'NAME_LIST' ? 'من لائحة أسماء' : 'إدخال مباشر'} />
-                        <Field label="نوع الوسيط" value={candidate.referral.type ? REFERRAL_TYPE_LABELS[candidate.referral.type] || candidate.referral.type : EMPTY} />
+                        <Field label="نوع الوسيط" value={candidate.referral.type ? labelOf(REFERRAL_TYPE_LABELS, candidate.referral.type): EMPTY} />
                         <Field label="اسم الوسيط وقت الترشيح" value={candidate.referral.nameSnapshot} />
-                        <Field label="قناة الوصول" value={candidate.referral.originChannel ? CHANNEL_LABELS[candidate.referral.originChannel] || candidate.referral.originChannel : EMPTY} />
+                        <Field label="قناة الوصول" value={candidate.referral.originChannel ? labelOf(CHANNEL_LABELS, candidate.referral.originChannel): EMPTY} />
                         <Field label="تاريخ الترشيح" value={formatDate(candidate.referral.date)} />
                         <div className="sm:col-span-2"><Field label="سبب الترشيح" value={candidate.referral.reason} /></div>
                         <div className="sm:col-span-2"><Field label="ملاحظات الوسيط" value={candidate.candidateNotes || 'لا توجد ملاحظات للوسيط'} /></div>

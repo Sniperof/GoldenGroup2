@@ -13,7 +13,7 @@ import {
   MessageSquare, UserRound,
 } from '../ui/icons';
 import { api } from '../../lib/api';
-import { canCancelOpenTaskBeforeScheduling, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
+import { labelOf, canCancelOpenTaskBeforeScheduling, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import ClientCardPopup from '../ClientCardPopup';
 import Button from '../ui/Button';
@@ -179,7 +179,7 @@ export default function TaskDetailLayout({
 
   const data: TaskDetailData = { task, activity, devices, calls, preOffers };
   const taskType = task.taskType ?? task.task_type;
-  const typeLabel = OPEN_TASK_TYPE_LABELS[taskType as keyof typeof OPEN_TASK_TYPE_LABELS] ?? taskType;
+  const typeLabel = labelOf(OPEN_TASK_TYPE_LABELS, taskType);
   const hasResult = hasResultFor ? hasResultFor(data) : Boolean(task.outcome || task.result);
   const issues = overviewIssuesFor ? overviewIssuesFor(data) : [];
   const canCancelTask = canEditOpenTasks && canCancelOpenTaskBeforeScheduling(task.status, Boolean(task.activeVisit));

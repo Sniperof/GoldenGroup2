@@ -9,7 +9,7 @@
 // ============================================================
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, Loader2, LineChart, ListOrdered, ChevronLeft } from '../../../components/ui/icons';
-import { evaluateMembraneEfficiency } from '@golden-crm/shared';
+import { labelOf, evaluateMembraneEfficiency } from '@golden-crm/shared';
 import Modal from '../../../components/ui/Modal';
 import SmartTable, { type ColumnDef } from '../../../components/SmartTable';
 import { api } from '../../../lib/api';
@@ -106,7 +106,7 @@ function taskLabel(r: any) {
   // Prefer the stored snapshot — the historical truth of the source task at
   // capture time — over the live task type (constitution 01i §4).
   const t = r.taskTypeSnapshot ?? r.taskType;
-  return t ? (TASK_TYPE_LABELS[t] ?? t) : null;
+  return t ? (labelOf(TASK_TYPE_LABELS, t)) : null;
 }
 
 function MembraneEfficiencyValue({ reading, current = false }: { reading: any; current?: boolean }) {
@@ -128,7 +128,7 @@ function MembraneEfficiencyValue({ reading, current = false }: { reading: any; c
 }
 
 function PhaseBadge({ phase }: { phase: string }) {
-  const meta = PHASE_META[phase] ?? { label: phase, cls: 'bg-slate-50 text-slate-600 border-slate-200' };
+  const meta = PHASE_META[phase] ?? { label: labelOf({}, phase), cls: 'bg-slate-50 text-slate-600 border-slate-200' };
   return <span className={`text-xs font-bold rounded-full border px-2 py-0.5 ${meta.cls}`}>{meta.label}</span>;
 }
 
@@ -218,7 +218,7 @@ function PerFieldView({ ascending }: { ascending: any[] }) {
     { key: 'createdAt', label: 'التاريخ', render: p => <span className="text-xs text-slate-500">{formatDate(p.createdAt)}</span> },
     { key: 'value', label: 'القيمة', render: p => <span className="text-sm font-bold text-slate-800">{renderValue(field, p.value)}</span> },
     { key: 'phase', label: 'الدور', render: p => <PhaseBadge phase={p.phase} /> },
-    { key: 'taskType', label: 'المهمة', render: p => <span className="text-xs text-slate-600">{p.taskType ? (TASK_TYPE_LABELS[p.taskType] ?? p.taskType) : '—'}</span> },
+    { key: 'taskType', label: 'المهمة', render: p => <span className="text-xs text-slate-600">{p.taskType ? (labelOf(TASK_TYPE_LABELS, p.taskType)) : '—'}</span> },
   ];
 
   return (

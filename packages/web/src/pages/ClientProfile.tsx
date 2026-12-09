@@ -21,7 +21,7 @@ import type { Client, GeoUnit } from '../lib/types';
 import { buildGeoPath, geoLevelLabel } from '../lib/geoPath';
 import ClientAvatar from '../components/ClientAvatar';
 import OfficeCollectionButton from '../components/tasks/OfficeCollectionButton';
-import { getOutcomeMeta, OUTCOMES_BY_GROUP, TelemarketingOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY, OUTCOME_MAP } from '@golden-crm/shared';
+import { FIELD_VISIT_STATUS_LABELS, labelOf, getOutcomeMeta, OUTCOMES_BY_GROUP, TelemarketingOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY, OUTCOME_MAP } from '@golden-crm/shared';
 import {
     getTaskPhase,
     OPEN_TASK_PHASE_LABELS,
@@ -1263,17 +1263,7 @@ function ContactsTab({
 
 type TimelineItem = { kind: 'task' | 'visit'; ts: number; data: any };
 
-const VISIT_STATUS_LABELS: Record<string, string> = {
-    scheduled: 'مجدولة',
-    in_progress: 'قيد التنفيذ',
-    ended: 'منتهية ميدانياً',
-    completed: 'مكتملة',
-    not_completed: 'لم تكتمل',
-    cancelled: 'ملغاة',
-    postponed_by_company: 'مؤجلة (الشركة)',
-    postponed_by_customer: 'مؤجلة (الزبون)',
-    needs_reschedule: 'تحتاج إعادة جدولة',
-};
+const VISIT_STATUS_LABELS = FIELD_VISIT_STATUS_LABELS;
 
 // field_visits.visit_type values (marketing | service | mixed) — same set VisitsListPage labels.
 const VISIT_TYPE_LABELS: Record<string, string> = {
@@ -1389,8 +1379,8 @@ function timelineItemDevices(item: TimelineItem): InstalledDeviceRef[] {
 function TaskNode({ task, onTaskUpdated }: { task: any; onTaskUpdated: () => void }) {
     const status = task.status as string;
     const phase = getTaskPhase(status as OpenTaskStatus);
-    const typeLabel = OPEN_TASK_TYPE_LABELS[task.taskType] ?? task.taskType ?? 'مهمة';
-    const statusLabel = OPEN_TASK_STATUS_LABELS[status as OpenTaskStatus] ?? status;
+    const typeLabel = labelOf(OPEN_TASK_TYPE_LABELS, task.taskType) ?? 'مهمة';
+    const statusLabel = labelOf(OPEN_TASK_STATUS_LABELS, status);
     const due = task.dueDate ?? task.due_date ?? null;
     const overdue = phase === 'waiting' && due && new Date(due) < startOfToday();
     const devices: any[] = task.devices ?? [];
@@ -1473,8 +1463,8 @@ function TaskNode({ task, onTaskUpdated }: { task: any; onTaskUpdated: () => voi
 
 function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeof useNavigate> }) {
     const status = visit.status as string;
-    const statusLabel = VISIT_STATUS_LABELS[status] ?? status;
-    const visitTypeLabel = VISIT_TYPE_LABELS[visit.visitType] ?? visit.visitType ?? '—';
+    const statusLabel = labelOf(VISIT_STATUS_LABELS, status);
+    const visitTypeLabel = labelOf(VISIT_TYPE_LABELS, visit.visitType) ?? '—';
     const summary: any[] = visit.tasksSummary ?? [];
     const visitDevices: InstalledDeviceRef[] = visit.devices ?? [];
     const taskCount: number = visit.taskCount ?? 0;
@@ -1526,7 +1516,7 @@ function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeo
                 <div className="mt-3 flex flex-wrap gap-1.5">
                     {summary.map((t: any, i: number) => (
                         <Chip key={i} className="bg-slate-50 text-slate-600 border-slate-200">
-                            {OPEN_TASK_TYPE_LABELS[t.taskType] ?? t.taskType}
+                            {labelOf(OPEN_TASK_TYPE_LABELS, t.taskType)}
                         </Chip>
                     ))}
                 </div>

@@ -3,16 +3,14 @@
 // bar with its maintenance visits, financials, and the installation address.
 // Reads the task's frozen contract/device snapshots.
 // Constitution: components/contract-snapshot.md, components/device-snapshot.md
+import { CONTRACT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
 import { Award, Check, FileText, PackageCheck, Power, ShieldCheck, Wrench, type LucideIcon } from '../../ui/icons';
 import { Link } from 'react-router-dom';
 import { formatDate, formatMoney } from '../shared';
 import { Avatar, Chip, Field, FieldGrid, SectionEmpty, SectionShell } from '../page/primitives';
 import { AddressBlock } from './TaskClientTab';
 
-const CONTRACT_STATUS_LABELS: Record<string, string> = {
-  draft: 'مسودة', active: 'نشِط', pending: 'قيد المراجعة', completed: 'مكتمل', cancelled: 'ملغى',
-  suspended: 'موقوف', closed: 'مُقفَل', discarded: 'مُهمَل',
-};
+
 
 const SALE_SUBTYPE_LABELS: Record<string, { label: string; cls: string }> = {
   definitive: { label: 'بيع قطعي', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -60,7 +58,7 @@ function ContractSection({ contract, task }: { contract: any; task: any }) {
             </div>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            <Chip tone="bg-indigo-50 text-indigo-700 border-indigo-200">{contract.status ? CONTRACT_STATUS_LABELS[contract.status] ?? contract.status : '—'}</Chip>
+            <Chip tone="bg-indigo-50 text-indigo-700 border-indigo-200">{contract.status ? labelOf(CONTRACT_STATUS_LABELS, contract.status): '—'}</Chip>
             {subtype ? <Chip tone={subtype.cls}>{subtype.label}</Chip> : <Chip>نوع البيع —</Chip>}
             {p.branchName && <Chip>فرع {p.branchName}</Chip>}
           </div>
@@ -104,7 +102,7 @@ function DeviceSection({ device, legacy }: { device: any; legacy: any }) {
   }
   const identity = device?.identity ?? legacy ?? {};
   const life = device?.lifecycle ?? {};
-  const status = life.status ? DEVICE_STATUS_LABELS[life.status] ?? { label: life.status, cls: 'bg-slate-50 text-slate-600 border-slate-200' } : null;
+  const status = life.status ? DEVICE_STATUS_LABELS[life.status] ?? { label: labelOf({}, life.status), cls: 'bg-slate-50 text-slate-600 border-slate-200' } : null;
   return (
     <SectionShell id="device" title="الجهاز المركّب" subtitle="الجهاز الذي تخصه المهمة ومراحل حياته"
       actions={device?.id ? <Link to={`/installed-devices/${device.id}`} className="text-xs font-bold text-sky-600 hover:underline">فتح الجهاز #{device.id}</Link> : undefined}>
@@ -244,7 +242,7 @@ function FinancialSection({ contract, task }: { contract: any; task: any }) {
             <div className="text-[11px] font-bold text-slate-400">السعر النهائي</div>
             <div className="text-3xl font-black text-slate-800">{formatMoney(f.finalPrice, f.currency)}</div>
           </div>
-          <Chip tone="bg-slate-100 text-slate-700 border-slate-200">{PAYMENT_TYPE_LABELS[f.paymentType] ?? f.paymentType ?? '—'}</Chip>
+          <Chip tone="bg-slate-100 text-slate-700 border-slate-200">{labelOf(PAYMENT_TYPE_LABELS, f.paymentType) ?? '—'}</Chip>
         </div>
         {price > 0 && (
           <div>

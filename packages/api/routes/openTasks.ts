@@ -9,6 +9,8 @@ import {
   evaluateDeviceTaskEligibility,
   getTaskPhase,
   isHiddenOperationalTaskType,
+  taskStatusLabel,
+  taskTypeLabel,
   type OpenTaskStatus,
   type AuthContext,
 } from '@golden-crm/shared';
@@ -1158,7 +1160,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
   const preOffers = req.body?.preOffers as any[] | undefined;
   const taskType = typeof req.body?.taskType === 'string' ? req.body.taskType.trim() : 'device_demo';
   if (isHiddenOperationalTaskType(taskType)) {
-    return res.status(400).json({ error: `نوع المهمة "${taskType}" غير مفعل حاليا` });
+    return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مفعل حاليا` });
   }
   const taskFamily = typeof req.body?.taskFamily === 'string' ? req.body.taskFamily.trim() : 'marketing';
   let contractId = Number(req.body?.contractId) || null;
@@ -1274,12 +1276,12 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     [taskType],
   );
   if (taskTypeRows.length === 0) {
-    return res.status(400).json({ error: `نوع المهمة "${taskType}" غير مدعوم — يجب أن يكون من أنواع المهام المعتمدة في النظام` });
+    return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مدعوم — يجب أن يكون من أنواع المهام المعتمدة في النظام` });
   }
 
   const taskTypeConfig = taskTypeRows[0];
   if (!taskTypeConfig.isActive) {
-    return res.status(400).json({ error: `نوع المهمة "${taskType}" غير مفعل حاليا` });
+    return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مفعل حاليا` });
   }
   if (!taskTypeConfig.allowMultiple && !['device_delivery', 'device_installation', 'device_activation', 'device_checkup', 'device_disconnection', 'device_retrieval', 'device_return', 'device_transfer'].includes(taskType)) {
     const { rows: activeDuplicateRows } = await pool.query(
@@ -6255,7 +6257,7 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
     const liveStatuses = new Set(['needs_follow_up', 'assigned', 'in_scheduling']);
     if (!liveStatuses.has(task.status)) {
       return res.status(409).json({
-        error: `الحجز المباشر غير متاح للمهام بحالة ${task.status}`,
+        error: `الحجز المباشر غير متاح للمهام بحالة «${taskStatusLabel(task.status)}»`,
       });
     }
     if (!task.expected_date) {
@@ -6298,7 +6300,7 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
         return res.status(400).json({ error: 'لا يمكن حجز مهام من زبائن أو فروع مختلفة ضمن نفس الحجز المباشر' });
       }
       if (!liveStatuses.has(selectedTask.status)) {
-        return res.status(409).json({ error: `لا يمكن حجز المهمة #${selectedTask.id} مباشرة لأنها بحالة ${selectedTask.status}` });
+        return res.status(409).json({ error: `لا يمكن حجز المهمة #${selectedTask.id} مباشرة لأنها بحالة «${taskStatusLabel(selectedTask.status)}»` });
       }
     }
 

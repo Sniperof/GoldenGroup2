@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -560,8 +561,8 @@ export default function EmployeeDetail() {
         <div className="lg:col-span-2">
           <SectionCard title="الوسيط ومصدر التوظيف" icon={<Users className="h-3.5 w-3.5" />} accent="amber">
             <div className="grid md:grid-cols-3 md:gap-x-6">
-              <InfoRow label="نوع الوسيط">{detail!.referrerType ? (REFERRER_TYPE_LABELS[detail!.referrerType] ?? detail!.referrerType) : undefined}</InfoRow>
-              <InfoRow label="نوع التواصل">{detail!.sourceChannel ? (SOURCE_CHANNEL_LABELS[detail!.sourceChannel] ?? detail!.sourceChannel) : undefined}</InfoRow>
+              <InfoRow label="نوع الوسيط">{detail!.referrerType ? (labelOf(REFERRER_TYPE_LABELS, detail!.referrerType)) : undefined}</InfoRow>
+              <InfoRow label="نوع التواصل">{detail!.sourceChannel ? (labelOf(SOURCE_CHANNEL_LABELS, detail!.sourceChannel)) : undefined}</InfoRow>
               <InfoRow label="اسم الوسيط">{detail!.referrerName}</InfoRow>
             </div>
             {detail!.referralNotes && (
@@ -878,8 +879,8 @@ export default function EmployeeDetail() {
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           {[
             { label: 'رقم الطلب', value: `#${app.id}` },
-            { label: 'المصدر', value: SOURCE_LABELS[app.applicationSource] || app.applicationSource },
-            { label: 'المرحلة', value: STAGE_LABELS[app.currentStage] || app.currentStage },
+            { label: 'المصدر', value: labelOf(SOURCE_LABELS, app.applicationSource)},
+            { label: 'المرحلة', value: labelOf(STAGE_LABELS, app.currentStage)},
             { label: 'الحالة', value: (
               <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${getUnifiedApplicationStateClasses(hiringState?.tone || 'default')}`}>
                 {hiringState?.label || '—'}
@@ -929,7 +930,7 @@ export default function EmployeeDetail() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-slate-800">{interview.interviewerName}</span>
                       <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                        {INTERVIEW_STATUS_LABELS[interview.interviewStatus] || interview.interviewStatus}
+                        {labelOf(INTERVIEW_STATUS_LABELS, interview.interviewStatus)}
                       </span>
                     </div>
                     <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-500">
@@ -954,7 +955,7 @@ export default function EmployeeDetail() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-slate-800">{training.trainingName}</span>
                       <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                        {training.result ? (TRAINING_RESULT_LABELS[training.result] || training.result) : 'بدون نتيجة'}
+                        {training.result ? (labelOf(TRAINING_RESULT_LABELS, training.result)) : 'بدون نتيجة'}
                       </span>
                     </div>
                     <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-500">
@@ -972,7 +973,7 @@ export default function EmployeeDetail() {
         {/* Decision notes */}
         <SectionCard title="قرارات وملاحظات التوظيف" icon={<BadgeCheck className="h-3.5 w-3.5" />} accent="rose">
           <div className="grid md:grid-cols-3">
-            <InfoRow label="القرار">{app.decision ? (DECISION_LABELS[app.decision] || app.decision) : undefined}</InfoRow>
+            <InfoRow label="القرار">{app.decision ? (labelOf(DECISION_LABELS, app.decision)) : undefined}</InfoRow>
             <InfoRow label="تاريخ الطلب">{formatDate(app.createdAt)}</InfoRow>
             <InfoRow label="التصعيد">{app.isEscalated ? 'مصعد للإدارة' : 'غير مصعد'}</InfoRow>
           </div>

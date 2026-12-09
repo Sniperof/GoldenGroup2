@@ -2,6 +2,7 @@
 // a card per offer — device and offer type, the total in large type, the
 // discount, the client's reply as a badge, and the closing state at the
 // bottom. A rejected offer is faded.
+import { labelOf } from '@golden-crm/shared';
 import { Link } from 'react-router-dom';
 import { Monitor, ShoppingCart } from '../../components/ui/icons';
 import { formatMoney } from '../../components/tasks/shared';
@@ -25,7 +26,7 @@ const NO_CLOSING_REASON_LABELS: Record<string, string> = {
 
 function responseMeta(value: string | null | undefined) {
   if (!value) return { label: 'بانتظار الرد', cls: 'bg-slate-50 text-slate-600 border-slate-200' };
-  return CUSTOMER_RESPONSE[value] ?? { label: value, cls: 'bg-slate-50 text-slate-600 border-slate-200' };
+  return CUSTOMER_RESPONSE[value] ?? { label: labelOf({}, value), cls: 'bg-slate-50 text-slate-600 border-slate-200' };
 }
 
 function closingMeta(offer: any): { label: string; detail: string; tone: string } {
@@ -33,7 +34,7 @@ function closingMeta(offer: any): { label: string; detail: string; tone: string 
     return { label: 'مغلق', detail: `بواسطة ${offer.closedByEmployeeName ?? `موظف #${offer.closedByEmployeeId}`}`, tone: 'text-emerald-700' };
   }
   if (offer?.noClosingReason) {
-    return { label: 'غير مغلق', detail: NO_CLOSING_REASON_LABELS[offer.noClosingReason] ?? offer.noClosingReason, tone: 'text-amber-700' };
+    return { label: 'غير مغلق', detail: labelOf(NO_CLOSING_REASON_LABELS, offer.noClosingReason), tone: 'text-amber-700' };
   }
   return { label: 'بانتظار الإغلاق', detail: '—', tone: 'text-slate-500' };
 }
@@ -57,7 +58,7 @@ export default function DeviceDemoOfferTab({ data }: { data: TaskDetailData }) {
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-black text-slate-800">{offer?.deviceName || `جهاز #${offer?.deviceModelId ?? '—'}`}</div>
                 <div className="text-xs text-slate-500">
-                  {OFFER_TYPE_LABELS[offer?.offerType] ?? offer?.offerType ?? '—'}
+                  {labelOf(OFFER_TYPE_LABELS, offer?.offerType) ?? '—'}
                   {offer?.quantity ? ` · الكمية ${offer.quantity}` : ''}
                   {offer?.offerType === 'installment' && offer?.installmentMonths ? ` · ${offer.installmentMonths} شهر` : ''}
                 </div>

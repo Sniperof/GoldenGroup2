@@ -8,6 +8,7 @@
 // ============================================================
 
 import { useEffect, useRef, useState } from 'react';
+import { taskTypeLabel } from '@golden-crm/shared';
 import { AlertTriangle, Phone, RefreshCw } from '../ui/icons';
 import { api } from '../../lib/api';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
@@ -111,7 +112,7 @@ export default function AttemptAlertsCard({ refreshKey }: { refreshKey: number }
                   {item.clientName}
                 </div>
                 <div className="text-xs text-slate-500 truncate">
-                  مهمة #{item.openTaskId} · {item.taskType}
+                  مهمة #{item.openTaskId} · {taskTypeLabel(item.taskType)}
                 </div>
                 <div className="text-xs text-slate-400">
                   آخر محاولة: {formatDateTime(item.lastAttemptAt)}

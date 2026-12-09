@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle, ArrowRight, CheckCircle2, Loader2, Plus, Save,
@@ -100,7 +101,7 @@ const DERIVED_TO_LEGACY: Record<string, DecisionValue> = {
   no_problems: 'resolved',
 };
 
-const DERIVED_LABELS: Record<string, string> = {
+export const DERIVED_LABELS: Record<string, string> = {
   fully_resolved: 'محلولة بالكامل',
   partially_resolved: 'محلولة جزئياً',
   all_deferred: 'كل الأعطال مُؤجَّلة',
@@ -388,7 +389,7 @@ export default function CostsForm({
               <div className={`rounded-xl border-2 px-4 py-3 flex items-center justify-between ${DERIVED_COLORS[derivedOutcome.outcome] ?? 'border-slate-200 bg-slate-100 text-slate-600'}`}>
                 <div>
                   <div className="text-sm font-black">
-                    {DERIVED_LABELS[derivedOutcome.outcome] ?? derivedOutcome.outcome}
+                    {labelOf(DERIVED_LABELS, derivedOutcome.outcome)}
                   </div>
                   <div className="text-xs opacity-80 mt-0.5">
                     {Object.entries(derivedOutcome.counts).map(([k, n]) => `${k}: ${n}`).join(' • ') || '—'}

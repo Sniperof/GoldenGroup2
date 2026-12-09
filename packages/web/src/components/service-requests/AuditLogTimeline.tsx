@@ -2,6 +2,7 @@
 // AuditLogTimeline — chronological view of service_request audit events
 // Constitution: maintenance.md §٠.١٧ + §٠.١٩.و
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
 import { Clock, User, AlertTriangle, CheckCircle2, X, ArrowRight, MessageSquare, Wrench } from '../ui/icons';
 
 interface AuditEvent {
@@ -80,7 +81,7 @@ export default function AuditLogTimeline({ events }: { events: AuditEvent[] }) {
           <div className="bg-white border border-slate-100 rounded-xl p-3 shadow-sm">
             <div className="flex items-center justify-between mb-1">
               <span className="font-medium text-sm text-slate-800">
-                {EVENT_LABELS[ev.eventType] ?? ev.eventType}
+                {labelOf(EVENT_LABELS, ev.eventType)}
               </span>
               <time className="text-xs text-slate-400">
                 {new Date(ev.createdAt).toLocaleString('ar-SY')}

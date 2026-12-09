@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { confirmDialog } from '../../lib/dialogs';
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Plus, Trash2 } from 'lucide-react';
@@ -82,7 +83,7 @@ export default function ServiceAgreementPaymentsModal({ agreement, canEdit, onCl
                 {data.payments.map((p) => (
                   <div key={p.id} className="flex items-center justify-between rounded-xl border border-slate-100 px-3 py-2 text-sm">
                     <span className="font-bold text-slate-700">
-                      {money(p.amountSyp)} · {METHOD_LABEL[p.method] ?? p.method}{p.entryType === 'refund' ? ' (مرتجع)' : ''}
+                      {money(p.amountSyp)} · {labelOf(METHOD_LABEL, p.method)}{p.entryType === 'refund' ? ' (مرتجع)' : ''}
                     </span>
                     <span className="flex items-center gap-2 text-xs text-slate-400">
                       {String(p.receivedAt).slice(0, 10)}

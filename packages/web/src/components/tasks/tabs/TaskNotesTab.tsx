@@ -3,7 +3,7 @@
 // A note is internal (never shown to the client) and cannot be edited once saved.
 import { useState } from 'react';
 import { Layers, Lock, MessageSquare, Phone, PhoneCall, PhoneMissed, Pin, Send } from '../../ui/icons';
-import { getOutcomeMeta } from '@golden-crm/shared';
+import { labelOf, getOutcomeMeta } from '@golden-crm/shared';
 import { formatDateTime } from '../shared';
 import Button from '../../ui/Button';
 import { Avatar, Chip, SectionEmpty, SectionShell } from '../page/primitives';
@@ -112,7 +112,7 @@ export default function TaskNotesTab({ task, calls, activity, onSubmitNote }: Ta
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {call.contactLabel && <Chip tone="bg-sky-50 text-sky-700 border-sky-100">{call.contactLabel}</Chip>}
-                      {call.communicationChannel && <Chip>{CHANNEL_LABELS[call.communicationChannel] ?? call.communicationChannel}</Chip>}
+                      {call.communicationChannel && <Chip>{labelOf(CHANNEL_LABELS, call.communicationChannel)}</Chip>}
                       {call.telemarketerName && <Chip tone="bg-violet-50 text-violet-700 border-violet-100">{call.telemarketerName}</Chip>}
                     </div>
                     {siblings.length > 0 && (

@@ -1789,7 +1789,11 @@ export type OpenTaskReason =
   | 'device_retrieval_replacement'
   | 'device_return_after_maintenance'
   | 'device_transfer_same_customer_new_address'
-  | 'device_transfer_another_customer';
+  | 'device_transfer_another_customer'
+  // Stored on tasks created for these types (seen in live data).
+  | 'device_demo'
+  | 'gift_delivery'
+  | 'device_retrieval_trial_return';
 
 // Task type configuration (see docs/constitution/standards/task-scheduling-patterns.md)
 export type TaskSchedulingPattern = 'immediate' | 'short_window' | 'long_window' | 'expected_window';
@@ -2065,6 +2069,9 @@ export const OPEN_TASK_REASON_LABELS: Record<OpenTaskReason, string> = {
   device_return_after_maintenance: 'إرجاع بعد الصيانة',
   device_transfer_same_customer_new_address: 'نقل جهاز لنفس الزبون إلى عنوان جديد',
   device_transfer_another_customer: 'نقل جهاز إلى زبون آخر',
+  device_demo: OPEN_TASK_TYPE_LABELS.device_demo,
+  gift_delivery: OPEN_TASK_TYPE_LABELS.gift_delivery,
+  device_retrieval_trial_return: 'إرجاع جهاز تجربة',
 };
 
 export const OPEN_TASK_FAMILY_LABELS: Record<OpenTaskFamily, string> = {

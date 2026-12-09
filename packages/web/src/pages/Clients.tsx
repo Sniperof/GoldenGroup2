@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { alertDialog, confirmDialog } from '../lib/dialogs';
 import { useChoosesBranches } from '../hooks/useChoosesBranches';
 import { useState, useCallback, useMemo, useEffect, type ReactNode } from 'react';
@@ -551,16 +552,16 @@ export default function Clients() {
     type Chip = { key: string; label: string; value: string; onRemove: () => void };
     const filterChips: Chip[] = [];
     if (filterClass !== 'all') filterChips.push({ key: 'class', label: 'التصنيف', value: filterClass, onRemove: () => setFilterClass('all') });
-    if (filterMediator !== 'all') filterChips.push({ key: 'mediator', label: 'نوع الوسيط', value: MEDIATOR_LABELS[filterMediator] ?? filterMediator, onRemove: () => setFilterMediator('all') });
+    if (filterMediator !== 'all') filterChips.push({ key: 'mediator', label: 'نوع الوسيط', value: labelOf(MEDIATOR_LABELS, filterMediator), onRemove: () => setFilterMediator('all') });
     if (filterReferrerName) filterChips.push({ key: 'referrerName', label: 'اسم الوسيط', value: filterReferrerName, onRemove: () => setFilterReferrerName('') });
     if (deepestGeo) filterChips.push({ key: 'geo', label: 'المنطقة', value: geoName(deepestGeo), onRemove: resetGeo });
     if (effectiveOwner !== 'all') filterChips.push({ key: 'owner', label: 'المسؤول', value: branchOwnershipOptions.find(o => o.value === filterOwner)?.label ?? ownerOptions.find(o => String(o.id) === filterOwner)?.name ?? filterOwner, onRemove: () => setFilterOwner('all') });
-    if (filterRating !== 'all') filterChips.push({ key: 'rating', label: 'الالتزام', value: RATING_LABELS[filterRating] ?? filterRating, onRemove: () => setFilterRating('all') });
+    if (filterRating !== 'all') filterChips.push({ key: 'rating', label: 'الالتزام', value: labelOf(RATING_LABELS, filterRating), onRemove: () => setFilterRating('all') });
     if (filterHasDevice !== 'all') filterChips.push({ key: 'device', label: 'لديه جهاز', value: YESNO_LABELS[filterHasDevice], onRemove: () => setFilterHasDevice('all') });
     if (filterTaskType !== 'all') filterChips.push({ key: 'taskType', label: 'نوع المهمة', value: taskTypeOptions.find(t => t.value === filterTaskType)?.label ?? filterTaskType, onRemove: () => setFilterTaskType('all') });
     if (filterRoute !== 'all') filterChips.push({ key: 'route', label: 'خط السير', value: routeOptions.find(r => String(r.id) === filterRoute)?.name ?? filterRoute, onRemove: () => setFilterRoute('all') });
     if (filterWaterSource !== 'all') filterChips.push({ key: 'water', label: 'مصدر المياه', value: filterWaterSource, onRemove: () => setFilterWaterSource('all') });
-    if (filterDataQuality !== 'all') filterChips.push({ key: 'dq', label: 'صحة البيانات', value: DATA_QUALITY_LABELS[filterDataQuality] ?? filterDataQuality, onRemove: () => setFilterDataQuality('all') });
+    if (filterDataQuality !== 'all') filterChips.push({ key: 'dq', label: 'صحة البيانات', value: labelOf(DATA_QUALITY_LABELS, filterDataQuality), onRemove: () => setFilterDataQuality('all') });
     if (filterSerial) filterChips.push({ key: 'serial', label: 'السيريال', value: filterSerial, onRemove: () => setFilterSerial('') });
     if (dateFrom || dateTo) filterChips.push({ key: 'date', label: 'التسجيل', value: `${dateFrom || '…'} → ${dateTo || '…'}`, onRemove: () => { setDateFrom(''); setDateTo(''); } });
 
