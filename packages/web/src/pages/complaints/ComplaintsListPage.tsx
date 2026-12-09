@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { MessageSquareWarning, Plus, Search, Loader2 } from 'lucide-react';
@@ -15,7 +16,7 @@ const PRIORITY: Record<string, string> = { critical: 'حرجة', high: 'عالي
 
 const columns: ColumnDef<any>[] = [
   { key: 'complaintId', label: 'رقم الشكوى', sortable: true, render: (r) => <span className="font-mono font-semibold text-slate-700">{r.complaintId}</span> },
-  { key: 'complaintType', label: 'النوع', render: (r) => <span className="text-sm text-slate-600">{TYPES[r.complaintType] ?? r.complaintType}</span> },
+  { key: 'complaintType', label: 'النوع', render: (r) => <span className="text-sm text-slate-600">{labelOf(TYPES, r.complaintType)}</span> },
   { key: 'sourceChannel', label: 'المصدر', render: (r) => <span className="text-sm text-slate-600">{r.sourceChannel}</span> },
   { key: 'requesterName', label: 'مقدم الشكوى', sortable: true, render: (r) => <span className="text-sm font-medium text-slate-700">{r.requesterName}</span> },
   {
@@ -25,10 +26,10 @@ const columns: ColumnDef<any>[] = [
   },
   {
     key: 'status', label: 'الحالة', sortable: true,
-    render: (r) => <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-700 border border-sky-100">{STATUS[r.status] ?? r.status}</span>,
-    getValue: (r) => STATUS[r.status] ?? r.status,
+    render: (r) => <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-700 border border-sky-100">{labelOf(STATUS, r.status)}</span>,
+    getValue: (r) => labelOf(STATUS, r.status),
   },
-  { key: 'priority', label: 'الأولوية', render: (r) => <span className="text-sm text-slate-600">{PRIORITY[r.priority] ?? r.priority}</span> },
+  { key: 'priority', label: 'الأولوية', render: (r) => <span className="text-sm text-slate-600">{labelOf(PRIORITY, r.priority)}</span> },
   { key: 'handlingBranchName', label: 'فرع المعالجة', render: (r) => <span className="text-sm text-slate-600">{r.handlingBranchName ?? 'غير معيّن'}</span> },
 ];
 

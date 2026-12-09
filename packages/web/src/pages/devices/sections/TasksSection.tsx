@@ -27,7 +27,8 @@ import DateField from '../../../components/ui/DateField';
 import { usePermissions } from '../../../hooks/usePermissions';
 import GeoSmartSearch, { type GeoSelection, deepestGeoId } from '../../../components/GeoSmartSearch';
 import ClientSearchPicker, { type PickedClient } from '../../../components/ClientSearchPicker';
-import { evaluateDeviceTaskEligibility } from '@golden-crm/shared';
+import { labelOf, evaluateDeviceTaskEligibility, taskFamilyLabel, taskTypeLabel } from '@golden-crm/shared';
+import { deviceStatusLabel } from '../../../components/devices/DeviceStatusBadge';
 
 interface Props {
   tasks: any[];
@@ -77,42 +78,11 @@ const TASK_OPTIONS = [
   { type: 'periodic_maintenance', label: 'صيانة دورية', Icon: CalendarClock },
 ] as const;
 
-const DEVICE_STATUS_LABELS: Record<string, string> = {
-  registered: 'مسجّل',
-  pending_delivery: 'بانتظار التوصيل',
-  delivery_suspended: 'معلّق',
-  delivered: 'تم التوصيل',
-  installed: 'مركّب',
-  active: 'نشط',
-  faulty: 'معطل',
-  in_workshop: 'في الورشة',
-  ready: 'جاهز',
-  out_of_service: 'خارج الخدمة',
-  retrieved: 'مستردة',
-  discarded: 'مهمل',
-};
-
-const TASK_LABELS: Record<string, string> = Object.fromEntries(
-  TASK_OPTIONS.map((item) => [item.type, item.label]),
-) as Record<string, string>;
-
-const TASK_FAMILY_LABELS: Record<string, string> = {
-  delivery: 'تسليم',
-  service: 'خدمة',
-  maintenance: 'صيانة',
-  sales: 'مبيعات',
-};
-
 const PRIORITY_OPTIONS = [
   { value: 'high' as const, label: 'عالية' },
   { value: 'medium' as const, label: 'متوسطة' },
   { value: 'low' as const, label: 'منخفضة' },
 ];
-
-function deviceStatusLabel(status?: string | null) {
-  if (!status) return 'غير محددة';
-  return DEVICE_STATUS_LABELS[String(status)] ?? String(status);
-}
 
 const FALLBACK_PERIODIC_CREATION_REASONS: CreationReasonOption[] = [
   { value: 'bootstrap جهاز قائم', label: 'bootstrap جهاز قائم' },
@@ -806,13 +776,13 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       key: 'id', label: '#',
       render: t => <Link to={`/tasks/${t.id}`} className="font-mono text-sm text-slate-500 hover:text-sky-600 hover:underline">#{t.id}</Link>,
     },
-    { key: 'taskType', label: 'النوع', render: t => <span className="text-sm text-slate-700">{TASK_LABELS[t.taskType] ?? t.taskType}</span> },
-    { key: 'taskFamily', label: 'العائلة', render: t => <span className="text-sm text-slate-500">{TASK_FAMILY_LABELS[t.taskFamily] ?? t.taskFamily}</span> },
+    { key: 'taskType', label: 'النوع', render: t => <span className="text-sm text-slate-700">{taskTypeLabel(t.taskType)}</span> },
+    { key: 'taskFamily', label: 'العائلة', render: t => <span className="text-sm text-slate-500">{taskFamilyLabel(t.taskFamily)}</span> },
     { key: 'dueDate', label: 'تاريخ الاستحقاق', render: t => <span className="text-sm text-slate-700">{fmt(t.dueDate)}</span> },
     {
       key: 'status', label: 'الحالة',
       render: t => {
-        const st = STATUS_LABEL[t.status] ?? { cls: 'bg-slate-100 text-slate-600', label: t.status };
+        const st = STATUS_LABEL[t.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, t.status) };
         return <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${st.cls}`}>{st.label}</span>;
       },
     },

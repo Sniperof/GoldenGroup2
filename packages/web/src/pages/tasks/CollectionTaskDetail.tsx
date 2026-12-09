@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { confirmDialog } from '../../lib/dialogs';
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
@@ -110,7 +111,7 @@ function ReceivableSection({ task }: Pick<TaskDetailData, 'task'>) {
       )}
       <FieldGrid>
         <Field label="مصدر الذمة" value={task.receivableSourceLabel ?? task.receivable_source_label} />
-        <Field label="نوع المصدر" value={RECEIVABLE_SOURCE_TYPE_LABELS[sourceType] ?? (sourceType || null)} />
+        <Field label="نوع المصدر" value={labelOf(RECEIVABLE_SOURCE_TYPE_LABELS, sourceType) || null} />
         {usdDue && <Field label="المتبقي بالدولار" value={usd(usdDue.remainingUsd)} />}
         {usdDue && <Field label="المتبقي بالليرة الأصلية" value={syp(usdDue.remainingBalanceSyp)} />}
       </FieldGrid>

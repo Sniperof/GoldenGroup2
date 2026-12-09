@@ -10,6 +10,7 @@
 //  - cancelled (رفض): reason → close.
 // Submits via the unified recordTaskResult; warranty creation is a reflection.
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { Award, CalendarClock, ChevronDown, ChevronLeft, CircleCheck, CircleX, CreditCard, Loader2, Store, Trash2, Wrench } from '../../components/ui/icons';
 import { api } from '../../lib/api';
@@ -292,7 +293,7 @@ export default function GoldenWarrantyOfferModal({ visitId, taskId, task, onClos
                         <span>الدفعات المقبوضة:</span>
                         {terms.payments.map((p, index) => (
                           <span key={index} className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
-                            {PAYMENT_METHOD_LABELS[p.method] ?? p.method}
+                            {labelOf(PAYMENT_METHOD_LABELS, p.method)}
                             {p.method === 'barter'
                               ? ` — ${p.barterName ?? ''} ${(p.amountSyp ?? 0).toLocaleString('en-US')} ل.س`
                               : ` — ${(p.amountValue ?? 0).toLocaleString('en-US')} ${p.currency ?? 'SYP'}`}

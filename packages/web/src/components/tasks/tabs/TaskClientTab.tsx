@@ -2,6 +2,7 @@
 // address, personal information, referrers and owner — read live from the
 // client, falling back to the task client snapshot.
 // Reference: docs/constitution/components/client-snapshot.md (level 2).
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase, ExternalLink, Home, MapPin, MessageCircle, Phone, Smartphone, StickyNote, Users2, UserRound,
@@ -263,10 +264,10 @@ export default function TaskClientTab({ task, onClientClick }: TaskClientTabProp
               {classMeta ? <Chip tone={classMeta.cls}>{classMeta.label}</Chip> : <Chip>بلا تصنيف</Chip>}
               {showRating && (
                 <Chip tone={rating === 'Committed' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-rose-50 text-rose-700 border-rose-200'}>
-                  {RATING_LABELS[rating] || rating}
+                  {labelOf(RATING_LABELS, rating)}
                 </Chip>
               )}
-              <Chip tone="bg-violet-50 text-violet-700 border-violet-200">المصدر: {sourceChannel ? CHANNEL_LABELS[sourceChannel] ?? sourceChannel : '—'}</Chip>
+              <Chip tone="bg-violet-50 text-violet-700 border-violet-200">المصدر: {sourceChannel ? labelOf(CHANNEL_LABELS, sourceChannel): '—'}</Chip>
               {assignments.length === 0 && task.branchName && <Chip icon={Home}>ملكية الفرع: {task.branchName}</Chip>}
             </div>
           </div>
@@ -324,7 +325,7 @@ export default function TaskClientTab({ task, onClientClick }: TaskClientTabProp
                     <Avatar name={r.name || '؟'} size="sm" />
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-slate-800">{r.name || (r.id ? `#${r.id}` : 'غير معروف')}</div>
-                      <div className="text-[11px] text-slate-500">{r.type ? REFERRER_TYPE_LABELS[r.type] ?? r.type : '—'}{r.notes ? ` · ${r.notes}` : ''}</div>
+                      <div className="text-[11px] text-slate-500">{r.type ? labelOf(REFERRER_TYPE_LABELS, r.type): '—'}{r.notes ? ` · ${r.notes}` : ''}</div>
                     </div>
                   </li>
                 ))}

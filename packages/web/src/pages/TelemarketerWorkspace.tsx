@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
     Headset, Phone, FileText, CheckCircle2, History, CreditCard,
-    AlertTriangle, Calendar, Send, Zap, User, Clock, CheckCircle,
+    AlertTriangle, Calendar, Send, User, Clock, CheckCircle,
     MapPin, PlusCircle, MessageSquare, ThumbsUp, Wrench, Activity, Briefcase,
     Search, ChevronLeft, ChevronRight, ChevronDown, Layers, Eye, Edit3, X, Cpu, Gift, Loader2, RefreshCw,
 } from '../components/ui/icons';
@@ -12,8 +12,7 @@ import { getOpenTaskDetailPath } from '../lib/taskRoutes';
 import { legacyVisitOutcomeLabel } from '../lib/taskDecisionLabels';
 import IconButton from '../components/ui/IconButton';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
-import { useClientStore } from '../hooks/useClientStore';
-import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice } from '@golden-crm/shared';
+import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf } from '@golden-crm/shared';
 import type { OpenTask, OpenTaskType, OpenTaskReason } from '@golden-crm/shared';
 import { useTelemarketingStore } from '../hooks/useTelemarketingStore';
 import TeamAgendaPanel, { getAppointmentDisplayKey } from '../components/telemarketing/TeamAgendaPanel';
@@ -58,6 +57,12 @@ const parseDateKey = (value: string) => { const [y, m, d] = value.split('-').map
 const getToday = () => formatDateKey(new Date());
 const shiftDate = (dateStr: string, days: number) => { const d = parseDateKey(dateStr); d.setDate(d.getDate() + days); return formatDateKey(d); };
 const getPlanningDate = () => shiftDate(getToday(), 1);
+
+// The page does not refresh on its own, so a plan ended meanwhile surfaces as a
+// server rejection (PLANNING_DAY_CLOSED). Word it so the telemarketer refreshes.
+const PLAN_CLOSED_MESSAGE = 'انتهت خطة هذا الفريق لهذا اليوم، فلا يمكن تنفيذ هذا الإجراء. اضغط «تحديث البيانات» لعرض حالتها الحالية.';
+const actionErrorMessage = (err: any, fallback: string): string =>
+    err?.payload?.code === 'PLANNING_DAY_CLOSED' ? PLAN_CLOSED_MESSAGE : (err?.message || fallback);
 const formatDateArabic = (dateStr: string) => parseDateKey(dateStr).toLocaleDateString('ar-SY', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
 // ─── Customer grouping ────────────────────────────────────────────────────────
@@ -275,7 +280,10 @@ export default function TelemarketerWorkspace() {
     // workspace used to read a globally-loaded array, so candidate cards lost their
     // name and details whenever the records page had not been opened first.
     const [candidates, setCandidates] = useState<Candidate[]>([]);
-    const { clients, loadClients, updateClient } = useClientStore();
+    // Client rows for exactly the clients on the open contact list (cards +
+    // details panel). Loaded per list — never the branch's whole client roster,
+    // which took over a minute and >100 MB on large branches.
+    const [listClients, setListClients] = useState<Client[]>([]);
     const { taskLists, appointments, callLogs, availableTeams, loadData, addCallLog, addAppointment, addDirectAppointment, updateTaskListItemStatus, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
     const canBook = useAuthStore(state => state.hasPermission('telemarketing.appointments.book'));
     const authUser = useAuthStore(state => state.user);
@@ -290,7 +298,6 @@ export default function TelemarketerWorkspace() {
 
     const [contracts, setContracts] = useState<Contract[]>([]);
     const [visits, setVisits] = useState<Visit[]>([]);
-    const [maintenanceRequests, setMaintenanceRequests] = useState<any[]>([]);
     const [geoUnits, setGeoUnits] = useState<GeoUnit[]>([]);
     // React to the external branch switcher (no full reload — §4).
     const branchId = useBranchContextStore(s => s.branchId);
@@ -314,40 +321,40 @@ export default function TelemarketerWorkspace() {
     const changeDateBy = useCallback((days: number) => setDate(prev => shiftDate(prev, days)), []);
     const goToPlanningDate = useCallback(() => setDate(getPlanningDate()), []);
 
-    useEffect(() => {
-        loadClients();
-        loadData(date, appointmentDate);
-        setSelectedCustomerKey(null);
-        // Legacy bulk `api.visits.list()` removed — the modern field_visits
-        // endpoint is per-client. We load contracts and supporting reference data
-        // and then fetch visits for the selected customer in a dedicated
-        // effect below.
-        Promise.all([
-            api.contracts.list(),
-            api.maintenanceRequests.list(),
-            api.geoUnits.list(),
-        ]).then(([c, m, g]) => {
-            setContracts(c); setMaintenanceRequests(m); setGeoUnits(g);
-        }).catch(() => {
-            setContracts([]); setMaintenanceRequests([]); setGeoUnits([]);
-        });
-        setVisits([]); // reset while a new date/customer set is loading
-    }, [loadClients, loadData, date, appointmentDate, branchId]);
+    // The page never refreshes on its own: data loads on open and when the date,
+    // branch or filters change, otherwise only through «تحديث البيانات».
+    // A plan ended meanwhile is still enforced by the server (PLANNING_DAY_CLOSED).
+    const [refreshing, setRefreshing] = useState(false);
+    const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
+    const [crossTeamReloadKey, setCrossTeamReloadKey] = useState(0);
 
-    // A branch manager may end the plan while this workspace is already open.
-    // Refresh the operational snapshot so list/target closure becomes visible
-    // before the telemarketer attempts another action.
     useEffect(() => {
-        const refreshSnapshot = () => {
-            if (document.visibilityState === 'visible') void loadData(date, appointmentDate);
-        };
-        const timer = window.setInterval(refreshSnapshot, 30_000);
-        document.addEventListener('visibilitychange', refreshSnapshot);
-        return () => {
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', refreshSnapshot);
-        };
+        setLastRefreshedAt(null);
+        void loadData(date, appointmentDate).then(() => setLastRefreshedAt(new Date()));
+        setSelectedCustomerKey(null);
+        // Only light reference data is loaded for the whole page. Clients come
+        // per contact list, and contracts / maintenance requests / visits per
+        // selected customer (effects below) — never the branch's full tables.
+        let active = true;
+        api.geoUnits.list()
+            .then(g => { if (active) setGeoUnits(g); })
+            .catch(() => { if (active) setGeoUnits([]); });
+        setVisits([]); // reset while a new date/customer set is loading
+        return () => { active = false; };
     }, [loadData, date, appointmentDate, branchId]);
+
+    // Manual refresh: the operational snapshot and the cross-team targets together.
+    const refreshNow = useCallback(async () => {
+        if (refreshing) return;
+        setRefreshing(true);
+        try {
+            await loadData(date, appointmentDate);
+            setCrossTeamReloadKey(key => key + 1);
+            setLastRefreshedAt(new Date());
+        } finally {
+            setRefreshing(false);
+        }
+    }, [refreshing, loadData, date, appointmentDate]);
 
     const [selectedTeamKey, setSelectedTeamKey] = useState<string>('');
     const [selectedCustomerKey, setSelectedCustomerKey] = useState<string | null>(null);
@@ -431,47 +438,69 @@ export default function TelemarketerWorkspace() {
 
     const getCustomerAppointment = useCallback((cg: CustomerGroup) => getAppointmentForCustomer(cg, teamAppointments, selectedTeamKey, appointmentDate), [teamAppointments, selectedTeamKey, appointmentDate]);
 
+    // The client ids on the board as a stable key, so a store update that keeps
+    // the same clients (e.g. after a call) does not re-fetch everything.
+    const clientIdsKey = useMemo(
+        () => Array.from(new Set(
+            customerGroups.filter(cg => cg.entityType === 'client').map(cg => cg.entityId),
+        )).sort((a, b) => a - b).join(','),
+        [customerGroups],
+    );
+
     useEffect(() => {
-        const clientIds = Array.from(new Set(
-            customerGroups
-                .filter(cg => cg.entityType === 'client')
-                .map(cg => cg.entityId),
-        ));
+        const clientIds = clientIdsKey ? clientIdsKey.split(',').map(Number) : [];
         if (clientIds.length === 0) {
             setCrossTeamTargetsByClient({});
             setCrossTeamLoading(false);
             return;
         }
 
+        // One request for the whole board (it used to be one request per client).
+        // Loads with the board and on «تحديث البيانات» (crossTeamReloadKey); never on a timer.
         let cancelled = false;
-        const loadCrossTeamTargets = (showLoading: boolean) => {
-            if (showLoading) setCrossTeamLoading(true);
-            Promise.all(
-                clientIds.map(clientId =>
-                    api.telemarketing.customerTargetsToday(clientId, date)
-                        .then(result => [clientId, result.items || []] as const)
-                        .catch(() => [clientId, [] as CrossTeamTarget[]] as const),
-                ),
-            ).then(entries => {
+        setCrossTeamLoading(true);
+        api.telemarketing.customersTargetsToday(clientIds, date)
+            .then(result => {
                 if (cancelled) return;
                 const next: Record<number, CrossTeamTarget[]> = {};
-                entries.forEach(([clientId, items]) => {
-                    next[clientId] = items;
+                clientIds.forEach(clientId => {
+                    next[clientId] = (result.itemsByCustomer?.[String(clientId)] || []) as CrossTeamTarget[];
                 });
                 setCrossTeamTargetsByClient(next);
-            }).finally(() => {
-                if (!cancelled && showLoading) setCrossTeamLoading(false);
+            })
+            .catch(() => {
+                if (!cancelled) setCrossTeamTargetsByClient({});
+            })
+            .finally(() => {
+                if (!cancelled) setCrossTeamLoading(false);
             });
-        };
-
-        loadCrossTeamTargets(true);
-        const timer = window.setInterval(() => loadCrossTeamTargets(false), 30000);
 
         return () => {
             cancelled = true;
-            window.clearInterval(timer);
         };
-    }, [customerGroups, date]);
+    }, [clientIdsKey, date, crossTeamReloadKey]);
+
+    // Client rows for the open list: one contextual request per list, reloaded
+    // with «تحديث البيانات». Same access as the per-item client-details call.
+    const activeTaskListId = activeTaskList?.id ?? null;
+    useEffect(() => {
+        if (!activeTaskListId || !clientIdsKey) {
+            setListClients([]);
+            return;
+        }
+        let active = true;
+        api.telemarketing.taskListClients(activeTaskListId)
+            .then(rows => {
+                if (!active) return;
+                setListClients(rows as Client[]);
+            })
+            .catch(err => {
+                if (!active) return;
+                console.error('Failed to load contact list clients:', err);
+                setListClients([]);
+            });
+        return () => { active = false; };
+    }, [activeTaskListId, clientIdsKey, crossTeamReloadKey]);
 
     // One scoped request for exactly the candidate ids on the board.
     const candidateIdsKey = useMemo(
@@ -489,7 +518,7 @@ export default function TelemarketerWorkspace() {
     }, [candidateIdsKey]);
 
     // ── Rich-card attributes + filter inputs, computed per customer ──────────
-    const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
+    const clientsById = useMemo(() => new Map(listClients.map(c => [c.id, c])), [listClients]);
     const candidatesById = useMemo(() => new Map(candidates.map(c => [c.id, c])), [candidates]);
     const geoUnitsById = useMemo(() => new Map(geoUnits.map(g => [g.id, g])), [geoUnits]);
     const latestOutcomeByEntity = useMemo(() => {
@@ -771,8 +800,8 @@ export default function TelemarketerWorkspace() {
     }, [isServiceTaskOpen, selectedCustomer, serviceTaskType]);
     const listedSelectedClient = useMemo(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client') return null;
-        return clients.find(client => client.id === selectedCustomer.entityId) || null;
-    }, [selectedCustomer, clients]);
+        return clientsById.get(selectedCustomer.entityId) || null;
+    }, [selectedCustomer, clientsById]);
 
     useEffect(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client' || listedSelectedClient || !activeTaskList) {
@@ -805,9 +834,16 @@ export default function TelemarketerWorkspace() {
     }, [selectedCustomer, listedSelectedClient, selectedClientDetailReloadKey, activeTaskList]);
 
     const updateWorkspaceClient = useCallback(async (id: number, updates: Partial<Client>) => {
-        const listedClient = clients.find(client => client.id === id);
+        const listedClient = clientsById.get(id);
         if (listedClient) {
-            await updateClient(id, updates);
+            // Same behaviour as the former client store: a failed save is logged,
+            // not thrown, for clients already on the list.
+            try {
+                const updatedClient = await api.clients.update(id, { ...listedClient, ...updates });
+                setListClients(current => current.map(client => (client.id === id ? updatedClient : client)));
+            } catch (error) {
+                console.error('Failed to update client via API:', error);
+            }
             return;
         }
 
@@ -822,7 +858,7 @@ export default function TelemarketerWorkspace() {
         setSelectedClientDetailRequest(current => current?.clientId === id
             ? { clientId: id, client: updatedClient, loading: false, error: null }
             : current);
-    }, [clients, selectedClientDetailRequest, updateClient]);
+    }, [clientsById, selectedClientDetailRequest]);
 
     // Replaces the legacy bulk `api.visits.list()` load. The new field_visits
     // endpoint requires a clientId (or date) filter — so we fetch visits per
@@ -856,6 +892,20 @@ export default function TelemarketerWorkspace() {
             .catch(() => { if (!cancelled) setVisits([]); });
         return () => { cancelled = true; };
     }, [selectedCustomer]);
+
+    // Contracts of the selected client only, for the timeline (they used to be
+    // loaded for the whole branch on every open). The legacy maintenance
+    // requests are retired (the API answers 410) and no longer shown here.
+    const selectedClientId = selectedCustomer?.entityType === 'client' ? selectedCustomer.entityId : null;
+    useEffect(() => {
+        setContracts([]);
+        if (selectedClientId == null) return;
+        let cancelled = false;
+        api.contracts.list({ customerId: selectedClientId })
+            .then(rows => { if (!cancelled) setContracts(rows); })
+            .catch(() => { if (!cancelled) setContracts([]); });
+        return () => { cancelled = true; };
+    }, [selectedClientId]);
     const selectedAppointment = useMemo(() => selectedCustomer ? getCustomerAppointment(selectedCustomer) : null, [selectedCustomer, getCustomerAppointment]);
     const selectedCrossTeamTargets = useMemo(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client') return [];
@@ -984,10 +1034,10 @@ export default function TelemarketerWorkspace() {
             occupation: details.occupation || '',
             spouseOccupation: details.spouseOccupation || '',
             notes: details.notes || '',
-            sourceChannel: rawSource ? (SOURCE_CHANNEL_LABELS[rawSource] || rawSource) : '',
+            sourceChannel: rawSource ? labelOf(SOURCE_CHANNEL_LABELS, rawSource) : '',
             referrerName,
             referrersCount,
-            rating: rawRating ? (RATING_LABELS[rawRating] || rawRating) : '',
+            rating: rawRating ? labelOf(RATING_LABELS, rawRating) : '',
             branchName: details.branchName || '',
             detailedAddress: details.detailedAddress || '',
             gpsCoordinates: details.gpsCoordinates || null,
@@ -1085,7 +1135,8 @@ export default function TelemarketerWorkspace() {
                 communicationMethod,
             });
             bookingCallLogId = savedCallLog.id;
-        } catch {
+        } catch (err: any) {
+            if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
             throw new Error('فشل حفظ سجل الاتصال — تحقق من الاتصال وحاول مجدداً');
         }
 
@@ -1205,7 +1256,7 @@ export default function TelemarketerWorkspace() {
                     fieldInstructions: extras?.technicianNotes ?? null,
                 });
             } catch (err: any) {
-                throw new Error(err?.message || 'فشل حجز الموعد — تحقق من التفاصيل وحاول مجدداً');
+                throw new Error(actionErrorMessage(err, 'فشل حجز الموعد — تحقق من التفاصيل وحاول مجدداً'));
             }
 
             // The visit is committed. Leave the editable validation state before
@@ -1395,7 +1446,7 @@ export default function TelemarketerWorkspace() {
             await loadData(date, appointmentDate);
         } catch (err: any) {
             console.error('Manual close failed:', err);
-            setCallLogSaveError(err?.message || 'فشل إغلاق جهة الاتصال');
+            setCallLogSaveError(actionErrorMessage(err, 'فشل إغلاق جهة الاتصال'));
         } finally {
             setManualCloseSaving(false);
         }
@@ -1431,11 +1482,6 @@ export default function TelemarketerWorkspace() {
             contracts.filter(c => c.customerId === selectedCustomer.entityId).forEach(c => {
                 events.push({ id: 'contract_' + c.id, date: c.contractDate || c.createdAt, type: 'contract', icon: FileText, color: 'text-emerald-600', bg: 'bg-emerald-100',
                     content: <><p className="text-sm font-bold text-slate-800">تم شراء جهاز <span className="text-emerald-700">"{c.deviceModelName}"</span> بعقد #{c.contractNumber}</p><p className="text-xs text-slate-600 mt-1">القيمة: {c.finalPrice.toLocaleString()} ل.س | {c.paymentType === 'cash' ? 'نقدي' : 'أقساط'}</p></> });
-            });
-
-            maintenanceRequests.filter(m => m.customerId === selectedCustomer.entityId).forEach(m => {
-                events.push({ id: 'maint_' + m.id, date: m.requestDate, type: 'maintenance', icon: Zap, color: 'text-orange-600', bg: 'bg-orange-100',
-                    content: <><p className="text-sm font-bold text-slate-800">زيارة صيانة <span className="text-orange-700">"{m.visitType}"</span></p><p className="text-xs text-slate-600 mt-1">{m.problemDescription}</p></> });
             });
         }
 
@@ -1505,7 +1551,7 @@ export default function TelemarketerWorkspace() {
         });
 
         return events.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    }, [selectedCustomer, entityDetails, candidates, contracts, visits, maintenanceRequests, callLogs]);
+    }, [selectedCustomer, entityDetails, candidates, contracts, visits, callLogs]);
 
     const openTaskRows = useMemo(() => {
         if (!selectedCustomer) return [];
@@ -1570,6 +1616,23 @@ export default function TelemarketerWorkspace() {
                         <Calendar className="w-4 h-4" />
                         <span>{teamAppointments.length}</span>
                     </button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => void refreshNow()}
+                            disabled={refreshing}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 text-xs font-bold hover:bg-sky-100 transition-colors disabled:opacity-50"
+                            title="إعادة تحميل قوائم الاتصال والمواعيد من الخادم — الصفحة لا تتحدث تلقائيًا"
+                        >
+                            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                            {refreshing ? 'جارٍ التحديث…' : 'تحديث البيانات'}
+                        </button>
+                        <span className="hidden sm:inline text-[11px] font-bold text-slate-400">
+                            {lastRefreshedAt
+                                ? `آخر تحديث ${lastRefreshedAt.toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                                : 'جارٍ التحميل…'}
+                        </span>
+                    </div>
                     <button type="button" onClick={() => changeDateBy(-1)} className="flex items-center gap-1 p-1.5 rounded-lg hover:bg-slate-100 transition-colors border border-slate-200">
                         <ChevronRight className="w-4 h-4 text-slate-600" />
                     </button>
@@ -2572,9 +2635,10 @@ export default function TelemarketerWorkspace() {
                     isOpen={isClientEditModalOpen}
                     onClose={() => setIsClientEditModalOpen(false)}
                     onSave={(updatedClient: Client) => {
+                        // updateWorkspaceClient refreshes the list's row from the server reply;
+                        // the branch-wide client reload that used to follow is no longer needed.
                         updateWorkspaceClient(updatedClient.id, updatedClient).catch(() => {});
                         setIsClientEditModalOpen(false);
-                        loadClients();
                     }}
                     initialData={entityDetails as Client}
                     geoUnits={geoUnits}

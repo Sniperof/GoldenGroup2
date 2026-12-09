@@ -1,3 +1,4 @@
+import { contractStatusLabel } from '@golden-crm/shared';
 import { Router } from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -2724,7 +2725,7 @@ router.post('/:id/approve', async (req, res) => {
     if (c.status !== 'draft') {
       await pgClient.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن الموافقة على عقد بحالة "${c.status}". الموافقة متاحة فقط للعقود بحالة "draft".`,
+        error: `لا يمكن الموافقة على عقد بحالة «${contractStatusLabel(c.status)}». الموافقة متاحة فقط للعقود بحالة «${contractStatusLabel('draft')}».`,
       });
     }
 
@@ -2959,7 +2960,7 @@ router.post('/:id/settle', async (req, res) => {
     if (c.status !== 'active') {
       await pgClient.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن تثبيت بيعة عقد بحالة "${c.status}". التثبيت متاح للعقود الفعّالة فقط.`,
+        error: `لا يمكن تثبيت بيعة عقد بحالة «${contractStatusLabel(c.status)}». التثبيت متاح للعقود الفعّالة فقط.`,
       });
     }
 
@@ -3291,7 +3292,7 @@ router.post('/:id/cancel', async (req, res) => {
 
     if (c.status !== 'active') {
       await pgClient.query('ROLLBACK');
-      return res.status(409).json({ error: `لا يمكن إلغاء عقد بحالة "${c.status}". الإلغاء متاح للعقود النشطة فقط.` });
+      return res.status(409).json({ error: `لا يمكن إلغاء عقد بحالة «${contractStatusLabel(c.status)}». الإلغاء متاح للعقود النشطة فقط.` });
     }
 
     // بوّابة: الإلغاء متاح فقط لعقد لم تُستوفَ مبالغه بالكامل. المتبقّي =
@@ -3467,7 +3468,7 @@ router.post('/:id/reject', async (req, res) => {
     if (c.status !== 'draft') {
       await pgClient.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن رفض عقد بحالة "${c.status}". الرفض متاح فقط للعقود بحالة "draft".`,
+        error: `لا يمكن رفض عقد بحالة «${contractStatusLabel(c.status)}». الرفض متاح فقط للعقود بحالة «${contractStatusLabel('draft')}».`,
       });
     }
 

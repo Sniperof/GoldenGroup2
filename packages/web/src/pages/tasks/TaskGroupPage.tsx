@@ -9,7 +9,7 @@ import DateField from '../../components/ui/DateField';
 import PageHeader from '../../components/ui/PageHeader';
 import SmartTable from '../../components/SmartTable';
 import type { ColumnDef } from '../../components/SmartTable';
-import {
+import { FIELD_VISIT_STATUS_LABELS, labelOf,
   OPEN_TASK_STATUS_LABELS,
   OPEN_TASK_PHASE_LABELS,
   OPEN_TASK_PHASE_COLORS,
@@ -226,16 +226,7 @@ const TASK_STATUS_COLORS: Record<string, string> = {
   cancelled: 'bg-slate-200 text-slate-600 border border-slate-300',
 };
 
-const VISIT_STATUS_LABELS: Record<string, string> = {
-  scheduled: 'مجدول',
-  in_progress: 'جارٍ',
-  completed: 'مكتمل',
-  not_completed: 'لم يكتمل',
-  postponed_by_company: 'مؤجل (شركة)',
-  postponed_by_customer: 'مؤجل (زبون)',
-  cancelled: 'ملغى',
-  needs_reschedule: 'يحتاج إعادة جدولة',
-};
+const VISIT_STATUS_LABELS = FIELD_VISIT_STATUS_LABELS;
 
 const VISIT_STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-emerald-50 text-emerald-700 border border-emerald-100',
@@ -690,7 +681,7 @@ export default function TaskGroupPage() {
       key: 'visitStatus', label: 'حالة الزيارة',
       render: (row) => row.visitStatus ? (
         <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-medium ${VISIT_STATUS_COLORS[row.visitStatus] || 'bg-slate-100 text-slate-600'}`}>
-          {VISIT_STATUS_LABELS[row.visitStatus] || row.visitStatus}
+          {labelOf(VISIT_STATUS_LABELS, row.visitStatus)}
         </span>
       ) : (
         <span className="text-slate-400 text-xs">—</span>

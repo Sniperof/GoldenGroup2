@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import {
   ArrowLeftRight, Building2, History, KeyRound, Loader2, PencilLine, Power, PowerOff,
@@ -50,7 +51,7 @@ const TWO_SIDED = new Set(['field_changed', 'status_changed', 'branch_transferre
 const ROLE_FALLBACK: Record<string, string> = { system: 'النظام', backfill: 'سجل سابق' };
 
 function statusLabel(value: string | null) {
-  return value ? EMPLOYEE_STATUS_LABELS[value as EmployeeStatus] ?? value : null;
+  return value ? labelOf(EMPLOYEE_STATUS_LABELS, value): null;
 }
 
 function display(value: string | null) {
@@ -93,9 +94,9 @@ export default function EmployeeActivityTimeline({ employeeId, reloadToken }: { 
     <div className="rounded-2xl border border-slate-200 bg-white p-4">
       <div className="space-y-3">
         {rows.map((r) => {
-          const meta = EVENT_META[r.eventType] ?? { label: r.eventType, icon: History, tone: 'text-slate-600 bg-slate-100' };
+          const meta = EVENT_META[r.eventType] ?? { label: labelOf({}, r.eventType), icon: History, tone: 'text-slate-600 bg-slate-100' };
           const Icon = meta.icon;
-          const fieldLabel = r.fieldKey ? FIELD_LABELS[r.fieldKey] ?? r.fieldKey : null;
+          const fieldLabel = r.fieldKey ? labelOf(FIELD_LABELS, r.fieldKey): null;
           const isStatus = r.eventType === 'status_changed';
           const oldValue = isStatus ? statusLabel(r.oldValue) : r.oldValue;
           const newValue = isStatus ? statusLabel(r.newValue) : r.newValue;

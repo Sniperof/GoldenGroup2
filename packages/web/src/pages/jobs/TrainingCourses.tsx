@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTrainingStore } from '../../hooks/useTrainingStore';
@@ -229,7 +230,7 @@ export default function TrainingCourses() {
       key: 'trainingStatus', label: 'الحالة', sortable: true,
       render: (c) => (
         <span className={`px-2.5 py-1 rounded-full text-xs font-bold whitespace-nowrap ${STATUS_COLORS[c.trainingStatus] || 'bg-slate-100 text-slate-600'}`}>
-          {STATUS_LABELS[c.trainingStatus] || c.trainingStatus}
+          {labelOf(STATUS_LABELS, c.trainingStatus)}
         </span>
       ),
       getValue: (c) => c.trainingStatus,

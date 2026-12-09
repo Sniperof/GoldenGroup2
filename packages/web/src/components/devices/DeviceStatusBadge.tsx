@@ -4,7 +4,7 @@
 // Used in both the per-customer DevicesTab and the standalone DeviceProfilePage,
 // and consumed from the legacy ContractDetail until that view is retired.
 
-import type { DeviceStatus } from '@golden-crm/shared';
+import { labelOf, type DeviceStatus } from '@golden-crm/shared';
 
 const MAP: Record<string, { cls: string; label: string }> = {
   registered:       { cls: 'bg-indigo-100 text-indigo-700',  label: 'مسجّل' },
@@ -21,6 +21,12 @@ const MAP: Record<string, { cls: string; label: string }> = {
   contract_cancelled: { cls: 'bg-rose-100 text-rose-700',   label: 'مُلغى (عقد)' },
 };
 
+/** The one Arabic label of a device status (never the stored code). */
+export function deviceStatusLabel(status: string | null | undefined): string {
+  if (!status) return 'غير محدد';
+  return MAP[status]?.label ?? labelOf({}, status);
+}
+
 interface Props {
   status?: DeviceStatus | string | null;
   className?: string;
@@ -34,7 +40,7 @@ export function DeviceStatusBadge({ status, className = '' }: Props) {
       </span>
     );
   }
-  const m = MAP[status as string] ?? { cls: 'bg-slate-100 text-slate-600', label: status as string };
+  const m = MAP[status as string] ?? { cls: 'bg-slate-100 text-slate-600', label: deviceStatusLabel(status as string) };
   return (
     <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${m.cls} ${className}`}>
       {m.label}

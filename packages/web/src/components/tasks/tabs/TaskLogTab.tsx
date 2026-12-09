@@ -6,7 +6,7 @@ import {
   Activity, CalendarClock, CheckCircle2, ClipboardCheck, MessageSquare, PencilLine, PhoneCall,
   PlusCircle, RotateCcw, ShoppingCart, Users, type LucideIcon,
 } from '../../ui/icons';
-import { OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
+import { labelOf, OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
 import { formatDateTime } from '../shared';
 import { SectionEmpty, SectionShell } from '../page/primitives';
 
@@ -74,8 +74,8 @@ const FINAL_DECISION_LABELS: Record<string, string> = {
   rescheduled: 'تحتاج متابعة', cancelled: 'إلغاء',
 };
 
-const decisionLabel = (code: string | null | undefined) => (code ? FINAL_DECISION_LABELS[code] ?? code : null);
-const statusLabel = (code: string | null | undefined) => (code ? OPEN_TASK_STATUS_LABELS[code as OpenTaskStatus] ?? code : null);
+const decisionLabel = (code: string | null | undefined) => (code ? labelOf(FINAL_DECISION_LABELS, code): null);
+const statusLabel = (code: string | null | undefined) => (code ? labelOf(OPEN_TASK_STATUS_LABELS, code): null);
 
 type FilterKey = 'all' | 'status' | 'results' | 'notes';
 const FILTERS: Array<{ key: FilterKey; label: string; match: (e: any) => boolean }> = [
@@ -157,7 +157,7 @@ export default function TaskLogTab({ activity }: { activity: any[] }) {
                     <td className="px-3 py-3">
                       <span className="inline-flex items-center gap-2 whitespace-nowrap">
                         <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${meta.tone}`}><Icon className="h-3.5 w-3.5" /></span>
-                        <span className="text-xs font-bold text-slate-700">{EVENT_TYPE_LABELS[entry.eventType] ?? entry.eventType}</span>
+                        <span className="text-xs font-bold text-slate-700">{labelOf(EVENT_TYPE_LABELS, entry.eventType)}</span>
                       </span>
                     </td>
                     <td className="max-w-sm px-3 py-3 text-xs text-slate-700">

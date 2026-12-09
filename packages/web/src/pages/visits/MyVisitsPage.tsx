@@ -1,3 +1,4 @@
+import { FIELD_VISIT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -17,12 +18,13 @@ import { typedTeam } from '../../components/teams/TeamView';
  */
 
 const STATUS_LABELS: Record<string, { label: string; cls: string }> = {
-  scheduled: { label: 'مجدولة', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
-  in_progress: { label: 'قيد التنفيذ', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-  ended: { label: 'بانتظار الإغلاق', cls: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
-  completed: { label: 'مكتملة', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  not_completed: { label: 'غير مكتملة', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
-  cancelled: { label: 'ملغاة', cls: 'bg-slate-100 text-slate-500 border-slate-200' },
+  scheduled: { label: FIELD_VISIT_STATUS_LABELS.scheduled, cls: 'bg-sky-50 text-sky-700 border-sky-200' },
+  in_progress: { label: FIELD_VISIT_STATUS_LABELS.in_progress, cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  ended: { label: FIELD_VISIT_STATUS_LABELS.ended, cls: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
+  completed: { label: FIELD_VISIT_STATUS_LABELS.completed, cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  not_completed: { label: FIELD_VISIT_STATUS_LABELS.not_completed, cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  cancelled: { label: FIELD_VISIT_STATUS_LABELS.cancelled, cls: 'bg-slate-100 text-slate-500 border-slate-200' },
+  closed: { label: FIELD_VISIT_STATUS_LABELS.closed, cls: 'bg-slate-200 text-slate-700 border-slate-300' },
 };
 
 const DONE_STATUSES = new Set(['completed', 'cancelled']);
@@ -242,7 +244,7 @@ export default function MyVisitsPage() {
           ) : (
             <div className="divide-y divide-slate-100">
               {rows.map((row) => {
-                const status = STATUS_LABELS[row.status] ?? { label: row.status, cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+                const status = STATUS_LABELS[row.status] ?? { label: labelOf({}, row.status), cls: 'bg-slate-100 text-slate-600 border-slate-200' };
                 const done = DONE_STATUSES.has(row.status);
                 const inProgress = row.status === 'in_progress';
                 return (

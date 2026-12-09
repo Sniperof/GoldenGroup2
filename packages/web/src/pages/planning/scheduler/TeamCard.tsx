@@ -80,7 +80,7 @@ export default function TeamCard(props: TeamCardProps) {
             {props.fault && <p role="alert" className="px-4 py-2 text-xs font-medium text-red-600 bg-red-50 border-b border-red-100">{props.fault}</p>}
 
             {!type ? (
-                <p className="p-4 text-sm text-red-500">نوع الفريق «{props.teamTypeKey}» غير موجود في الكتالوج</p>
+                <p className="p-4 text-sm text-red-500">نوع هذا الفريق غير موجود في الكتالوج</p>
             ) : (
                 <div className="divide-y divide-slate-100">
                     {type.slots.map(slot => {

@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom';
 import {
   Ban, CheckCircle2, ChevronLeft, CircleDashed, Clock, Footprints, Info, Link2, RotateCcw, Store, XCircle,
 } from '../../ui/icons';
-import { OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
+import { FIELD_VISIT_STATUS_LABELS, labelOf, OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
 import { formatDate, formatDateTime } from '../shared';
 import type { TaskResultRendererProps } from '../types';
 import { taskDecisionLabel } from '../../../lib/taskDecisionLabels';
@@ -33,13 +33,13 @@ function decisionTone(code?: string | null): { icon: typeof CheckCircle2; ring: 
 }
 
 const VISIT_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
-  scheduled: { label: 'مجدولة', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
-  in_progress: { label: 'جارية', cls: 'bg-blue-50 text-blue-700 border-blue-200' },
-  ended: { label: 'انتهت ميدانياً', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
-  completed: { label: 'مكتملة', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  not_completed: { label: 'لم تتم', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
-  cancelled: { label: 'ملغاة', cls: 'bg-slate-100 text-slate-500 border-slate-200' },
-  closed: { label: 'مقفلة', cls: 'bg-slate-200 text-slate-700 border-slate-300' },
+  scheduled: { label: FIELD_VISIT_STATUS_LABELS.scheduled, cls: 'bg-slate-100 text-slate-600 border-slate-200' },
+  in_progress: { label: FIELD_VISIT_STATUS_LABELS.in_progress, cls: 'bg-blue-50 text-blue-700 border-blue-200' },
+  ended: { label: FIELD_VISIT_STATUS_LABELS.ended, cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  completed: { label: FIELD_VISIT_STATUS_LABELS.completed, cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  not_completed: { label: FIELD_VISIT_STATUS_LABELS.not_completed, cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+  cancelled: { label: FIELD_VISIT_STATUS_LABELS.cancelled, cls: 'bg-slate-100 text-slate-500 border-slate-200' },
+  closed: { label: FIELD_VISIT_STATUS_LABELS.closed, cls: 'bg-slate-200 text-slate-700 border-slate-300' },
 };
 
 const CHANNEL_LABELS: Record<string, string> = { field_visit: 'زيارة ميدانية', office: 'من المكتب', customer_self: 'الزبون نفسه' };
@@ -81,7 +81,7 @@ export interface TaskResultTabProps {
 
 export default function TaskResultTab({ task, hasResult, attempts = [], ResultRenderer, rendererProps, resultActions }: TaskResultTabProps) {
   const taskType = task.taskType ?? task.task_type;
-  const statusLabel = OPEN_TASK_STATUS_LABELS[task.status as OpenTaskStatus] ?? task.status;
+  const statusLabel = labelOf(OPEN_TASK_STATUS_LABELS, task.status);
   const isTerminal = TERMINAL_STATUSES.has(task.status);
   const supersession = task.periodicSupersession ?? null;
   const lastAttempt = task.lastAttempt ?? null;
@@ -181,7 +181,7 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
             <Field label="نتيجة المهمة" value={supersession || cancelledBeforeScheduling ? headline : isTerminal ? (taskDecision ? taskDecisionLabel(taskDecision, taskType) : null) : 'قيد المتابعة'} />
             <Field label="المحصلة" value={supersession ? headline : cancelledBeforeScheduling ? (task.cancellationReason ?? 'ملغاة') : derivedOutcome(taskDecision, task, rendererProps?.preOffers ?? [])} />
             <Field label="تاريخ الإتمام" value={completedAt} />
-            <Field label="قناة التنفيذ" value={channel ? CHANNEL_LABELS[channel] ?? channel : null} />
+            <Field label="قناة التنفيذ" value={channel ? labelOf(CHANNEL_LABELS, channel): null} />
             {lastAttempt && (
               <Field label="موعد آخر محاولة" value={`${formatDate(lastAttempt.scheduledDate ?? lastAttempt.closedAt)}${lastAttempt.scheduledTime ? ` · ${String(lastAttempt.scheduledTime).slice(0, 5)}` : ''}`} />
             )}
@@ -212,7 +212,7 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
                 ? { label: 'تم التراجع عنها', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
                 : office
                 ? { label: at.channel === 'office' ? 'من المكتب' : 'من الزبون نفسه', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
-                : VISIT_STATUS_LABELS[at.visitStatus] ?? { label: at.visitStatus, cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+                : VISIT_STATUS_LABELS[at.visitStatus] ?? { label: labelOf({}, at.visitStatus), cls: 'bg-slate-100 text-slate-600 border-slate-200' };
               const decision = at.finalDecision ? taskDecisionLabel(at.finalDecision, taskType) : null;
               const Icon = reverted ? RotateCcw : office ? Store : Footprints;
               const card = (

@@ -4,7 +4,7 @@
 // (الموعد والفريق، الزبون، العقد والجهاز), so they are not repeated here.
 import { Link } from 'react-router-dom';
 import { PackageCheck, Power, RefreshCw, Truck, Wrench, type LucideIcon } from '../../components/ui/icons';
-import { OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
+import { labelOf, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
 import { formatDate, formatMoney } from '../../components/tasks/shared';
 import type { TaskDetailData } from '../../components/tasks/types';
 import { Chip, Field, FieldGrid, SectionEmpty } from '../../components/tasks/page/primitives';
@@ -37,7 +37,7 @@ export default function DeliveryInfoTab({ data }: { data: TaskDetailData }) {
       <div className="flex flex-wrap items-center gap-4 rounded-xl border border-sky-100 bg-sky-50/40 p-5">
         <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-100 text-sky-600"><Icon className="h-7 w-7" /></span>
         <div className="min-w-0">
-          <div className="text-[11px] font-bold text-sky-700">{OPEN_TASK_TYPE_LABELS[taskType as keyof typeof OPEN_TASK_TYPE_LABELS] ?? taskType}</div>
+          <div className="text-[11px] font-bold text-sky-700">{labelOf(OPEN_TASK_TYPE_LABELS, taskType)}</div>
           <div className="text-xl font-black text-slate-800">{modelName ?? 'جهاز غير محدد'}</div>
           <div className="text-xs text-slate-500">التسلسلي: <span className="font-mono font-bold text-slate-700" dir="ltr">{serial ?? '—'}</span></div>
         </div>
@@ -50,7 +50,7 @@ export default function DeliveryInfoTab({ data }: { data: TaskDetailData }) {
       <FieldGrid>
         <Field label="رقم العقد" value={snap?.contractNumber ? <span className="font-mono">{snap.contractNumber}</span> : null} />
         <Field label="تاريخ العقد" value={snap?.contractDate ? formatDate(snap.contractDate) : null} />
-        <Field label="نوع الدفع" value={snap?.financials?.paymentType ? <Chip>{PAYMENT_TYPE_LABELS[snap.financials.paymentType] ?? snap.financials.paymentType}</Chip> : null} />
+        <Field label="نوع الدفع" value={snap?.financials?.paymentType ? <Chip>{labelOf(PAYMENT_TYPE_LABELS, snap.financials.paymentType)}</Chip> : null} />
         <Field label="السعر النهائي" value={snap?.financials?.finalPrice != null ? formatMoney(snap.financials.finalPrice, snap.financials.currency) : null} />
       </FieldGrid>
     </div>

@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { confirmDialog } from '../lib/dialogs';
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -172,7 +173,7 @@ export default function DeviceDetail() {
         );
     }
 
-    const cat = categoryLabels[device.category] || { label: device.category, icon: '📦', color: 'text-slate-700', bg: 'bg-slate-100' };
+    const cat = categoryLabels[device.category] || { label: labelOf({}, device.category), icon: '📦', color: 'text-slate-700', bg: 'bg-slate-100' };
     const images = (device.images || []) as { id: string; name: string; url: string }[];
     const videos = (device.videos || []) as { id: string; name: string; url: string }[];
     const documents = (device.documents || []) as { id: string; name: string; url: string }[];
@@ -336,7 +337,7 @@ export default function DeviceDetail() {
                                 <div className="flex flex-wrap gap-2">
                                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-600">
                                         <Clock className="w-3.5 h-3.5" />
-                                        {maintenanceLabels[device.maintenanceInterval] || device.maintenanceInterval}
+                                        {labelOf(maintenanceLabels, device.maintenanceInterval)}
                                     </span>
                                     {device.isGoldenWarranty && (
                                         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">

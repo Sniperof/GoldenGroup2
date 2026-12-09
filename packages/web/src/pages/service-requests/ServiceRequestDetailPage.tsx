@@ -2,6 +2,7 @@
 // ServiceRequestDetailPage — central detail/action view
 // Constitution: maintenance.md §٠.٣ + §٠.٤ + §٠.١٦ + §٠.١٧ + §٠.١٩
 // ============================================================
+import { labelOf, taskStatusLabel } from '@golden-crm/shared';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -1003,7 +1004,7 @@ export default function ServiceRequestDetailPage() {
       }}
       infoTiles={[
         { label: 'القناة', value: req.channelLabel ?? req.channel },
-        { label: 'الأولوية', value: PRIORITY_LABELS[req.priority] ?? req.priority ?? '—' },
+        { label: 'الأولوية', value: labelOf(PRIORITY_LABELS, req.priority) ?? '—' },
         { label: 'الفرع', value: req.branchName ?? 'غير محدد' },
         { label: 'المهمة المرتبطة', value: req.linkedOpenTaskId ? `#${req.linkedOpenTaskId}` : '—' },
       ]}
@@ -1298,7 +1299,7 @@ export default function ServiceRequestDetailPage() {
             <DetailField
               label="مهمة عرض فعالة"
               value={req.activeGoldenWarrantyOfferTask?.id
-                ? `#${req.activeGoldenWarrantyOfferTask.id} — ${req.activeGoldenWarrantyOfferTask.status}` : null}
+                ? `#${req.activeGoldenWarrantyOfferTask.id} — ${taskStatusLabel(req.activeGoldenWarrantyOfferTask.status)}` : null}
             />
           </div>
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
@@ -1312,7 +1313,7 @@ export default function ServiceRequestDetailPage() {
             <DetailField
               label="المهمة الدورية النشطة"
               value={req.activePeriodicMaintenanceTask?.id
-                ? `#${req.activePeriodicMaintenanceTask.id} — ${req.activePeriodicMaintenanceTask.status}`
+                ? `#${req.activePeriodicMaintenanceTask.id} — ${taskStatusLabel(req.activePeriodicMaintenanceTask.status)}`
                 : null}
             />
           </div>

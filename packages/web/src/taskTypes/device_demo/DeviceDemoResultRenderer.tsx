@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { ShoppingCart } from '../../components/ui/icons';
 import DataTable from '../../components/ui/DataTable';
 import { Card, EmptyState, formatMoney } from '../../components/tasks/shared';
@@ -13,7 +14,7 @@ function normalize(offer: any) {
   return {
     id: offer?.id,
     deviceName: offer?.deviceName || `جهاز #${offer?.deviceModelId ?? '—'}`,
-    offerTypeLabel: OFFER_TYPE_LABELS[offer?.offerType] ?? offer?.offerType ?? '—',
+    offerTypeLabel: labelOf(OFFER_TYPE_LABELS, offer?.offerType) ?? '—',
     quantityLabel: offer?.quantity ?? '—',
     amountLabel: formatMoney(offer?.totalAmount, offer?.currency),
     discountLabel: Number(offer?.discountPercentage || 0) > 0 ? `${offer.discountPercentage}%` : '—',
@@ -21,7 +22,7 @@ function normalize(offer: any) {
                  : offer?.customerResponse === 'rejected' ? 'مرفوض'
                  : offer?.customerResponse === 'extension_requested' ? 'طلب مهلة' : 'بانتظار الرد',
     closingLabel: offer?.closedByEmployeeName ? `مغلق بواسطة ${offer.closedByEmployeeName}`
-                : offer?.noClosingReason ? (NO_CLOSING_REASON_LABELS[offer.noClosingReason] ?? offer.noClosingReason)
+                : offer?.noClosingReason ? (labelOf(NO_CLOSING_REASON_LABELS, offer.noClosingReason))
                 : '—',
   };
 }

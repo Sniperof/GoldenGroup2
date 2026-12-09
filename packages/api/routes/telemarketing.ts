@@ -27,6 +27,7 @@ import {
   evaluateDeviceTaskEligibility,
   normaliseOutcomeCode,
   taskRequiresInstalledDevice,
+  taskTypeLabel,
   TelemarketingOutcomeCode,
 } from '@golden-crm/shared';
 import {
@@ -1297,6 +1298,43 @@ router.get(
   },
 );
 
+// The clients of one contact list, for the workspace cards and details panel.
+// Same contextual access as client-details above (the list's own access check,
+// the list's branch, the device_demo scope), but one query for the whole list,
+// so the workspace never loads the branch's full client roster.
+router.get(
+  '/task-lists/:taskListId/clients',
+  requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'),
+  async (req, res) => {
+    try {
+      const taskListId = String(req.params.taskListId);
+      const taskList = await verifyTaskListAccess(req, res, taskListId, { allowClosed: true });
+      if (!taskList) return;
+
+      const deviceDemoOnly = getTelemarketingTaskTypeScope(req.authContext) === 'device_demo';
+      const { rows } = await pool.query(
+        `${CLIENT_SELECT}
+          WHERE c.branch_id = $2
+            AND c.id IN (
+              SELECT item.entity_id
+                FROM telemarketing_task_list_items item
+                ${deviceDemoOnly
+                  ? `JOIN open_tasks task ON task.id = item.open_task_id AND task.task_type = 'device_demo'`
+                  : ''}
+               WHERE item.task_list_id = $1
+                 AND item.entity_type = 'client'
+            )
+          ORDER BY c.id`,
+        [taskListId, taskList.branch_id],
+      );
+      return res.json(rows.map(mapClientRow));
+    } catch (error: any) {
+      console.error('[telemarketing] contact list clients failed:', error);
+      return res.status(500).json({ error: error?.message ?? 'تعذر تحميل زبائن قائمة الاتصال' });
+    }
+  },
+);
+
 /**
  * @swagger
  * /api/telemarketing/task-lists/generate-from-plan:
@@ -1976,22 +2014,12 @@ router.post('/contact-targets/:id/claim', requirePermission('telemarketing.calls
   }
 });
 
-router.get('/customer/:customerId/all-targets-today', requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'), async (req, res) => {
-  try {
-    const customerId = Number(req.params.customerId);
-    const branchId = getBranchId(req);
-    const dateParam = typeof req.query.date === 'string' && req.query.date
-      ? String(req.query.date).slice(0, 10)
-      : new Date().toISOString().slice(0, 10);
-
-    if (!Number.isInteger(customerId) || customerId <= 0) {
-      return res.status(400).json({ error: 'customerId غير صالح' });
-    }
-    if (branchId == null) {
-      return res.status(400).json({ error: 'Branch context required' });
-    }
-
-    const { rows } = await pool.query(
+// Contact targets of the given clients on one day, across every team of the
+// branch (the "contact awareness" panel). One query for any number of clients,
+// so the workspace asks once for its whole board instead of once per client.
+async function loadClientTargetsForDay(branchId: number, customerIds: number[], date: string): Promise<any[]> {
+  if (customerIds.length === 0) return [];
+  const { rows } = await pool.query(
       `
         SELECT
           ct.id,
@@ -2035,19 +2063,77 @@ router.get('/customer/:customerId/all-targets-today', requirePermission('telemar
         ) latest_call ON TRUE
         WHERE ct.branch_id = $1
           AND ct.target_type = 'client'
-          AND ct.target_id = $2
+          AND ct.target_id = ANY($2::int[])
           AND ct.date = $3::date
         ORDER BY
+          ct.target_id,
           CASE WHEN ct.status = 'closed' THEN 1 ELSE 0 END,
           ct.team_key NULLS LAST,
           ct.id
       `,
-      [branchId, customerId, dateParam],
-    );
+      [branchId, customerIds, date],
+  );
+  return rows;
+}
 
+function readTargetsDate(req: { query: Record<string, unknown> }): string {
+  return typeof req.query.date === 'string' && req.query.date
+    ? String(req.query.date).slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
+}
+
+const MAX_BATCH_TARGET_CLIENTS = 2000;
+
+router.get('/customer/:customerId/all-targets-today', requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'), async (req, res) => {
+  try {
+    const customerId = Number(req.params.customerId);
+    const branchId = getBranchId(req);
+    const dateParam = readTargetsDate(req);
+
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      return res.status(400).json({ error: 'customerId غير صالح' });
+    }
+    if (branchId == null) {
+      return res.status(400).json({ error: 'Branch context required' });
+    }
+
+    const rows = await loadClientTargetsForDay(branchId, [customerId], dateParam);
     return res.json({ customerId, date: dateParam, items: rows });
   } catch (err: any) {
     console.error('[telemarketing] all-targets-today failed:', err);
+    return res.status(500).json({ error: err?.message ?? 'فشل تحميل وعي جهات الاتصال' });
+  }
+});
+
+// Batch form of the route above for a whole board: ?ids=1,2,3&date=YYYY-MM-DD.
+// Same permission and branch scope. Returns { date, itemsByCustomer } with an
+// entry (possibly empty) for every requested id.
+router.get('/customers/all-targets-today', requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'), async (req, res) => {
+  try {
+    const branchId = getBranchId(req);
+    const dateParam = readTargetsDate(req);
+    if (branchId == null) {
+      return res.status(400).json({ error: 'Branch context required' });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    }
+    const rawIds = typeof req.query.ids === 'string' && req.query.ids.trim() ? req.query.ids.split(',') : [];
+    const ids = [...new Set(rawIds.map(value => Number(value.trim())))];
+    if (ids.some(id => !Number.isInteger(id) || id <= 0)) {
+      return res.status(400).json({ error: 'ids غير صالحة' });
+    }
+    if (ids.length > MAX_BATCH_TARGET_CLIENTS) {
+      return res.status(400).json({ error: `الحد الأقصى ${MAX_BATCH_TARGET_CLIENTS} زبون في الطلب الواحد` });
+    }
+
+    const rows = await loadClientTargetsForDay(branchId, ids, dateParam);
+    const itemsByCustomer: Record<number, any[]> = {};
+    for (const id of ids) itemsByCustomer[id] = [];
+    for (const row of rows) itemsByCustomer[row.customerId]?.push(row);
+    return res.json({ date: dateParam, itemsByCustomer });
+  } catch (err: any) {
+    console.error('[telemarketing] batch all-targets-today failed:', err);
     return res.status(500).json({ error: err?.message ?? 'فشل تحميل وعي جهات الاتصال' });
   }
 });
@@ -3030,7 +3116,7 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
       [taskType],
     );
     if (!ttcRows[0]) {
-      return res.status(400).json({ error: `نوع المهمة "${taskType}" غير معرّف أو معطّل` });
+      return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير معرّف أو معطّل` });
     }
     const taskFamily = ttcRows[0].task_family;
 

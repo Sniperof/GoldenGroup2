@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -1132,7 +1133,7 @@ const DeviceManagement = () => {
         {
             key: 'category', label: 'الفئة', sortable: true,
             render: (d) => {
-                const cat = categoryLabels[d.category] || { label: d.category, icon: '📦', color: 'bg-slate-100 text-slate-800' };
+                const cat = categoryLabels[d.category] || { label: labelOf({}, d.category), icon: '📦', color: 'bg-slate-100 text-slate-800' };
                 return (
                     <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium gap-1.5 ${cat.color}`}>
                         <span className="text-xs">{cat.icon}</span>{cat.label}

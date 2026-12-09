@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MapPin, User, Calendar, CalendarOff, ChevronLeft, Phone, Layers, Clock } from '../ui/icons';
 import { Appointment } from '../../lib/types';
-import { OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
+import { labelOf, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
 
 interface TeamAgendaPanelProps {
     appointments: Appointment[];
@@ -75,7 +75,7 @@ export default function TeamAgendaPanel({ appointments, date, onCollapse, teamLa
         const time = normalizeTimeSlot(app.timeSlot);
         const executionMeta = getVisitExecutionStatusMeta(app.status);
         const isHighlighted = getAppointmentDisplayKey(app) === highlightedAppointmentKey;
-        const taskLabels = (app.visitTasks || []).map(taskType => OPEN_TASK_TYPE_LABELS[taskType] || taskType);
+        const taskLabels = (app.visitTasks || []).map(taskType => labelOf(OPEN_TASK_TYPE_LABELS, taskType));
         const areaLabel = getAppointmentAreaLabel(app);
         return (
             <motion.div

@@ -11,7 +11,7 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
-import { HIDDEN_OPERATIONAL_TASK_TYPES } from '@golden-crm/shared';
+import { HIDDEN_OPERATIONAL_TASK_TYPES, taskStatusLabel, taskTypeLabel, visitStatusLabel } from '@golden-crm/shared';
 import type { AuthContext, VisitResultTaskType } from '@golden-crm/shared';
 import {
   canViewFieldVisit,
@@ -2494,7 +2494,7 @@ router.post('/:id/close', requirePermission('field_visits.edit'), async (req, re
     }
     if (fvRows[0].status !== 'completed') {
       await pgClient.query('ROLLBACK');
-      return res.status(409).json({ error: `لا يمكن إقفال الزيارة قبل أن تكون مكتملة (الحالة: ${fvRows[0].status})` });
+      return res.status(409).json({ error: `لا يمكن إقفال الزيارة قبل أن تكون مكتملة (الحالة: «${visitStatusLabel(fvRows[0].status)}»)` });
     }
 
     const { rows: guardRows } = await pgClient.query(
@@ -2617,7 +2617,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.e
       if (editState.editSessionId == null) {
         await client.query('ROLLBACK');
         return res.status(409).json({
-          error: `إضافة مهمة متاحة لزيارة جارية، أو لزيارة في وضع التعديل (الحالة الحالية: ${visit.status})`,
+          error: `إضافة مهمة متاحة لزيارة جارية، أو لزيارة في وضع التعديل (الحالة الحالية: «${visitStatusLabel(visit.status)}»)`,
         });
       }
     } else if (!canEditFieldVisit(authContext, visit.branch_id, visit.team_responsible_user_id).allowed) {
@@ -2635,7 +2635,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.e
     );
     if (configRows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: `نوع المهمة "${taskType}" غير معروف أو معطّل.` });
+      return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير معروف أو معطّل.` });
     }
     const taskFamily = configRows[0].task_family;
 
@@ -2692,7 +2692,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.e
     if (ot.taskType !== taskType) {
       await client.query('ROLLBACK');
       return res.status(400).json({
-        error: `نوع المهمة المطلوب (${taskType}) لا يطابق نوع open_task #${openTaskId} (${ot.taskType}).`,
+        error: `نوع المهمة المطلوب («${taskTypeLabel(String(taskType))}») لا يطابق نوع المهمة #${openTaskId} («${taskTypeLabel(ot.taskType)}»).`,
       });
     }
     if (Number(ot.branch_id) !== Number(visit.branch_id)) {
@@ -2704,7 +2704,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.e
     if (!PULLABLE_STATUSES.includes(ot.status)) {
       await client.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن سحب المهمة — حالتها "${ot.status}". يُسمح فقط بمهام قيد الانتظار (open / needs_follow_up) (DEC-010 D-PB2).`,
+        error: `لا يمكن سحب المهمة — حالتها «${taskStatusLabel(ot.status)}». يُسمح فقط بمهام قيد الانتظار («${taskStatusLabel('open')}» أو «${taskStatusLabel('needs_follow_up')}»).`,
       });
     }
     const linkageIssue = getOpenTaskLinkageIssue(ot);
@@ -3036,7 +3036,7 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
     }
     if (visit.status !== 'in_progress' && visit.status !== 'ended') {
       return res.status(409).json({
-        error: `إنشاء اللائحة مسموح فقط بعد بدء الزيارة (الحالة الحالية: ${visit.status}) — DEC-007 D46`,
+        error: `إنشاء اللائحة مسموح فقط بعد بدء الزيارة (الحالة الحالية: «${visitStatusLabel(visit.status)}») — DEC-007 D46`,
       });
     }
 
@@ -3217,7 +3217,7 @@ router.post('/:id/survey', requirePermission('field_visits.edit'), async (req, r
     }
     if (visitRows[0].status !== 'in_progress' && visitRows[0].status !== 'ended') {
       return res.status(409).json({
-        error: `تعبئة الاستبيان مسموحة فقط بعد بدء الزيارة (الحالة الحالية: ${visitRows[0].status}) — DEC-007 D46`,
+        error: `تعبئة الاستبيان مسموحة فقط بعد بدء الزيارة (الحالة الحالية: «${visitStatusLabel(visitRows[0].status)}») — DEC-007 D46`,
       });
     }
 
@@ -3381,7 +3381,7 @@ router.post('/:id/reopen', requirePermission('field_visits.reopen_closed'), asyn
       return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
     if (fvRows[0].status !== 'closed') {
-      return res.status(409).json({ error: `الزيارة ليست مُقفلة (الحالة: ${fvRows[0].status})` });
+      return res.status(409).json({ error: `الزيارة ليست مُقفلة (الحالة: «${visitStatusLabel(fvRows[0].status)}»)` });
     }
 
     // DEC-023 D9: a visit with a completion stamp reopens to completed, and
@@ -3648,7 +3648,7 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
     }
 
     return res.status(501).json({
-      error: `تسجيل نتيجة موحَّد غير مدعوم بعد لنوع المهمة "${taskType}"`,
+      error: `تسجيل نتيجة موحَّد غير مدعوم بعد لنوع المهمة «${taskTypeLabel(String(taskType))}»`,
     });
   } catch (err: any) {
     if (

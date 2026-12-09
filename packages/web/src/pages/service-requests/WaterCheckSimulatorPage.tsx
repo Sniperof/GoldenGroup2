@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Beaker, CheckCircle2, MapPin, Send } from 'lucide-react';
@@ -606,7 +607,7 @@ export default function WaterCheckSimulatorPage() {
                   تم إرسال الطلب
                 </div>
                 <div dir="ltr" className="font-mono text-xs">{result.publicRefNumber}</div>
-                <div>{BRANCH_RESOLUTION_LABELS[result.branchResolution?.status] ?? result.branchResolution?.status}</div>
+                <div>{labelOf(BRANCH_RESOLUTION_LABELS, result.branchResolution?.status)}</div>
               </div>
             )}
             <button

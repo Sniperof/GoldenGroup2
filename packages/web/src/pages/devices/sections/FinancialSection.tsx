@@ -7,6 +7,7 @@
 //   3. payment entries table (collection vs refund)
 // And a link to the customer-wide statement (DEC-CT-10).
 
+import { labelOf } from '@golden-crm/shared';
 import { Link } from 'react-router-dom';
 import { ListChecks, Receipt } from '../../../components/ui/icons';
 import { SectionShell } from './SectionShell';
@@ -75,7 +76,7 @@ export function FinancialSection({ contract, customerId }: Props) {
     {
       key: 'status', label: 'الحالة',
       render: i => {
-        const st = INSTALLMENT_STATUS_LABEL[i.status] ?? { cls: 'bg-slate-100 text-slate-600', label: i.status };
+        const st = INSTALLMENT_STATUS_LABEL[i.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, i.status) };
         return <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${st.cls}`}>{st.label}</span>;
       },
     },

@@ -3,7 +3,7 @@
 // between the team and the creation data.
 import { Link } from 'react-router-dom';
 import { CalendarClock, Quote, Store, UserRound } from '../../ui/icons';
-import { OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
+import { labelOf, OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
 import Select from '../../ui/Select';
 import { formatDate, formatDateTime } from '../shared';
 import { getExpectedDateStatus } from '../../../lib/taskDateStatus';
@@ -40,12 +40,12 @@ const LEGACY_SOURCE_LABELS: Record<string, string> = {
 };
 
 function creationOrigin(task: any): string | null {
-  if (task?.creationOrigin) return CREATION_ORIGIN_LABELS[task.creationOrigin] ?? task.creationOrigin;
-  if (task?.source) return LEGACY_SOURCE_LABELS[task.source] ?? task.source;
+  if (task?.creationOrigin) return labelOf(CREATION_ORIGIN_LABELS, task.creationOrigin);
+  if (task?.source) return labelOf(LEGACY_SOURCE_LABELS, task.source);
   return null;
 }
 
-const status = (code?: string | null) => (code ? OPEN_TASK_STATUS_LABELS[code as OpenTaskStatus] ?? code : null);
+const status = (code?: string | null) => (code ? labelOf(OPEN_TASK_STATUS_LABELS, code): null);
 
 export type PriorityValue = '' | 'high' | 'medium' | 'low';
 
@@ -58,7 +58,7 @@ export function TaskDetailsSection({ task, priority, onPriorityChange, priorityS
   canEdit: boolean;
 }) {
   const source = task.sourceContextType
-    ? `${SOURCE_CONTEXT_LABELS[task.sourceContextType] ?? task.sourceContextType}${task.sourceContextId ? ` #${task.sourceContextId}` : ''}`
+    ? `${labelOf(SOURCE_CONTEXT_LABELS, task.sourceContextType)}${task.sourceContextId ? ` #${task.sourceContextId}` : ''}`
     : null;
   const parentLink = task.originRefId ? (
     <span>مهمة #{task.originRefId}</span>
@@ -82,7 +82,7 @@ export function TaskDetailsSection({ task, priority, onPriorityChange, priorityS
           <Field label="سبب الإلغاء" value={task.cancellationReason ? <span className="text-rose-700">{task.cancellationReason}</span> : null} />
           <Field label="المصدر" value={source} />
           <Field label="المهمة الأم" value={parentLink} />
-          <Field label="العائلة" value={task.taskFamily ? FAMILY_LABELS[task.taskFamily] ?? task.taskFamily : null} />
+          <Field label="العائلة" value={task.taskFamily ? labelOf(FAMILY_LABELS, task.taskFamily): null} />
           <div className="min-w-0">
             <dt className="text-[11px] font-bold text-slate-400">الأولوية</dt>
             <dd className="mt-1">

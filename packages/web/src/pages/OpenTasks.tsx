@@ -3,7 +3,7 @@ import { Loader2, Target, Filter } from '../components/ui/icons';
 import { useOpenTaskStore } from '../hooks/useOpenTaskStore';
 import { useBranchListScope } from '../hooks/useBranchListScope';
 import ClientCardPopup from '../components/ClientCardPopup';
-import {
+import { labelOf,
   OPEN_TASK_STATUS_LABELS,
   OPEN_TASK_TYPE_LABELS,
   OPEN_TASK_REASON_LABELS,
@@ -147,35 +147,35 @@ export default function OpenTasks() {
     },
     {
       key: 'taskType', label: 'نوع المهمة', sortable: true,
-      getValue: (task) => OPEN_TASK_TYPE_LABELS[task.taskType] || task.taskType,
+      getValue: (task) => labelOf(OPEN_TASK_TYPE_LABELS, task.taskType),
       render: (task) => (
         <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-purple-50 text-purple-700 text-xs font-medium border border-purple-100">
-          {OPEN_TASK_TYPE_LABELS[task.taskType] || task.taskType}
+          {labelOf(OPEN_TASK_TYPE_LABELS, task.taskType)}
         </span>
       ),
     },
     {
       key: 'taskFamily', label: 'العائلة', sortable: true,
-      getValue: (task) => OPEN_TASK_FAMILY_LABELS[task.taskFamily] || task.taskFamily,
+      getValue: (task) => labelOf(OPEN_TASK_FAMILY_LABELS, task.taskFamily),
       render: (task) => (
         <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-medium ${FAMILY_COLORS[task.taskFamily] || 'bg-slate-100 text-slate-600'}`}>
-          {OPEN_TASK_FAMILY_LABELS[task.taskFamily] || task.taskFamily}
+          {labelOf(OPEN_TASK_FAMILY_LABELS, task.taskFamily)}
         </span>
       ),
     },
     {
       key: 'status', label: 'الحالة', sortable: true,
-      getValue: (task) => OPEN_TASK_STATUS_LABELS[task.status] || task.status,
+      getValue: (task) => labelOf(OPEN_TASK_STATUS_LABELS, task.status),
       render: (task) => (
         <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-medium ${STATUS_COLORS[task.status] || 'bg-slate-100 text-slate-600'}`}>
-          {OPEN_TASK_STATUS_LABELS[task.status] || task.status}
+          {labelOf(OPEN_TASK_STATUS_LABELS, task.status)}
         </span>
       ),
     },
     {
       key: 'reason', label: 'السبب', sortable: true,
-      getValue: (task) => OPEN_TASK_REASON_LABELS[task.reason] || task.reason,
-      render: (task) => <span className="text-slate-600">{OPEN_TASK_REASON_LABELS[task.reason] || task.reason}</span>,
+      getValue: (task) => labelOf(OPEN_TASK_REASON_LABELS, task.reason),
+      render: (task) => <span className="text-slate-600">{labelOf(OPEN_TASK_REASON_LABELS, task.reason)}</span>,
     },
     {
       key: 'team', label: 'الفريق', sortable: false,

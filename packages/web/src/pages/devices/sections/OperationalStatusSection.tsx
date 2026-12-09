@@ -3,7 +3,7 @@
 import { alertDialog } from '../../../lib/dialogs';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, History, Loader2, MapPin, PauseCircle, RotateCcw, Truck, Unplug, Wrench, Zap } from '../../../components/ui/icons';
-import { DeviceStatusBadge } from '../../../components/devices/DeviceStatusBadge';
+import { DeviceStatusBadge, deviceStatusLabel } from '../../../components/devices/DeviceStatusBadge';
 import { SectionShell } from './SectionShell';
 import { api } from '../../../lib/api';
 import GeoSmartSearch, { formatGeoUnitLastLevels, type GeoSelection } from '../../../components/GeoSmartSearch';
@@ -586,7 +586,7 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
             <div className="mt-1 text-sm font-black text-slate-800">
               {device?.deviceModelName || device?.modelName || device?.serialNumber || `جهاز #${device?.id}`}
             </div>
-            <div className="mt-1 text-xs text-slate-500">الحالة الحالية: {device?.status}</div>
+            <div className="mt-1 text-xs text-slate-500">الحالة الحالية: {deviceStatusLabel(device?.status)}</div>
           </div>
           <label className="block space-y-1.5">
             <span className="text-xs font-bold text-slate-500">سبب إنشاء مهمة فك الجهاز</span>

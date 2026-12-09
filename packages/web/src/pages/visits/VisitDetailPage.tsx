@@ -1,3 +1,4 @@
+import { FIELD_VISIT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
 import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -33,16 +34,16 @@ import { TeamSlotsCard, teamSlotsLabel, typedTeam } from '../../components/teams
 
 // DEC-004 D18: 7 canonical states + `closed`.
 const STATUS_LABELS: Record<string, { label: string; color: string; bg: string }> = {
-    scheduled:             { label: 'مجدولة',         color: 'text-slate-700',   bg: 'bg-slate-100'  },
-    in_progress:           { label: 'جارية',          color: 'text-blue-700',    bg: 'bg-blue-50'    },
-    ended:                 { label: 'انتهت ميدانياً', color: 'text-amber-700',   bg: 'bg-amber-50'   },
-    completed:             { label: 'مكتملة',         color: 'text-emerald-700', bg: 'bg-emerald-50' },
-    not_completed:         { label: 'لم تتم',         color: 'text-rose-700',    bg: 'bg-rose-50'    },
-    cancelled:             { label: 'ملغاة',          color: 'text-slate-500',   bg: 'bg-slate-100'  },
-    closed:                { label: 'مُقفلة إدارياً', color: 'text-slate-700',   bg: 'bg-slate-200'  },
-    postponed_by_company:  { label: 'مؤجلة (الشركة)', color: 'text-amber-700',   bg: 'bg-amber-50'   },
-    postponed_by_customer: { label: 'مؤجلة (الزبون)', color: 'text-orange-700',  bg: 'bg-orange-50'  },
-    needs_reschedule:      { label: 'تحتاج إعادة جدولة', color: 'text-yellow-700', bg: 'bg-yellow-50' },
+    scheduled:             { label: FIELD_VISIT_STATUS_LABELS.scheduled,         color: 'text-slate-700',   bg: 'bg-slate-100'  },
+    in_progress:           { label: FIELD_VISIT_STATUS_LABELS.in_progress,          color: 'text-blue-700',    bg: 'bg-blue-50'    },
+    ended:                 { label: FIELD_VISIT_STATUS_LABELS.ended, color: 'text-amber-700',   bg: 'bg-amber-50'   },
+    completed:             { label: FIELD_VISIT_STATUS_LABELS.completed,         color: 'text-emerald-700', bg: 'bg-emerald-50' },
+    not_completed:         { label: FIELD_VISIT_STATUS_LABELS.not_completed,         color: 'text-rose-700',    bg: 'bg-rose-50'    },
+    cancelled:             { label: FIELD_VISIT_STATUS_LABELS.cancelled,          color: 'text-slate-500',   bg: 'bg-slate-100'  },
+    closed:                { label: FIELD_VISIT_STATUS_LABELS.closed, color: 'text-slate-700',   bg: 'bg-slate-200'  },
+    postponed_by_company:  { label: FIELD_VISIT_STATUS_LABELS.postponed_by_company, color: 'text-amber-700',   bg: 'bg-amber-50'   },
+    postponed_by_customer: { label: FIELD_VISIT_STATUS_LABELS.postponed_by_customer, color: 'text-orange-700',  bg: 'bg-orange-50'  },
+    needs_reschedule:      { label: FIELD_VISIT_STATUS_LABELS.needs_reschedule, color: 'text-yellow-700', bg: 'bg-yellow-50' },
 };
 
 // VDP §1: who answered the booking call
@@ -409,7 +410,7 @@ export default function VisitDetailPage() {
         );
     }
 
-    const status = STATUS_LABELS[visit.status] ?? { label: visit.status, color: 'text-slate-700', bg: 'bg-slate-100' };
+    const status = STATUS_LABELS[visit.status] ?? { label: labelOf({}, visit.status), color: 'text-slate-700', bg: 'bg-slate-100' };
     const geo = visit.geo;
     const tasks: any[] = visit.tasks ?? [];
     const station: any[] = visit.station ?? [];
@@ -454,7 +455,7 @@ export default function VisitDetailPage() {
     ].filter(Boolean).join(' · ') || '—';
 
     const answeredByLabel = visit.answered_by
-        ? (ANSWERED_BY_LABELS[visit.answered_by] ?? visit.answered_by)
+        ? (labelOf(ANSWERED_BY_LABELS, visit.answered_by))
         : null;
 
     const gpsHref = gps?.lat && gps?.lng ? `https://www.google.com/maps?q=${gps.lat},${gps.lng}` : null;
@@ -538,7 +539,7 @@ export default function VisitDetailPage() {
                         {visit.scheduled_date && <span className="text-xs text-slate-400">{formatDate(visit.scheduled_date)}</span>}
                         {visit.origin_type && (
                             <span className="text-xs text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                {ORIGIN_LABELS[visit.origin_type] ?? visit.origin_type}
+                                {labelOf(ORIGIN_LABELS, visit.origin_type)}
                             </span>
                         )}
                     </div>
@@ -785,7 +786,7 @@ export default function VisitDetailPage() {
                     {tasks.length === 0 && <p className="text-sm text-slate-400 text-center py-4">لا توجد مهام مرتبطة بهذه الزيارة</p>}
                     <div className="space-y-3">
                         {tasks.map((task: any) => {
-                            const ts = TASK_STATUS_LABELS[task.status] ?? { label: task.status, color: 'text-slate-500', bg: 'bg-slate-100' };
+                            const ts = TASK_STATUS_LABELS[task.status] ?? { label: labelOf({}, task.status), color: 'text-slate-500', bg: 'bg-slate-100' };
                             const hasResult = task.result_id != null;
                             // DEC-004 D15: task results may be recorded while the visit is
                             // `in_progress` (during the field work) and remain editable

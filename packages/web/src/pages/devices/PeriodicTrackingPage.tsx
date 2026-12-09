@@ -1,5 +1,6 @@
 // DEC-031 — متابعة الصيانة الدورية للأجهزة: سطر لكل جهاز، حالة دوريته الحالية،
 // والعدّادات المجمّدة للدوريات المنفذة.
+import { labelOf } from '@golden-crm/shared';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import {
     CalendarClock, Eye, Loader2, Search, SlidersHorizontal, ChevronDown, X, XCircle,
@@ -215,7 +216,7 @@ export default function PeriodicTrackingPage() {
                     </button>
                     <span className="block text-xs text-slate-500">الاستحقاق الأصلي: {formatDate(r.originalDueDate)}</span>
                     {r.currentTaskStatus && (
-                        <span className="block text-[11px] text-slate-400">{TASK_STATUS_LABEL[r.currentTaskStatus] ?? r.currentTaskStatus}</span>
+                        <span className="block text-[11px] text-slate-400">{labelOf(TASK_STATUS_LABEL, r.currentTaskStatus)}</span>
                     )}
                 </div>
             ) : <span className="text-xs text-slate-400">—</span>,

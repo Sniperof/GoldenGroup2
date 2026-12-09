@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FileText, Loader2, Plus, Save } from 'lucide-react';
 
@@ -108,7 +109,7 @@ export function ServiceAgreementsSection({ device, onChanged }: Props) {
       key: 'status',
       label: 'الحالة',
       render: (agreement) => {
-        const status = STATUS_LABEL[agreement.status] ?? { label: agreement.status, cls: 'bg-slate-100 text-slate-600' };
+        const status = STATUS_LABEL[agreement.status] ?? { label: labelOf({}, agreement.status), cls: 'bg-slate-100 text-slate-600' };
         return <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${status.cls}`}>{status.label}</span>;
       },
     },

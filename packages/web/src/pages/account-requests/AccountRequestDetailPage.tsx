@@ -8,6 +8,7 @@
 // Contract §3: request-info / resume-review are fully dropped (migration 383
 // returned any parked rows to in_review).
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
 import { confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
@@ -221,7 +222,7 @@ export default function AccountRequestDetailPage() {
             <div className="bg-green-50 border border-green-200 rounded p-3 mb-3 text-sm text-green-800 flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4" />
               تم اعتماد الربط وتفعيل الحساب — الزبون #{r.beneficiary_client_id}
-              {r.triage_outcome && ` · ${OUTCOME_LABELS[r.triage_outcome] ?? r.triage_outcome}`}
+              {r.triage_outcome && ` · ${labelOf(OUTCOME_LABELS, r.triage_outcome)}`}
             </div>
           )}
           {r.status === 'rejected' && (
@@ -271,7 +272,7 @@ export default function AccountRequestDetailPage() {
             <div className="bg-amber-50 border border-amber-300 rounded p-3 mb-3 text-sm text-amber-900 flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
               <div>
-                <div className="font-bold">حالة تغطية العنوان: {BRANCH_RESOLUTION_LABELS[r.branch_resolution_status] ?? r.branch_resolution_status}</div>
+                <div className="font-bold">حالة تغطية العنوان: {labelOf(BRANCH_RESOLUTION_LABELS, r.branch_resolution_status)}</div>
                 <div className="mt-1">يمكن اعتماد الحساب وتفعيله، لكن هذا العنوان حالياً خارج تغطية الفروع أو يحتاج مراجعة.</div>
                 {r.branch_resolution_reason && <div className="mt-1 text-xs text-amber-800">{r.branch_resolution_reason}</div>}
               </div>

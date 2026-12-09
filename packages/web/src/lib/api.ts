@@ -710,6 +710,18 @@ export interface PlanningDashboardFilters {
   attemptsMin?: number;
   phoneState?: 'VALID' | 'MISSING';
   exclusionLayers?: Array<PlanningExclusionLayer | 'NONE'>;
+  /** Outcome code of the contact's latest call; 'NONE' = no call yet. */
+  lastCallOutcomes?: string[];
+}
+
+export interface PlanningContactCall {
+  id: string;
+  outcome: string;
+  notes: string | null;
+  calledAt: string | null;
+  calledByName: string | null;
+  contactLabel: string | null;
+  contactNumber: string | null;
 }
 
 export type PlanningCurationSelector =
@@ -761,6 +773,8 @@ export interface PlanningCurationRow {
   workLocationName: string | null;
   lifecycleStatus: 'ready' | 'queued' | 'in_call_list' | 'contacted' | 'closed';
   contactTarget: { id: number; status: string; closingReason: string | null; attemptCount: number } | null;
+  lastCall: PlanningContactCall | null;
+  callHistory?: PlanningContactCall[];
   listState: { generated: boolean; itemCount: number; committedTaskCount: number };
   contactBlocks: { doNotContact: boolean; cooldownUntil: string | null };
   counts: { totalTasks: number; matchingTasks: number; actionableTasks: number };
@@ -797,6 +811,7 @@ export interface PlanningCurationDashboardResponse {
     taskTypes: Array<{ value: string; label: string; count: number }>;
     taskFamilies: Array<{ value: string; label: string; count: number }>;
     priorities: Array<{ value: string; label: string; count: number }>;
+    lastCallOutcomes?: Array<{ value: string; label: string; count: number }>;
   };
   queryFingerprint: string;
   cycle: PlanningDayCycle;
@@ -1965,11 +1980,9 @@ export const api = {
     getPrices: (id: number) => request<any[]>(`/spare-parts/${id}/prices`),
     createPrice: (id: number, data: any) => request<any>(`/spare-parts/${id}/prices`, { method: 'POST', body: JSON.stringify(data) }),
   },
-  maintenanceRequests: {
-    list: () => request<any[]>('/maintenance-requests'),
-    create: (data: any) => request<any>('/maintenance-requests', { method: 'POST', body: JSON.stringify(data) }),
-    update: (id: number, data: any) => request<any>(`/maintenance-requests/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
-  },
+  // maintenanceRequests removed 2026-12-09: the legacy /maintenance-requests API
+  // is retired (410). Maintenance goes through service requests and
+  // emergency-maintenance tasks.
   emergencyResult: {
     get:          (taskId: number)            => request<any>(`/emergency-result/${taskId}`),
     savePreState: (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/pre-state`, context),  { method: 'PUT', body: JSON.stringify(data) }),
@@ -2690,6 +2703,10 @@ export const api = {
     clientDetails: (taskListId: string, itemId: string) => request<any>(
       `/telemarketing/task-lists/${encodeURIComponent(taskListId)}/items/${encodeURIComponent(itemId)}/client-details`,
     ),
+    /** The clients of one contact list (cards + details) — never the branch roster. */
+    taskListClients: (taskListId: string) => request<any[]>(
+      `/telemarketing/task-lists/${encodeURIComponent(taskListId)}/clients`,
+    ),
     // DEC-009 لبنة 8 — the blind DELETE+re-INSERT upsert path was removed; the live
     // flow uses generateTaskListFromPlan (idempotent merge that preserves call progress).
     generateTaskListFromPlan: (data: { date: string; teamKey: string }) => request<any>('/telemarketing/task-lists/generate-from-plan', { method: 'POST', body: JSON.stringify(data) }),
@@ -2708,6 +2725,11 @@ export const api = {
         items: any[];
       }>(`/telemarketing/customer/${customerId}/all-targets-today${qs}`);
     },
+    /** Batch form of customerTargetsToday: one request for a whole board. */
+    customersTargetsToday: (customerIds: number[], date: string) => request<{
+      date: string;
+      itemsByCustomer: Record<string, any[]>;
+    }>(`/telemarketing/customers/all-targets-today?ids=${customerIds.join(',')}&date=${encodeURIComponent(date)}`),
     // createAppointment removed 2026-06-10 (Phase 1.2) — backend endpoint
     // POST /telemarketing/appointments returns 410 Gone. All callers now go
     // through bookVisit below per DEC-003 D2.

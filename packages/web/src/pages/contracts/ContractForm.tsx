@@ -17,7 +17,7 @@ import type { VisitContractCreationContext } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import { useCurrentUsdRate } from '../../hooks/useCurrentUsdRate';
-import { usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
 import MapPicker from '../../components/MapPicker';
 import GeoSmartSearch, { buildPath as buildGeoPath, pathToSelection as geoPathToSelection, isInstallationGeoSelected, deepestGeoId } from '../../components/GeoSmartSearch';
 import type { GeoSelection } from '../../components/GeoSmartSearch';
@@ -1182,7 +1182,7 @@ export default function ContractForm() {
             mtn_cash: 'MTN كاش', alharam: 'الهرم', bank_transfer: 'حوالة بنكية',
             barter: 'مقايضة',
         };
-        return labels[m] ?? m;
+        return labelOf(labels, m);
     };
     // Owner decision 2026-11-17: a USD down payment converts at the CONTRACT's
     // rate — the snapshot once the schedule is confirmed, else today's central
