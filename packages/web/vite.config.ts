@@ -9,11 +9,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // Shared proxy: forward API/tRPC/uploads/media to the Express backend on 3000.
 // Reused by both the dev server and `vite preview` (production-bundle preview,
 // used for reliable phone viewing over a tunnel where the dev HMR client fails).
+// API_PROXY_TARGET lets a second local stack (e.g. an API on a staging DB) run beside the default one.
+const apiTarget = process.env.API_PROXY_TARGET || 'http://localhost:3000'
 const apiProxy = {
-    '/api': { target: 'http://localhost:3000', changeOrigin: true },
-    '/trpc': { target: 'http://localhost:3000', changeOrigin: true },
-    '/uploads': { target: 'http://localhost:3000', changeOrigin: true },
-    '/m': { target: 'http://localhost:3000', changeOrigin: true },
+    '/api': { target: apiTarget, changeOrigin: true },
+    '/trpc': { target: apiTarget, changeOrigin: true },
+    '/uploads': { target: apiTarget, changeOrigin: true },
+    '/m': { target: apiTarget, changeOrigin: true },
 }
 
 export default defineConfig({
