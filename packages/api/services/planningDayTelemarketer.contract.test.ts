@@ -21,8 +21,14 @@ test('telemarketing snapshot exposes closed plan and contact target state', () =
   assert.match(route, /contactTargetStatus: row\.contactTargetStatus \?\? null/);
 });
 
-test('telemarketer workspace refreshes and becomes read-only when the plan ends', () => {
-  assert.match(workspace, /window\.setInterval\(refreshSnapshot, 30_000\)/);
+test('telemarketer workspace refreshes manually and becomes read-only when the plan ends', () => {
+  // No automatic refresh: the page reloads only through «تحديث البيانات»,
+  // and a plan ended meanwhile is rejected by the server and worded clearly.
+  assert.doesNotMatch(workspace, /setInterval\(/);
+  assert.doesNotMatch(workspace, /addEventListener\('visibilitychange'/);
+  assert.match(workspace, /onClick=\{\(\) => void refreshNow\(\)\}/);
+  assert.match(workspace, /تحديث البيانات/);
+  assert.match(workspace, /code === 'PLANNING_DAY_CLOSED'/);
   assert.match(workspace, /activeTaskList\?\.status === 'closed'/);
   assert.match(workspace, /cg\.contactTargetStatus === 'closed'/);
   assert.match(workspace, /انتهت خطة هذا الفريق/);
