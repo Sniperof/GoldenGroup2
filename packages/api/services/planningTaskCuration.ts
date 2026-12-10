@@ -51,6 +51,11 @@ export type PlanningDashboardFilters = {
   exclusionLayers?: Array<PlanningExclusionLayer | 'NONE'>;
   /** Outcome code of the contact's latest call; 'NONE' = no call yet. */
   lastCallOutcomes?: string[];
+  /**
+   * DEC-031: periodic tasks whose live commitment state is one of these. Only
+   * honoured for a user holding the tracking permission on the branch.
+   */
+  periodicCommitmentStates?: OpenPeriodicCommitmentState[];
 };
 
 /** One telemarketing call on a contact target (telemarketing_call_logs). */
@@ -89,6 +94,8 @@ export type PlanningContactTask = {
   createdAt: string;
   attemptCount: number;
   matchesTaskFilters: boolean;
+  /** DEC-031 live state of an open periodic task; null otherwise or without the tracking permission. */
+  periodicCommitmentState: OpenPeriodicCommitmentState | null;
   assignment: {
     teamKey: string | null;
     date: string | null;
@@ -120,6 +127,11 @@ export type PlanningContactRow = {
   ownerLabel: string;
   workLocationGeoUnitId: number | null;
   workLocationName: string | null;
+  /**
+   * Client-address decision 4: the row is a committed artifact frozen at
+   * workLocation*, and the client's current place differs. null otherwise.
+   */
+  addressChange: { currentGeoUnitId: number | null; currentName: string | null } | null;
   lifecycleStatus: PlanningLifecycleStatus;
   contactTarget: {
     id: number;
@@ -184,6 +196,8 @@ export type PlanningDashboardResponse = {
     taskFamilies: Array<{ value: string; label: string; count: number }>;
     priorities: Array<{ value: string; label: string; count: number }>;
     lastCallOutcomes: Array<{ value: string; label: string; count: number }>;
+    /** DEC-031: contacts with ≥1 open periodic task per state; [] without the tracking permission. */
+    periodicCommitment: Array<{ value: OpenPeriodicCommitmentState; label: string; count: number }>;
   };
   queryFingerprint: string;
 };
@@ -249,7 +263,12 @@ export class PlanningCurationError extends Error {
   }
 }
 
-import { EMERGENCY_TEAM_TYPE, findTeam, loadScheduledTeams } from './daySchedule.js';
+import { findTeam, loadResolvedTeam, loadScheduledTeams, teamDisplayLabel } from './daySchedule.js';
+import {
+  loadOpenPeriodicTaskStates,
+  PERIODIC_TRACKING_PERMISSION,
+  type OpenPeriodicCommitmentState,
+} from './periodicCommitmentLabels.js';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TEAM_RE = /^(team|solo)_\d+$/;
 const EXCLUDABLE_STATES = new Set(['open', 'needs_follow_up', 'assigned']);
@@ -266,33 +285,21 @@ const CURATION_TOKEN_AUDIENCE = 'planning-curation-apply';
 const CURATION_TOKEN_ISSUER = 'golden-crm-planning';
 const DASHBOARD_SCOPE_TASK_LIMIT = 20_000;
 
-export function resolvePlanningTeamLabel(
-  teamKey: string,
-  snapshot: Record<string, unknown>,
-): string {
-  const explicitLabel = typeof snapshot.teamLabel === 'string'
-    ? snapshot.teamLabel.trim()
-    : '';
-  if (explicitLabel) return explicitLabel;
-
-  // DEC-026: the snapshot carries the team type; older ones only the key.
-  const isEmergencyTeam = typeof snapshot.teamType === 'string'
-    ? snapshot.teamType === EMERGENCY_TEAM_TYPE
-    : teamKey.startsWith('solo_');
-  const responsibleName = isEmergencyTeam
-    ? snapshot.technicianName
-    : snapshot.supervisorName;
-  if (typeof responsibleName === 'string' && responsibleName.trim()) {
-    return isEmergencyTeam
-      ? `طوارئ: ${responsibleName.trim()}`
-      : `فريق ${responsibleName.trim()}`;
+/**
+ * The screen's team name — the same one the day schedule and plan overview
+ * show (teamDisplayLabel: «فريق فلان» / «طوارئ: فلان» / «<النوع>: فلان»).
+ * Kept out of the team snapshot, which stays identity-only (teamIdentity,
+ * query fingerprint).
+ */
+async function loadPlanningTeamLabel(db: Queryable, date: string, teamKey: string): Promise<string> {
+  const team = await loadResolvedTeam(db as any, date, teamKey);
+  if (!team) return teamDisplayLabel({ key: teamKey, teamType: '' }, null);
+  let leadName: string | null = null;
+  if (team.leadEmployeeId != null) {
+    const { rows } = await db.query('SELECT name FROM employees WHERE id = $1', [team.leadEmployeeId]);
+    leadName = typeof rows[0]?.name === 'string' ? rows[0].name : null;
   }
-
-  const index = Number(teamKey.split('_')[1]);
-  const displayNumber = Number.isInteger(index) ? index + 1 : null;
-  return isEmergencyTeam
-    ? `فريق طوارئ${displayNumber == null ? '' : ` رقم ${displayNumber}`}`
-    : `الفريق${displayNumber == null ? '' : ` رقم ${displayNumber}`}`;
+  return teamDisplayLabel(team, leadName, team.type?.name);
 }
 
 function uniquePositiveIntegers(values: unknown): number[] {
@@ -339,6 +346,8 @@ export function normalizePlanningDashboardFilters(
     .filter(value => ['ready', 'queued', 'in_call_list', 'contacted', 'closed'].includes(value)) as PlanningLifecycleStatus[];
   const exclusionLayers = uniqueStrings(filters.exclusionLayers)
     .filter(value => ['TEAM_DAY', 'ALL_TEAMS_DAY', 'CLIENT_DO_NOT_CONTACT', 'NONE'].includes(value)) as Array<PlanningExclusionLayer | 'NONE'>;
+  const periodicCommitmentStates = uniqueStrings(filters.periodicCommitmentStates)
+    .filter(value => ['neutral', 'within', 'outside'].includes(value)) as OpenPeriodicCommitmentState[];
 
   return {
     ...(q ? { q } : {}),
@@ -380,6 +389,7 @@ export function normalizePlanningDashboardFilters(
     ...(phoneState ? { phoneState } : {}),
     ...(exclusionLayers.length ? { exclusionLayers } : {}),
     ...(lastCallOutcomes.length ? { lastCallOutcomes } : {}),
+    ...(periodicCommitmentStates.length ? { periodicCommitmentStates } : {}),
   };
 }
 
@@ -531,6 +541,7 @@ function makeTask(
     createdAt: task.createdAt,
     attemptCount: task.attemptCount,
     matchesTaskFilters: true,
+    periodicCommitmentState: null,
     assignment: {
       teamKey: task.assignedTeamKey,
       date: task.assignedForDate,
@@ -668,6 +679,21 @@ function toContactCall(row: any): PlanningContactCall {
   };
 }
 
+const PERIODIC_COMMITMENT_FACET: Array<{ value: OpenPeriodicCommitmentState; label: string }> = [
+  { value: 'outside', label: 'خارج الالتزام' },
+  { value: 'within', label: 'ضمن الالتزام' },
+  { value: 'neutral', label: 'حيادي' },
+];
+
+/** Contacts holding at least one open periodic task in each state. */
+function periodicCommitmentFacet(rows: PlanningContactRow[]) {
+  return PERIODIC_COMMITMENT_FACET.map(({ value, label }) => ({
+    value,
+    label,
+    count: rows.filter(row => row.tasks.some(task => task.periodicCommitmentState === value)).length,
+  }));
+}
+
 function lastCallOutcomeFacet(rows: PlanningContactRow[]) {
   const counts = new Map<string, number>();
   for (const row of rows) {
@@ -719,6 +745,7 @@ function matchesTaskFilters(
   filters: PlanningDashboardFilters,
   date: string,
   contextSearchMatch: boolean,
+  periodicCommitmentState: OpenPeriodicCommitmentState | null,
 ): boolean {
   const q = filters.q?.toLocaleLowerCase('ar');
   if (q && !contextSearchMatch) {
@@ -738,6 +765,11 @@ function matchesTaskFilters(
   if (filters.priorities?.length && !filters.priorities.includes(task.priority ?? '')) return false;
   if (filters.attemptsMin != null && task.attemptCount < filters.attemptsMin) return false;
   if (filters.dueState && dueState(task, date) !== filters.dueState) return false;
+  // DEC-031: only open periodic tasks carry a state; any other task fails the filter.
+  if (
+    filters.periodicCommitmentStates?.length
+    && (periodicCommitmentState == null || !filters.periodicCommitmentStates.includes(periodicCommitmentState))
+  ) return false;
   return true;
 }
 
@@ -760,14 +792,35 @@ function sortRows(
   rows: PlanningContactRow[],
   sortBy: string,
   sortDir: 'asc' | 'desc',
+  stationOrder: number[] = [],
 ): PlanningContactRow[] {
   const direction = sortDir === 'desc' ? -1 : 1;
+
+  // Station sort follows the work scope's own order (route start → end, in the
+  // assignment's direction, then extra zones), not the station name. Stations
+  // outside the scope (committed rows whose station left it, or no location)
+  // stay last in both directions; ties keep the client-name order.
+  if (sortBy === 'station') {
+    const position = new Map(stationOrder.map((geoUnitId, index) => [geoUnitId, index]));
+    const rank = (row: PlanningContactRow) =>
+      (row.workLocationGeoUnitId != null ? position.get(row.workLocationGeoUnitId) : undefined);
+    return [...rows].sort((left, right) => {
+      const a = rank(left);
+      const b = rank(right);
+      if (a !== b) {
+        if (a == null) return 1;
+        if (b == null) return -1;
+        return (a - b) * direction;
+      }
+      return left.clientName.localeCompare(right.clientName, 'ar', { numeric: true });
+    });
+  }
+
   const value = (row: PlanningContactRow): string | number => {
     if (sortBy === 'taskCount') return row.counts.totalTasks;
     if (sortBy === 'attemptCount') {
       return row.tasks.reduce((sum, task) => sum + task.attemptCount, 0);
     }
-    if (sortBy === 'station') return row.workLocationName ?? '';
     if (sortBy === 'status') return row.lifecycleStatus;
     if (sortBy === 'clientId') return row.clientId;
     return row.clientName;
@@ -805,7 +858,7 @@ async function buildDashboard(params: {
   await assertPlanningSubject(authContext, date, teamKey, branchId, db);
   const filters = normalizePlanningDashboardFilters(params.filters);
 
-  const [{ rows: listRows }, scope, teamSnapshot] = await Promise.all([
+  const [{ rows: listRows }, scope, teamSnapshot, teamLabel] = await Promise.all([
     db.query(
       `SELECT id, created_at AS "createdAt"
          FROM telemarketing_task_lists
@@ -827,6 +880,7 @@ async function buildDashboard(params: {
       db,
     }),
     loadTeamSnapshot(db, date, teamKey),
+    loadPlanningTeamLabel(db, date, teamKey),
   ]);
   if (scope.tasks.length > DASHBOARD_SCOPE_TASK_LIMIT) {
     throw new PlanningCurationError(
@@ -846,6 +900,18 @@ async function buildDashboard(params: {
     if (!tasksByContext.has(key)) tasksByContext.set(key, []);
     tasksByContext.get(key)!.push(task);
   }
+
+  // DEC-031 (D9): the periodic commitment state is shown and filtered only for
+  // a holder of the tracking permission on this branch; otherwise the filter is
+  // dropped so it cannot reveal the state.
+  const canSeeCommitment = authorize(authContext, { permission: PERIODIC_TRACKING_PERMISSION, branchId }).allowed;
+  if (!canSeeCommitment) delete filters.periodicCommitmentStates;
+  const commitmentByTask = canSeeCommitment
+    ? await loadOpenPeriodicTaskStates(
+      scope.tasks.filter(task => task.taskType === 'periodic_maintenance').map(task => Number(task.openTaskId)),
+      db,
+    )
+    : new Map<number, OpenPeriodicCommitmentState>();
 
   const clientIds = Array.from(new Set(scope.tasks.map(task => Number(task.clientId))));
   const targetByContext = await loadContactTargetMeta(
@@ -880,7 +946,10 @@ async function buildDashboard(params: {
 
     const tasks = contextTasks.map(task => {
       const mapped = makeTask(task, date);
-      mapped.matchesTaskFilters = matchesTaskFilters(task, filters, date, contextSearchMatch);
+      mapped.periodicCommitmentState = commitmentByTask.get(Number(task.openTaskId)) ?? null;
+      mapped.matchesTaskFilters = matchesTaskFilters(
+        task, filters, date, contextSearchMatch, mapped.periodicCommitmentState,
+      );
       return mapped;
     });
     const activeCooldown = isCooldownActive(first.clientCooldownUntil, date)
@@ -896,6 +965,12 @@ async function buildDashboard(params: {
       ownerLabel: first.ownerLabel,
       workLocationGeoUnitId: first.effectiveZoneId,
       workLocationName: first.effectiveZoneName ?? first.clientNeighborhood,
+      addressChange: (() => {
+        const moved = contextTasks.find(task => task.committedArtifact
+          && task.currentZoneId != null
+          && task.currentZoneId !== task.effectiveZoneId);
+        return moved ? { currentGeoUnitId: moved.currentZoneId, currentName: moved.currentZoneName } : null;
+      })(),
       lifecycleStatus,
       contactTarget: target
         ? {
@@ -955,7 +1030,7 @@ async function buildDashboard(params: {
     filteredRows.push(row);
   }
 
-  const sortedRows = sortRows(filteredRows, sortBy, sortDir);
+  const sortedRows = sortRows(filteredRows, sortBy, sortDir, scope.zoneIds);
   const queryFingerprint = hashValue({
     branchId,
     date,
@@ -1004,7 +1079,7 @@ async function buildDashboard(params: {
   return {
     date,
     teamKey,
-    teamLabel: resolvePlanningTeamLabel(teamKey, teamSnapshot),
+    teamLabel,
     planState,
     generatedAt,
     allRows,
@@ -1063,6 +1138,7 @@ async function buildDashboard(params: {
         .map(([value, rows]) => ({ value, label: value, count: rows.size }))
         .sort((a, b) => a.label.localeCompare(b.label, 'ar')),
       lastCallOutcomes: lastCallOutcomeFacet(allRows),
+      periodicCommitment: canSeeCommitment ? periodicCommitmentFacet(allRows) : [],
     },
     queryFingerprint,
   };

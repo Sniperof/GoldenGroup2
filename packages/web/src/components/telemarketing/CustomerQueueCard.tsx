@@ -14,6 +14,8 @@ export interface QueueCardAttrs {
     /** Raw rating: Committed / NotCommitted / Undefined */
     rating?: string | null;
     stationLabel?: string | null;
+    /** The client's current address is outside the team's route for the day. */
+    outsideRoute?: boolean;
     taskCount: number;
 }
 
@@ -134,6 +136,14 @@ export default function CustomerQueueCard({ attrs, status, isActive, otherTeamsC
                                 <span className="truncate">{attrs.stationLabel}</span>
                             </span>
                         </>
+                    )}
+                    {attrs.outsideRoute && (
+                        <span
+                            className="rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-700"
+                            title="تغيّر عنوان الزبون بعد توليد القائمة، وعنوانه الحالي خارج مسار الفريق لهذا اليوم"
+                        >
+                            تغيّر العنوان — خارج مسار الفريق
+                        </span>
                     )}
                     {rating && (
                         <span className={`inline-flex items-center gap-0.5 ${rating.committed ? 'text-emerald-600' : 'text-amber-600'}`}>

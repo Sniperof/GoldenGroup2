@@ -76,6 +76,9 @@ interface CustomerGroup {
     mobile: string;
     addressText: string;
     geoUnitId: number | null;
+    /** Where the team goes NOW (client's current address / device installation). */
+    currentGeoUnitId: number | null;
+    currentAddressText: string | null;
     contactTargetId: number | undefined;
     contactTargetStatus?: string | null;
     contactTargetClosingReason?: string | null;
@@ -106,6 +109,8 @@ interface CrossTeamTarget {
     closedAt: string | null;
     workLocationGeoUnitId: number | null;
     workLocationName: string | null;
+    /** Client's current place when it differs from the saved workLocation (decision 4). */
+    currentWorkLocationName?: string | null;
     lockedByHrUserId: number | null;
     lockedByHrUserName: string | null;
     firstContactedByHrUserName: string | null;
@@ -137,6 +142,8 @@ function groupByCustomer(items: TaskListItem[]): CustomerGroup[] {
                 mobile: item.mobile,
                 addressText: item.addressText,
                 geoUnitId: item.geoUnitId,
+                currentGeoUnitId: item.currentGeoUnitId ?? null,
+                currentAddressText: item.currentAddressText ?? null,
                 contactTargetId: item.contactTargetId,
                 contactTargetStatus: item.contactTargetStatus ?? null,
                 contactTargetClosingReason: item.contactTargetClosingReason ?? null,
@@ -161,6 +168,7 @@ function groupByCustomer(items: TaskListItem[]): CustomerGroup[] {
                 openTaskStatus: item.openTaskStatus,
                 openTaskExpectedDate: item.openTaskExpectedDate ?? null,
                 openTaskExpectedTime: item.openTaskExpectedTime ?? null,
+                periodicCommitmentState: item.periodicCommitmentState ?? null,
             });
         }
         // Status: booked > called > pending
@@ -314,6 +322,7 @@ export default function TelemarketerWorkspace() {
     const [taskTypeFilter, setTaskTypeFilter] = useState('');
     const [classificationFilter, setClassificationFilter] = useState<string[]>([]);
     const [ratingFilter, setRatingFilter] = useState<string[]>([]);
+    const [periodicStateFilter, setPeriodicStateFilter] = useState<string[]>([]);
     const [queueSortMode, setQueueSortMode] = useState<QueueSortMode>('station');
     const [filtersOpen, setFiltersOpen] = useState(false);
     const appointmentDate = date;
@@ -418,12 +427,11 @@ export default function TelemarketerWorkspace() {
     // Group task list items by customer — each customer appears exactly once.
     const customerGroups = useMemo((): CustomerGroup[] => {
         const raw = activeTaskList?.items || [];
-        const groups = groupByCustomer(raw);
-        return groups.sort((a, b) => {
-            if (a.status === 'pending' && b.status !== 'pending') return -1;
-            if (a.status !== 'pending' && b.status === 'pending') return 1;
-            return 0;
-        });
+        // Keep the list's own (route) order whatever the call outcome: a called or
+        // booked customer must not sink below the uncalled ones, so the caller can
+        // see which customer to retry and which station is fully done. The status
+        // tabs and the «حالة جهة الاتصال» sort separate them when wanted.
+        return groupByCustomer(raw);
     }, [activeTaskList]);
 
     const teamAppointments = useMemo(() => getAppointmentsForTeamDate(selectedTeamKey, appointmentDate), [getAppointmentsForTeamDate, selectedTeamKey, appointmentDate, appointments]);
@@ -536,7 +544,10 @@ export default function TelemarketerWorkspace() {
         attrs: QueueCardAttrs;
         referrerName: string;
         stationId: number | null;
+        /** The saved station the card was generated at — its place in the route. */
+        routeStationLabel: string | null;
         taskTypes: string[];
+        periodicStates: string[];
         lastOutcome: string;
         classKey: 'FOP' | 'OP' | 'LEAD' | null;
         ratingKey: string | null;
@@ -554,10 +565,22 @@ export default function TelemarketerWorkspace() {
                     ? [cand.firstName, cand.lastName].filter(Boolean).join(' ') || cg.name
                     : cg.name;
             const referrerName = (client?.referrerName || cand?.referralNameSnapshot || '').trim();
+            // Client-address decision 1: the card keeps its place in the route by
+            // the saved station, but shows where the team goes now, and warns when
+            // that place is outside the team's route for the day.
             const stationId = cg.geoUnitId ?? null;
-            const stationLabel = stationId != null
+            const routeStationLabel = stationId != null
                 ? (geoUnitsById.get(stationId)?.name || cg.addressText || null)
                 : (cg.addressText || null);
+            const currentId = cg.currentGeoUnitId ?? null;
+            const stationLabel = currentId != null
+                ? (geoUnitsById.get(currentId)?.name || routeStationLabel)
+                : routeStationLabel;
+            const routeZones = activeTaskList?.stationOrder ?? [];
+            const outsideRoute = currentId != null
+                && currentId !== stationId
+                && routeZones.length > 0
+                && !routeZones.includes(currentId);
             const classification =
                 client?.candidateStatus === 'OP' || client?.candidateStatus === 'FOP' || client?.candidateStatus === 'LEAD'
                     ? client.candidateStatus
@@ -577,11 +600,14 @@ export default function TelemarketerWorkspace() {
                     classification,
                     rating: client?.rating ?? null,
                     stationLabel,
+                    outsideRoute,
                     taskCount: cg.openTasks.length,
                 },
                 referrerName,
                 stationId,
+                routeStationLabel,
                 taskTypes: cg.openTasks.map(t => t.openTaskType || '').filter(Boolean),
+                periodicStates: cg.openTasks.map(t => t.periodicCommitmentState || '').filter(Boolean),
                 lastOutcome: latestOutcomeByEntity.get(`${cg.entityType}:${cg.entityId}`)?.outcome || '',
                 classKey,
                 ratingKey,
@@ -589,7 +615,7 @@ export default function TelemarketerWorkspace() {
             });
         });
         return m;
-    }, [customerGroups, clientsById, candidatesById, geoUnitsById, latestOutcomeByEntity]);
+    }, [customerGroups, clientsById, candidatesById, geoUnitsById, latestOutcomeByEntity, activeTaskList?.stationOrder]);
 
     const referrerOptions = useMemo<FilterOption[]>(() => {
         const s = new Set<string>();
@@ -598,7 +624,7 @@ export default function TelemarketerWorkspace() {
     }, [cardData]);
     const stationOptions = useMemo<FilterOption[]>(() => {
         const m = new Map<string, string>();
-        cardData.forEach(d => { if (d.stationId != null) m.set(String(d.stationId), d.attrs.stationLabel || String(d.stationId)); });
+        cardData.forEach(d => { if (d.stationId != null) m.set(String(d.stationId), d.routeStationLabel || String(d.stationId)); });
         return Array.from(m.entries())
             .sort((a, b) => a[1].localeCompare(b[1], 'ar'))
             .map(([value, label], i) => ({ value, label: `محطة ${i + 1} — ${label}` }));
@@ -618,9 +644,21 @@ export default function TelemarketerWorkspace() {
 
     const toggleClassification = useCallback((v: string) => setClassificationFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
     const toggleRating = useCallback((v: string) => setRatingFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
+    const togglePeriodicState = useCallback((v: string) => setPeriodicStateFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
+    // DEC-031: the server sends a state only to holders of the tracking permission,
+    // so no states in the list → no options → the filter stays hidden.
+    const periodicStateOptions = useMemo(() => {
+        const options = [
+            { value: 'outside', label: 'خارج الالتزام' },
+            { value: 'within', label: 'ضمن الالتزام' },
+            { value: 'neutral', label: 'حيادي' },
+        ].map(o => ({ ...o, count: [...cardData.values()].filter(d => d.periodicStates.includes(o.value)).length }));
+        return options.some(o => o.count > 0) ? options : [];
+    }, [cardData]);
     const clearAllFilters = useCallback(() => {
         setReferrerFilter(''); setStationFilter(''); setLastOutcomeFilter('');
         setTaskTypeFilter(''); setClassificationFilter([]); setRatingFilter([]);
+        setPeriodicStateFilter([]);
     }, []);
     const activeChips = useMemo<ActiveChip[]>(() => {
         const chips: ActiveChip[] = [];
@@ -630,8 +668,10 @@ export default function TelemarketerWorkspace() {
         if (taskTypeFilter) chips.push({ key: 'tt', label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskTypeFilter] || taskTypeFilter, onRemove: () => setTaskTypeFilter('') });
         classificationFilter.forEach(v => chips.push({ key: `cl_${v}`, label: v, onRemove: () => toggleClassification(v) }));
         ratingFilter.forEach(v => chips.push({ key: `rt_${v}`, label: v === 'Committed' ? 'ملتزم' : 'غير ملتزم', onRemove: () => toggleRating(v) }));
+        const periodicLabel: Record<string, string> = { outside: 'خارج الالتزام', within: 'ضمن الالتزام', neutral: 'حيادي' };
+        periodicStateFilter.forEach(v => chips.push({ key: `pc_${v}`, label: `دورية: ${periodicLabel[v] || v}`, onRemove: () => togglePeriodicState(v) }));
         return chips;
-    }, [referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, stationOptions, toggleClassification, toggleRating]);
+    }, [referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, periodicStateFilter, stationOptions, toggleClassification, toggleRating, togglePeriodicState]);
 
     const counts = useMemo(() => {
         const cgLogs = (cg: CustomerGroup) =>
@@ -670,6 +710,7 @@ export default function TelemarketerWorkspace() {
             if (taskTypeFilter && !d.taskTypes.includes(taskTypeFilter)) return false;
             if (classificationFilter.length > 0 && !(d.classKey && classificationFilter.includes(d.classKey))) return false;
             if (ratingFilter.length > 0 && !(d.ratingKey && ratingFilter.includes(d.ratingKey))) return false;
+            if (periodicStateFilter.length > 0 && !d.periodicStates.some(s => periodicStateFilter.includes(s))) return false;
             return true;
         });
         // Sort: by work-scope station order, or by contact-target lifecycle stage
@@ -680,14 +721,23 @@ export default function TelemarketerWorkspace() {
         };
         const sorted = [...result];
         if (queueSortMode === 'station') {
-            sorted.sort((a, b) =>
-                (cardData.get(a.key)?.attrs.stationLabel || '').localeCompare(cardData.get(b.key)?.attrs.stationLabel || '', 'ar'));
+            // «ترتيب نطاق العمل»: the route's station order (start → end), not the
+            // station name. Stations outside the scope / no station go last; the
+            // name keeps customers of one station together otherwise.
+            const position = new Map((activeTaskList?.stationOrder ?? []).map((geoUnitId, index) => [geoUnitId, index]));
+            const rank = (cg: CustomerGroup) => {
+                const stationId = cardData.get(cg.key)?.stationId;
+                return stationId != null ? position.get(stationId) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+            };
+            const label = (cg: CustomerGroup) => cardData.get(cg.key)?.routeStationLabel || '';
+            sorted.sort((a, b) => (rank(a) - rank(b)) || label(a).localeCompare(label(b), 'ar'));
         } else {
             sorted.sort((a, b) => stageRank(a) - stageRank(b));
         }
         return sorted;
     }, [customerGroups, statusFilter, searchQuery, callLogs, getCustomerAppointment, cardData,
-        referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, queueSortMode]);
+        referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, periodicStateFilter, queueSortMode,
+        activeTaskList?.stationOrder]);
 
     // Auto-select first customer when list changes.
     useEffect(() => {
@@ -1013,8 +1063,8 @@ export default function TelemarketerWorkspace() {
         if (!selectedCustomer) return '';
         return buildGeoHierarchyLabel({
             geoUnits,
-            neighborhoodId: selectedCustomer.geoUnitId,
-            fallback: selectedCustomer.addressText,
+            neighborhoodId: selectedCustomer.currentGeoUnitId ?? selectedCustomer.geoUnitId,
+            fallback: selectedCustomer.currentAddressText || selectedCustomer.addressText,
         });
     }, [geoUnits, selectedCustomer]);
 
@@ -1236,7 +1286,7 @@ export default function TelemarketerWorkspace() {
                     entityType: selectedCustomer.entityType,
                     entityId: selectedCustomer.entityId,
                     customerName: selectedCustomer.name,
-                    customerAddress: selectedCustomer.addressText,
+                    customerAddress: selectedCustomer.currentAddressText || selectedCustomer.addressText,
                     customerMobile: selectedCustomer.mobile,
                     teamKey: selectedTeamKey,
                     taskListItemId: selectedCustomer.primaryItem.id,
@@ -1340,7 +1390,7 @@ export default function TelemarketerWorkspace() {
             entityType: selectedCustomer.entityType,
             entityId: selectedCustomer.entityId,
             customerName: selectedCustomer.name,
-            customerAddress: selectedCustomer.addressText,
+            customerAddress: selectedCustomer.currentAddressText || selectedCustomer.addressText,
             customerMobile: selectedCustomer.mobile,
             teamKey: selectedTeamKey,
             taskListItemId: selectedCustomer.primaryItem.id,
@@ -1799,6 +1849,7 @@ export default function TelemarketerWorkspace() {
                         taskType={taskTypeFilter} setTaskType={setTaskTypeFilter} taskTypeOptions={taskTypeOptionsFilter}
                         classification={classificationFilter} toggleClassification={toggleClassification}
                         rating={ratingFilter} toggleRating={toggleRating}
+                        periodicStates={periodicStateFilter} togglePeriodicState={togglePeriodicState} periodicStateOptions={periodicStateOptions}
                         sortMode={queueSortMode} setSortMode={setQueueSortMode}
                     />
 
@@ -1995,6 +2046,14 @@ export default function TelemarketerWorkspace() {
                                             <div className="min-w-0">
                                                 <p className="text-[11px] text-slate-400 font-black mb-0.5">العنوان المعتمد للتواصل</p>
                                                 <p className="text-sm text-slate-900 font-black leading-relaxed">{selectedAddressLabel}</p>
+                                                {selectedCustomer && cardData.get(selectedCustomer.key)?.attrs.outsideRoute && (
+                                                    <p className="mt-1 text-xs font-black text-amber-700">
+                                                        تغيّر العنوان — خارج مسار الفريق
+                                                        {cardData.get(selectedCustomer.key)?.routeStationLabel
+                                                            ? ` (كان: ${cardData.get(selectedCustomer.key)?.routeStationLabel})`
+                                                            : ''}
+                                                    </p>
+                                                )}
                                                 {selectedSnapshotMeta.detailedAddress && (
                                                     <p className="text-xs text-slate-500 font-semibold mt-1 leading-relaxed">{selectedSnapshotMeta.detailedAddress}</p>
                                                 )}
@@ -2074,7 +2133,12 @@ export default function TelemarketerWorkspace() {
                                                             </span>
                                                         </div>
                                                         <div className="mt-1 grid grid-cols-2 gap-1 text-xs font-bold text-slate-500">
-                                                            <span className="truncate">الموقع: {target.workLocationName || '-'}</span>
+                                                            <span className="truncate" title={target.currentWorkLocationName ? `تغيّر العنوان: ${target.currentWorkLocationName}` : undefined}>
+                                                                الموقع: {target.workLocationName || '-'}
+                                                                {target.currentWorkLocationName && (
+                                                                    <span className="mr-1 text-amber-700">· تغيّر العنوان: {target.currentWorkLocationName}</span>
+                                                                )}
+                                                            </span>
                                                             <span className="truncate">المهام: {target.taskCount}</span>
                                                             <span className="truncate">آخر نتيجة: {outcomeLabel}</span>
                                                             <span className="truncate">القفل: {target.lockedByHrUserName || '-'}</span>

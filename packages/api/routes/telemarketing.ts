@@ -1,7 +1,15 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { requirePermission } from '../middleware/permission.js';
-import { getPlanningMarketingTargets, getAssignedLeadsForTeam } from '../services/planningMarketingTargets.js';
+import { getPlanningMarketingTargets, getAssignedLeadsForTeam, resolveTeamZoneIds } from '../services/planningMarketingTargets.js';
+import { persistOpenTaskSnapshots } from './openTasks.js';
+import {
+  CURRENT_LOCATION_GEO_SQL,
+  FINISHED_VISIT_STATUSES_SQL,
+  loadCurrentClientLocations,
+  loadCurrentTaskLocations,
+} from '../services/currentTaskLocation.js';
+import { loadOpenPeriodicTaskStates, PERIODIC_TRACKING_PERMISSION } from '../services/periodicCommitmentLabels.js';
 import {
   getCurrentEmployeeId,
   getSystemRoleName,
@@ -710,6 +718,63 @@ const mapTaskListRows = (rows: any[]) => {
   return Array.from(taskLists.values());
 };
 
+// The workspace queue sorts by «ترتيب نطاق العمل»: the team's stations in route
+// order (start → end, in the assignment's direction, then extra zones) — the
+// same zone list the planning work scope uses. [] when the day has no route.
+const withStationOrder = (taskLists: any[]) => Promise.all(taskLists.map(async list => ({
+  ...list,
+  stationOrder: await resolveTeamZoneIds(String(list.date).slice(0, 10), list.teamKey),
+})));
+
+// Client-address decision 1 (2026-12-10): each item carries where the team goes
+// NOW (client's current address / device installation), beside the saved
+// station it was generated at. The card shows the current one and keeps its
+// place in the route by the saved one.
+async function withCurrentLocation(taskLists: any[]) {
+  const items = taskLists.flatMap(list => list.items);
+  const taskIds = items.filter((item: any) => item.openTaskId != null).map((item: any) => Number(item.openTaskId));
+  const clientIds = items
+    .filter((item: any) => item.openTaskId == null && item.entityType === 'client')
+    .map((item: any) => Number(item.entityId));
+  const [byTask, byClient] = await Promise.all([
+    loadCurrentTaskLocations(taskIds),
+    loadCurrentClientLocations(clientIds),
+  ]);
+  return taskLists.map(list => ({
+    ...list,
+    items: list.items.map((item: any) => {
+      const current = item.openTaskId != null
+        ? byTask.get(Number(item.openTaskId))
+        : item.entityType === 'client' ? byClient.get(Number(item.entityId)) : undefined;
+      return {
+        ...item,
+        currentGeoUnitId: current?.geoUnitId ?? null,
+        currentAddressText: current?.addressText ?? null,
+      };
+    }),
+  }));
+}
+
+// DEC-031 (D9): each item's open periodic task carries its live commitment state,
+// for the workspace filter — only for a holder of the tracking permission on the branch.
+async function withPeriodicCommitment(taskLists: any[], authContext: any, branchId: number | null) {
+  if (!authContext || !authorize(authContext, { permission: PERIODIC_TRACKING_PERMISSION, branchId }).allowed) {
+    return taskLists;
+  }
+  const periodicIds = taskLists.flatMap(list => list.items
+    .filter((item: any) => item.openTaskType === 'periodic_maintenance' && item.openTaskId != null)
+    .map((item: any) => Number(item.openTaskId)));
+  if (periodicIds.length === 0) return taskLists;
+  const states = await loadOpenPeriodicTaskStates(periodicIds);
+  return taskLists.map(list => ({
+    ...list,
+    items: list.items.map((item: any) => ({
+      ...item,
+      periodicCommitmentState: item.openTaskId != null ? states.get(Number(item.openTaskId)) ?? null : null,
+    })),
+  }));
+}
+
 async function buildAvailableTeamOptions(date: string | undefined, taskListRows: any[]) {
   const teamKeys = Array.from(new Set(
     taskListRows
@@ -1005,6 +1070,11 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
     `,
     taskListParams,
   );
+  const taskLists = await withPeriodicCommitment(
+    await withCurrentLocation(await withStationOrder(mapTaskListRows(taskListRes.rows))),
+    authContext,
+    branchId,
+  );
   const availableTeams = await buildAvailableTeamOptions(effectiveDate, taskListRes.rows);
 
   // Filter appointments by branch and accessible teams
@@ -1049,26 +1119,56 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
         'client' AS "entityType",
         fv.client_id AS "entityId",
         COALESCE(fv.customer_snapshot->>'name', c.name, '') AS "customerName",
-        COALESCE(
-          NULLIF(fv.customer_snapshot->>'addressText', ''),
-          NULLIF(fv.customer_snapshot->'address'->>'detailedAddress', ''),
-          CASE
-            WHEN jsonb_typeof(fv.customer_snapshot->'address') = 'string'
-              THEN NULLIF(fv.customer_snapshot->>'address', '')
-            ELSE NULL
-          END,
-          MAX(NULLIF(inst_source.installation_address_text, '')),
-          NULLIF(c.detailed_address, ''),
-          NULLIF(c.referral_address_text, ''),
-          ''
-        ) AS "customerAddress",
+        -- Client-address decisions 3 and 5 (2026-12-10): an open visit shows
+        -- where the team goes now (device installation, else the client's
+        -- current address); a finished visit keeps the address saved at booking.
+        CASE WHEN fv.status IN (${FINISHED_VISIT_STATUSES_SQL}) THEN
+          COALESCE(
+            NULLIF(fv.customer_snapshot->>'addressText', ''),
+            NULLIF(fv.customer_snapshot->'address'->>'detailedAddress', ''),
+            CASE
+              WHEN jsonb_typeof(fv.customer_snapshot->'address') = 'string'
+                THEN NULLIF(fv.customer_snapshot->>'address', '')
+              ELSE NULL
+            END,
+            MAX(NULLIF(inst_source.installation_address_text, '')),
+            NULLIF(c.detailed_address, ''),
+            NULLIF(c.referral_address_text, ''),
+            ''
+          )
+        ELSE
+          COALESCE(
+            MAX(NULLIF(inst_source.installation_address_text, '')),
+            NULLIF(c.detailed_address, ''),
+            NULLIF(fv.customer_snapshot->>'addressText', ''),
+            NULLIF(fv.customer_snapshot->'address'->>'detailedAddress', ''),
+            CASE
+              WHEN jsonb_typeof(fv.customer_snapshot->'address') = 'string'
+                THEN NULLIF(fv.customer_snapshot->>'address', '')
+              ELSE NULL
+            END,
+            NULLIF(c.referral_address_text, ''),
+            ''
+          )
+        END AS "customerAddress",
         COALESCE(fv.customer_snapshot->>'mobile', c.mobile, '') AS "customerMobile",
-        COALESCE(
-          ct.work_location_geo_unit_id,
-          MAX(inst_source.installation_geo_unit_id),
-          c.neighborhood,
-          c.district
-        ) AS "workLocationGeoUnitId",
+        CASE WHEN fv.status IN (${FINISHED_VISIT_STATUSES_SQL}) THEN
+          COALESCE(
+            ct.work_location_geo_unit_id,
+            MAX(inst_source.installation_geo_unit_id),
+            c.neighborhood,
+            c.district
+          )
+        ELSE
+          COALESCE(
+            MAX(inst_source.installation_geo_unit_id),
+            c.neighborhood,
+            c.district,
+            ct.work_location_geo_unit_id
+          )
+        END AS "workLocationGeoUnitId",
+        ct.work_location_geo_unit_id AS "savedWorkLocationGeoUnitId",
+        (fv.status IN (${FINISHED_VISIT_STATUSES_SQL})) AS "visitFinished",
         ${appointmentTeamKeySql} AS "teamKey",
         fv.scheduled_date::text AS date,
         substring(COALESCE(fv.scheduled_time, '') from 1 for 5) AS "timeSlot",
@@ -1144,14 +1244,33 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       workLocationPaths.set(Number(row.requestedId), path);
     });
   }
+  // Decision 3: an open visit whose current place left the team's route for
+  // its day carries outsideRoute, shown as «تغيّر العنوان — خارج مسار الفريق».
+  const routeZonesByTeamDay = new Map<string, number[]>();
+  for (const row of fieldVisitAppointmentsRes.rows) {
+    if (row.visitFinished || !row.teamKey || !row.date) continue;
+    const key = `${row.date}|${row.teamKey}`;
+    if (!routeZonesByTeamDay.has(key)) {
+      routeZonesByTeamDay.set(key, await resolveTeamZoneIds(String(row.date).slice(0, 10), row.teamKey));
+    }
+  }
   const appointmentRows = fieldVisitAppointmentsRes.rows.map((row: any) => {
     const geoUnitId = Number(row.workLocationGeoUnitId);
     const path = Number.isInteger(geoUnitId) ? workLocationPaths.get(geoUnitId) ?? [] : [];
+    const routeZones = routeZonesByTeamDay.get(`${row.date}|${row.teamKey}`) ?? [];
+    const savedId = row.savedWorkLocationGeoUnitId != null ? Number(row.savedWorkLocationGeoUnitId) : null;
+    const outsideRoute = !row.visitFinished
+      && Number.isInteger(geoUnitId)
+      && geoUnitId !== savedId
+      && routeZones.length > 0
+      && !routeZones.includes(geoUnitId);
+    const { savedWorkLocationGeoUnitId: _saved, visitFinished: _finished, ...rest } = row;
     return {
-      ...row,
+      ...rest,
       workLocationGeoUnitId: Number.isInteger(geoUnitId) ? geoUnitId : null,
       workLocationName: path[path.length - 1] ?? null,
       workLocationPath: path,
+      outsideRoute,
     };
   });
 
@@ -1181,7 +1300,7 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       if (accessibleIds.length === 0) {
         // No accessible task lists for this date — return no call logs
         return res.json({
-          taskLists: mapTaskListRows(taskListRes.rows),
+          taskLists,
           appointments: appointmentRows,
           callLogs: [],
           availableTeams,
@@ -1193,7 +1312,7 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       // Admin/branch manager scope — all task lists for this branch+date
       if (dateTaskListIds.length === 0) {
         return res.json({
-          taskLists: mapTaskListRows(taskListRes.rows),
+          taskLists,
           appointments: appointmentRows,
           callLogs: [],
           availableTeams,
@@ -1242,7 +1361,7 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
   );
 
   res.json({
-    taskLists: mapTaskListRows(taskListRes.rows),
+    taskLists,
     appointments: appointmentRows,
     callLogs: callLogsRes.rows,
     availableTeams,
@@ -2034,6 +2153,10 @@ async function loadClientTargetsForDay(branchId: number, customerIds: number[], 
           ct.closed_at AS "closedAt",
           ct.work_location_geo_unit_id AS "workLocationGeoUnitId",
           gu.name AS "workLocationName",
+          -- Client-address decision 4: the current place when it differs from
+          -- the location frozen on the contact target.
+          CASE WHEN cur_loc.geo_unit_id IS DISTINCT FROM ct.work_location_geo_unit_id
+            THEN cur_gu.name END AS "currentWorkLocationName",
           ct.locked_by_hr_user_id AS "lockedByHrUserId",
           lock_hu.name AS "lockedByHrUserName",
           ct.first_contacted_by_hr_user_id AS "firstContactedByHrUserId",
@@ -2046,6 +2169,20 @@ async function loadClientTargetsForDay(branchId: number, customerIds: number[], 
           latest_call.timestamp AS "latestCallAt"
         FROM contact_targets ct
         LEFT JOIN geo_units gu ON gu.id = ct.work_location_geo_unit_id
+        LEFT JOIN LATERAL (
+          SELECT ${CURRENT_LOCATION_GEO_SQL('cur_ttc', 'cur_inst', 'cur_c')} AS geo_unit_id
+            FROM contact_target_open_tasks cur_link
+            JOIN open_tasks cur_ot ON cur_ot.id = cur_link.open_task_id
+            JOIN clients cur_c ON cur_c.id = cur_ot.client_id
+            LEFT JOIN task_type_config cur_ttc ON cur_ttc.task_type = cur_ot.task_type
+            LEFT JOIN installed_devices cur_inst
+              ON cur_inst.id = cur_ot.device_id
+             AND cur_ttc.location_basis IN ('contract', 'device')
+           WHERE cur_link.contact_target_id = ct.id
+           ORDER BY cur_ot.id
+           LIMIT 1
+        ) cur_loc ON TRUE
+        LEFT JOIN geo_units cur_gu ON cur_gu.id = cur_loc.geo_unit_id
         LEFT JOIN hr_users lock_hu ON lock_hu.id = ct.locked_by_hr_user_id
         LEFT JOIN hr_users first_hu ON first_hu.id = ct.first_contacted_by_hr_user_id
         LEFT JOIN field_visits fv ON fv.id = ct.latest_visit_id
@@ -3204,6 +3341,9 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
           [rows[0].id, installedDeviceId],
         );
       }
+      // DEC-030 D1: like every other creation path, the task keeps its saved
+      // copy of the client (name, mobile), so its screens read the same values.
+      await persistOpenTaskSnapshots(dbClient, Number(rows[0].id), Number(clientId), null, installedDeviceId);
       await dbClient.query('COMMIT');
       return res.status(201).json(rows[0]);
     } catch (error) {

@@ -109,6 +109,42 @@ export function trackingRowsSql(deviceWhere: string): string {
 
 export type PeriodicCommitmentState = 'outside' | 'within' | 'neutral' | 'no_periodic' | 'not_covered';
 
+/** The states an open periodic task can be in (D2). */
+export type OpenPeriodicCommitmentState = 'neutral' | 'within' | 'outside';
+
+/**
+ * The live state of each given OPEN periodic task (D4: the state belongs to the
+ * cycle), by the same rule as trackingRowsSql: original due ± the current grace.
+ * Tasks that are not open periodic tasks are left out.
+ */
+export async function loadOpenPeriodicTaskStates(
+  taskIds: number[],
+  db: Pick<typeof pool, 'query'> = pool,
+): Promise<Map<number, OpenPeriodicCommitmentState>> {
+  const out = new Map<number, OpenPeriodicCommitmentState>();
+  const ids = [...new Set(taskIds.map(Number).filter(id => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return out;
+  const { commitmentGraceDays } = await getPeriodicMaintenanceSettings();
+  const { rows } = await db.query(
+    `SELECT ot.id,
+            CASE
+              WHEN CURRENT_DATE < due.original_due - $1::int THEN 'neutral'
+              WHEN CURRENT_DATE <= due.original_due + $1::int THEN 'within'
+              ELSE 'outside'
+            END AS state
+       FROM open_tasks ot
+       LEFT JOIN open_task_periodic_payload p ON p.open_task_id = ot.id
+       CROSS JOIN LATERAL (SELECT COALESCE(p.original_due_date, ot.due_date::date) AS original_due) due
+      WHERE ot.id = ANY($2::int[])
+        AND ot.task_type = 'periodic_maintenance'
+        AND ot.status NOT IN ('completed', 'closed', 'cancelled')
+        AND due.original_due IS NOT NULL`,
+    [commitmentGraceDays, ids],
+  );
+  for (const r of rows) out.set(Number(r.id), r.state);
+  return out;
+}
+
 /** What a device row or the device page shows next to the device. */
 export interface PeriodicCommitmentLabel {
   state: PeriodicCommitmentState;

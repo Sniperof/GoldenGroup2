@@ -985,6 +985,9 @@ export type WorkScopeTask = {
   exclusionReasonCode: string | null;
   exclusionReasonText: string | null;
   committedArtifact: boolean;
+  /** Current place (client address / device installation); differs from effectiveZoneId only for a committed artifact. */
+  currentZoneId: number | null;
+  currentZoneName: string | null;
 };
 
 export type WorkScopeResponse = {
@@ -1161,6 +1164,16 @@ export async function getPlanningWorkScope(params: {
          END
        )                   AS "effectiveZoneId",
        (committed_snapshot.id IS NOT NULL) AS "committedArtifact",
+       -- Client-address decision 4: the CURRENT place, beside a committed
+       -- artifact's frozen one, so the dashboard can flag a changed address.
+       CASE
+         WHEN ttc.location_basis IN ('contract', 'device') THEN inst.installation_geo_unit_id
+         ELSE COALESCE(c.neighborhood, c.district)
+       END                 AS "currentZoneId",
+       (SELECT cur_gu.name FROM geo_units cur_gu WHERE cur_gu.id = CASE
+         WHEN ttc.location_basis IN ('contract', 'device') THEN inst.installation_geo_unit_id
+         ELSE COALESCE(c.neighborhood, c.district)
+       END)                AS "currentZoneName",
        CASE
          WHEN ot.excluded_for_date = $4::date THEN NULL
          ELSE planning_exclusion.id
@@ -1410,6 +1423,8 @@ export async function getPlanningWorkScope(params: {
     exclusionReasonCode: r.exclusionReasonCode ?? null,
     exclusionReasonText: r.exclusionReasonText ?? null,
     committedArtifact: r.committedArtifact === true,
+    currentZoneId: r.currentZoneId != null ? Number(r.currentZoneId) : null,
+    currentZoneName: r.currentZoneName ?? null,
   }));
 
   const counts = tasks.reduce(

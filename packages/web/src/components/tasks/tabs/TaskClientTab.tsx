@@ -205,23 +205,25 @@ export default function TaskClientTab({ task, onClientClick }: TaskClientTabProp
   const primaryHasWhatsApp = primaryContact ? primaryContact.hasWhatsApp !== false : true;
   const contacts = contactsRaw.filter((c: any) => !c?.isPrimary && normalizePhone(c?.number) !== primaryDigits);
 
-  const governorate = resolveGeoName(snap.address?.governorate || task.clientGovernorate || '', geoMap);
-  const district = resolveGeoName(snap.address?.district || task.clientDistrict || '', geoMap);
-  const neighborhood = resolveGeoName(snap.address?.neighborhood || task.clientNeighborhood || '', geoMap);
+  // The address is the client's CURRENT one, never the task's saved copy: the
+  // task is planned and executed at the client's current address (PL-R013), so
+  // the page must show the same place the team goes to. Name and mobile stay
+  // on the saved copy (DEC-030 D1).
+  const governorate = resolveGeoName(task.clientGovernorate || '', geoMap);
+  const district = resolveGeoName(task.clientDistrict || '', geoMap);
+  const neighborhood = resolveGeoName(task.clientNeighborhood || '', geoMap);
   const subArea = (() => {
-    const explicit = resolveGeoName(snap.address?.subArea || '', geoMap);
-    if (explicit) return explicit;
-    const neighborhoodId = parseGeoId(snap.address?.neighborhood || task.clientNeighborhood || '');
+    const neighborhoodId = parseGeoId(task.clientNeighborhood || '');
     const unit = neighborhoodId ? geoMap.get(neighborhoodId) : null;
     return unit?.parentId ? geoMap.get(unit.parentId)?.name ?? '' : '';
   })();
   const path = [governorate, district, subArea, neighborhood].filter(Boolean);
   if (path.length === 0) {
-    const short = buildAddressShort(snap.address?.neighborhood || task.clientNeighborhood || '', snap.address?.district || task.clientDistrict || '', geoMap);
+    const short = buildAddressShort(task.clientNeighborhood || '', task.clientDistrict || '', geoMap);
     if (short) path.push(...short.split(' ← '));
   }
-  const detailedAddress = task.clientDetailedAddress || snap.address?.detailed || '';
-  const gps = task.clientGps || snap.address?.gps || null;
+  const detailedAddress = task.clientDetailedAddress || '';
+  const gps = task.clientGps || null;
   const hasMap = Boolean(buildMapUrl(gps));
 
   const occupation = task.clientOccupation || snap.occupation || '';

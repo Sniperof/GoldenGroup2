@@ -363,10 +363,9 @@ function getLocation(row: any, geoMap: Map<number, GeoUnit>): string {
   if (row.taskType === 'device_disconnection') {
     return currentDeviceGeoLabel || '—';
   }
-  const snap = row.clientSnapshot?.address;
-  const hierarchy = snap
-    ? [snap.governorate, snap.district, snap.subArea, snap.neighborhood]
-    : [row.clientGovernorate, row.clientDistrict, row.clientNeighborhood];
+  // The client's CURRENT address, never the task's saved copy: the task is
+  // planned and executed there (PL-R013). Name and mobile stay on the copy (DEC-030 D1).
+  const hierarchy = [row.clientGovernorate, row.clientDistrict, row.clientNeighborhood];
   const location = buildCompactCustomerLocation(hierarchy, geoMap);
   // Most migrated clients carry no structured geo, only the legacy free-text
   // address — fall back to it like the clients list does.
