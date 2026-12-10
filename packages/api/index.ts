@@ -350,6 +350,13 @@ export async function start() {
       } else {
         console.log(`  mode: production (serving built frontend from packages/web/dist)`);
       }
+      // Local runs pointed at a shared DB (e.g. staging) must not duplicate the
+      // server's background jobs.
+      if (process.env.DISABLE_BACKGROUND_JOBS === '1') {
+        console.log('  background jobs: DISABLED (DISABLE_BACKGROUND_JOBS=1)');
+        resolve();
+        return;
+      }
       // DEC-005 D26: launch daily contact_targets cleanup job after the
       // listener is up so a failing job never blocks the server from booting.
       void import('./services/contactTargetsCleanupJob.js').then((mod) =>
