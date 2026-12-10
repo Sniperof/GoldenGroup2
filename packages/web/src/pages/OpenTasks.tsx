@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getGeoUnits, type GeoUnit } from '../lib/geoUnitsCache';
 import { Loader2, Target, Filter } from '../components/ui/icons';
 import { useOpenTaskStore } from '../hooks/useOpenTaskStore';
 import { useBranchListScope } from '../hooks/useBranchListScope';
@@ -50,22 +51,21 @@ function formatDate(dateStr: string): string {
   }
 }
 
-function getTaskLocation(task: any): string {
-  const snapshotAddress = task.clientSnapshot?.address;
-  if (snapshotAddress) {
-    return [
-      snapshotAddress.neighborhood,
-      snapshotAddress.subArea,
-      snapshotAddress.district,
-      snapshotAddress.governorate,
-    ].filter(Boolean).join('، ') || '—';
-  }
-
+// The client's CURRENT address, never the task's saved copy: the task is
+// planned and executed there (PL-R013). Name and mobile stay on the copy (DEC-030 D1).
+function getTaskLocation(task: any, geoMap: Map<number, GeoUnit>): string {
+  const name = (value: unknown) => {
+    const id = Number(value);
+    return Number.isInteger(id) && id > 0 ? geoMap.get(id)?.name ?? '' : '';
+  };
+  const neighborhood = geoMap.get(Number(task.clientNeighborhood));
+  const subArea = neighborhood?.parentId ? geoMap.get(neighborhood.parentId)?.name ?? '' : '';
   return [
-    task.clientNeighborhood,
-    task.clientDistrict,
-    task.clientGovernorate,
-  ].filter(Boolean).join('، ') || '—';
+    name(task.clientNeighborhood),
+    subArea,
+    name(task.clientDistrict),
+    name(task.clientGovernorate),
+  ].filter((part, index, all) => part && all.indexOf(part) === index).join('، ') || '—';
 }
 
 function OwnershipBadge({ ownership }: { ownership?: CustomerOwnership | null }) {
@@ -89,6 +89,9 @@ export default function OpenTasks() {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [taskTypeFilter, setTaskTypeFilter] = useState<string>('');
   const [clientPopupId, setClientPopupId] = useState<number | null>(null);
+  const [geoUnits, setGeoUnits] = useState<GeoUnit[]>([]);
+  useEffect(() => { getGeoUnits().then(setGeoUnits).catch(() => setGeoUnits([])); }, []);
+  const geoMap = useMemo(() => new Map(geoUnits.map(unit => [unit.id, unit])), [geoUnits]);
 
   useEffect(() => {
     if (needsBranchSelection) return;
@@ -142,8 +145,8 @@ export default function OpenTasks() {
     },
     {
       key: 'location', label: 'المنطقة', sortable: true,
-      getValue: (task) => getTaskLocation(task),
-      render: (task) => <span className="text-slate-600">{getTaskLocation(task)}</span>,
+      getValue: (task) => getTaskLocation(task, geoMap),
+      render: (task) => <span className="text-slate-600">{getTaskLocation(task, geoMap)}</span>,
     },
     {
       key: 'taskType', label: 'نوع المهمة', sortable: true,

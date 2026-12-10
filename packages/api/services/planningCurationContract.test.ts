@@ -12,7 +12,6 @@ import {
   normalizePlanningCurationSelector,
   normalizePlanningDashboardFilters,
   PlanningCurationError,
-  resolvePlanningTeamLabel,
   type PlanningContactTask,
 } from './planningTaskCuration.js';
 import {
@@ -57,26 +56,6 @@ test('planning DATE normalization preserves the local calendar day and accepts S
   );
   assert.equal(normalizePlanningDateOnly(null), null);
   assert.equal(normalizePlanningDateOnly('invalid'), null);
-});
-
-test('planning team labels prefer the scheduled responsible person over technical keys', () => {
-  assert.equal(
-    resolvePlanningTeamLabel('team_0', {
-      teamLabel: 'فريق سعاد زيتون',
-      supervisorName: 'سعاد زيتون',
-    }),
-    'فريق سعاد زيتون',
-  );
-  assert.equal(
-    resolvePlanningTeamLabel('team_1', { supervisorName: 'نور أحمد' }),
-    'فريق نور أحمد',
-  );
-  assert.equal(
-    resolvePlanningTeamLabel('solo_0', { technicianName: 'علي خالد' }),
-    'طوارئ: علي خالد',
-  );
-  assert.equal(resolvePlanningTeamLabel('team_2', {}), 'الفريق رقم 3');
-  assert.equal(resolvePlanningTeamLabel('solo_1', {}), 'فريق طوارئ رقم 2');
 });
 
 test('company ownership renders one branch prefix regardless of stored branch name', () => {
@@ -216,6 +195,19 @@ test('dashboard filters normalize identifiers, enums, ranges, and ordering deter
     phoneState: 'VALID',
     exclusionLayers: ['CLIENT_DO_NOT_CONTACT', 'TEAM_DAY'],
   });
+});
+
+test('periodic commitment filter keeps only the three open-periodic states (DEC-031)', () => {
+  assert.deepEqual(
+    normalizePlanningDashboardFilters({
+      periodicCommitmentStates: ['within', 'outside', 'within', 'no_periodic' as never, 'x' as never],
+    }),
+    { periodicCommitmentStates: ['outside', 'within'] },
+  );
+  assert.deepEqual(
+    normalizePlanningDashboardFilters({ periodicCommitmentStates: ['not_covered' as never] }),
+    {},
+  );
 });
 
 test('explicit task and contact selectors normalize deterministically without silent widening', () => {

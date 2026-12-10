@@ -651,7 +651,13 @@ export default function VisitDetailPage() {
                         <p className="text-sm text-slate-400 mb-4">لم تُحدَّد المحطة بعد</p>
                     )}
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-y-4 gap-x-4">
-                        <Field icon={MapPin} label="العنوان التفصيلي" value={visit.client_detailed_address} full />
+                        {/* Client-address decision 5: a finished visit shows the address saved at booking. */}
+                        <Field
+                            icon={MapPin}
+                            label={visit.visit_address_saved ? 'العنوان وقت الحجز' : 'العنوان التفصيلي'}
+                            value={visit.visit_address_text ?? visit.client_detailed_address}
+                            full
+                        />
                         {gpsHref ? (
                             <div>
                                 <p className="text-xs text-slate-400 font-medium flex items-center gap-1"><Navigation className="w-3 h-3" /> الموقع على الخريطة</p>

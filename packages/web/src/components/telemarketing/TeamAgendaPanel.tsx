@@ -115,6 +115,14 @@ export default function TeamAgendaPanel({ appointments, date, onCollapse, teamLa
                         <span className={`shrink-0 rounded-md border px-1.5 py-0.5 font-black ${app.workLocationGeoUnitId != null ? 'border-sky-200 bg-sky-50 text-sky-700' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
                             {areaLabel}
                         </span>
+                        {app.outsideRoute && (
+                            <span
+                                className="shrink-0 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-700"
+                                title="تغيّر عنوان الزبون بعد الحجز، وعنوانه الحالي خارج مسار الفريق لهذا اليوم"
+                            >
+                                تغيّر العنوان — خارج مسار الفريق
+                            </span>
+                        )}
                         <span className="hidden h-4 w-px shrink-0 bg-slate-200 lg:block" aria-hidden />
                         <p className="line-clamp-2 min-w-0 leading-5 lg:truncate">{app.customerAddress || 'العنوان التفصيلي غير مسجل'}</p>
                     </div>

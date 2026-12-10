@@ -712,6 +712,8 @@ export interface PlanningDashboardFilters {
   exclusionLayers?: Array<PlanningExclusionLayer | 'NONE'>;
   /** Outcome code of the contact's latest call; 'NONE' = no call yet. */
   lastCallOutcomes?: string[];
+  /** DEC-031: periodic tasks in these live commitment states (tracking permission only). */
+  periodicCommitmentStates?: Array<'neutral' | 'within' | 'outside'>;
 }
 
 export interface PlanningContactCall {
@@ -749,6 +751,8 @@ export interface PlanningCurationTask {
   createdAt: string;
   attemptCount: number;
   matchesTaskFilters: boolean;
+  /** DEC-031 live state of an open periodic task; null otherwise. */
+  periodicCommitmentState?: 'neutral' | 'within' | 'outside' | null;
   assignment: { teamKey: string | null; date: string | null; committed: boolean };
   blocks: {
     clientDoNotContact: boolean;
@@ -771,6 +775,11 @@ export interface PlanningCurationRow {
   ownerLabel: string;
   workLocationGeoUnitId: number | null;
   workLocationName: string | null;
+  /**
+   * Client-address decision 4: the row is a committed artifact frozen at
+   * workLocation*, and the client's current place differs. null otherwise.
+   */
+  addressChange?: { currentGeoUnitId: number | null; currentName: string | null } | null;
   lifecycleStatus: 'ready' | 'queued' | 'in_call_list' | 'contacted' | 'closed';
   contactTarget: { id: number; status: string; closingReason: string | null; attemptCount: number } | null;
   lastCall: PlanningContactCall | null;
@@ -812,6 +821,8 @@ export interface PlanningCurationDashboardResponse {
     taskFamilies: Array<{ value: string; label: string; count: number }>;
     priorities: Array<{ value: string; label: string; count: number }>;
     lastCallOutcomes?: Array<{ value: string; label: string; count: number }>;
+    /** DEC-031: contacts with ≥1 open periodic task per state; [] without the tracking permission. */
+    periodicCommitment?: Array<{ value: 'neutral' | 'within' | 'outside'; label: string; count: number }>;
   };
   queryFingerprint: string;
   cycle: PlanningDayCycle;

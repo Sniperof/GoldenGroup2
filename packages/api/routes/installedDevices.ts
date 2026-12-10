@@ -135,6 +135,13 @@ router.get('/', requirePermission('installed_devices.view', 'clients.devices.vie
      ORDER BY d.created_at DESC`,
     params
   );
+  // DEC-031: one customer's devices (the customer's devices tab) carry the
+  // commitment label, for the rows the user may see it on. An unfiltered list
+  // stays without it.
+  if (customerId) {
+    const labels = await loadPeriodicCommitmentLabels(authContext, rows);
+    return res.json(rows.map((row: any) => ({ ...row, periodicCommitment: labels.get(Number(row.id)) ?? null })));
+  }
   res.json(rows);
 });
 

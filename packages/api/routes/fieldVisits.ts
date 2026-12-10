@@ -43,6 +43,7 @@ import { loadVisitMaintenanceFinance } from '../services/visitMaintenanceFinance
 import { attachReceivableUsdDues, getRateOn, getVisitCollectionDay } from '../services/fxRates.js';
 import { loadTeamTypeCatalog } from '../services/daySchedule.js';
 import { describeTeamSnapshot, describeTeamSnapshots, loadEmployeeNames, teamSnapshotEmployeeIds } from '../services/teamDisplay.js';
+import { FINISHED_VISIT_STATUSES_SQL } from '../services/currentTaskLocation.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -1293,10 +1294,16 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
        FROM field_visits fv
        JOIN clients c ON c.id = fv.client_id
        LEFT JOIN branches b ON b.id = fv.branch_id
-       LEFT JOIN geo_units neigh ON neigh.id = CASE
-         WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int
-         ELSE NULL
-       END
+       -- Client-address decision 5: a finished visit shows the place saved
+       -- with its booking; an open one shows the client's current place.
+       LEFT JOIN geo_units neigh ON neigh.id = COALESCE(
+         (SELECT ct_saved.work_location_geo_unit_id FROM contact_targets ct_saved
+                  WHERE ct_saved.latest_visit_id = fv.id AND fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                  ORDER BY ct_saved.id DESC LIMIT 1),
+         CASE
+           WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int
+           ELSE NULL
+         END)
        LEFT JOIN geo_units neigh_parent ON neigh_parent.id = neigh.parent_id
        LEFT JOIN geo_units district ON district.id = CASE
          WHEN NULLIF(c.district::text, '') ~ '^[0-9]+$' THEN c.district::int
@@ -1421,8 +1428,11 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
          ${VISIT_DEVICES_SELECT}
        FROM field_visits fv
        JOIN clients c ON c.id = fv.client_id
-       LEFT JOIN geo_units neigh ON neigh.id = CASE
-         WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int ELSE NULL END
+       LEFT JOIN geo_units neigh ON neigh.id = COALESCE(
+         (SELECT ct_saved.work_location_geo_unit_id FROM contact_targets ct_saved
+                  WHERE ct_saved.latest_visit_id = fv.id AND fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                  ORDER BY ct_saved.id DESC LIMIT 1),
+         CASE WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int ELSE NULL END)
        LEFT JOIN geo_units neigh_parent ON neigh_parent.id = neigh.parent_id
        LEFT JOIN geo_units district ON district.id = CASE
          WHEN NULLIF(c.district::text, '') ~ '^[0-9]+$' THEN c.district::int ELSE NULL END
@@ -1803,6 +1813,14 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
               c.contacts          AS client_contacts,
               c.gps_coordinates   AS client_gps,
               c.detailed_address  AS client_detailed_address,
+              -- Decision 5: the visit's own address — saved at booking once
+              -- the visit finished, the client's current one while it is open.
+              (fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                AND NULLIF(fv.customer_snapshot->>'addressText', '') IS NOT NULL) AS visit_address_saved,
+              CASE WHEN fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                THEN COALESCE(NULLIF(fv.customer_snapshot->>'addressText', ''), c.detailed_address)
+                ELSE c.detailed_address
+              END AS visit_address_text,
               c.occupation        AS client_occupation,
               c.spouse_occupation AS client_spouse_occupation,
               c.rating            AS client_rating,
@@ -1904,6 +1922,12 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
       pool.query(
         `WITH RECURSIVE station AS (
            SELECT COALESCE(
+             -- Decision 5: a finished visit keeps the place saved with its booking.
+             (SELECT ct_saved.work_location_geo_unit_id
+                FROM contact_targets ct_saved
+               WHERE ct_saved.latest_visit_id = $1
+                 AND $4::text IN (${FINISHED_VISIT_STATUSES_SQL})
+               ORDER BY ct_saved.id DESC LIMIT 1),
              (SELECT idev.installation_geo_unit_id
                 FROM visit_tasks vt
                 JOIN task_type_config ttc ON ttc.task_type = vt.task_type
@@ -1926,7 +1950,7 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
              FROM geo_units p JOIN ancestors a ON p.id = a.parent_id
          )
          SELECT id, name, level FROM ancestors ORDER BY level`,
-        [visitId, fv.client_id, Array.from(HIDDEN_OPERATIONAL_TASK_TYPES)],
+        [visitId, fv.client_id, Array.from(HIDDEN_OPERATIONAL_TASK_TYPES), String(fv.status)],
       ),
       pool.query(
         `SELECT id, status, target_candidates, total_candidates, owner_user_id

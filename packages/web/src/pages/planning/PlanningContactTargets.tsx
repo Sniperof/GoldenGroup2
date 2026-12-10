@@ -208,7 +208,6 @@ const fromNumberCsv = (value: string | null) => fromCsv(value)
 function initialFilters(searchParams: URLSearchParams): PlanningDashboardFilters {
   const lifecycleStatuses = fromCsv(searchParams.get('status'))
     .filter(value => ['ready', 'queued', 'in_call_list', 'contacted', 'closed'].includes(value)) as LifecycleStatus[];
-  const due = searchParams.get('due');
   const optionalNonNegativeInteger = (key: string) => {
     const raw = searchParams.get(key);
     if (raw == null || raw.trim() === '') return undefined;
@@ -243,9 +242,6 @@ function initialFilters(searchParams: URLSearchParams): PlanningDashboardFilters
     ...(fromCsv(searchParams.get('priorities')).length
       ? { priorities: fromCsv(searchParams.get('priorities')) }
       : {}),
-    ...(['OVERDUE', 'ON_DATE', 'FUTURE', 'NO_DATE'].includes(due ?? '')
-      ? { dueState: due as PlanningDashboardFilters['dueState'] }
-      : {}),
     ...(fromCsv(searchParams.get('exclusions')).length
       ? {
           exclusionLayers: fromCsv(searchParams.get('exclusions')) as PlanningDashboardFilters['exclusionLayers'],
@@ -253,6 +249,12 @@ function initialFilters(searchParams: URLSearchParams): PlanningDashboardFilters
       : {}),
     ...(fromCsv(searchParams.get('lastCall')).length
       ? { lastCallOutcomes: fromCsv(searchParams.get('lastCall')) }
+      : {}),
+    ...(fromCsv(searchParams.get('commitment')).length
+      ? {
+          periodicCommitmentStates: fromCsv(searchParams.get('commitment'))
+            .filter(value => ['neutral', 'within', 'outside'].includes(value)) as PlanningDashboardFilters['periodicCommitmentStates'],
+        }
       : {}),
   };
 }
@@ -546,17 +548,20 @@ function SortButton({
   currentKey,
   direction,
   onSort,
+  title,
 }: {
   label: string;
   sortKey: SortKey;
   currentKey: SortKey;
   direction: SortDir;
   onSort: (key: SortKey) => void;
+  title?: string;
 }) {
   const active = currentKey === sortKey;
   return (
     <button
       type="button"
+      title={title}
       onClick={() => onSort(sortKey)}
       className="inline-flex items-center gap-1 hover:text-slate-800"
     >
@@ -882,9 +887,9 @@ export default function PlanningContactTargets() {
     put('taskTypes', toCsv(filters.taskTypes));
     put('families', toCsv(filters.taskFamilies));
     put('priorities', toCsv(filters.priorities));
-    put('due', filters.dueState ?? '');
     put('exclusions', toCsv(filters.exclusionLayers));
     put('lastCall', toCsv(filters.lastCallOutcomes));
+    put('commitment', toCsv(filters.periodicCommitmentStates));
     put('minTasks', filters.minTaskCount == null ? '' : String(filters.minTaskCount));
     put('maxTasks', filters.maxTaskCount == null ? '' : String(filters.maxTaskCount));
     // Clear removed controls from legacy/bookmarked URLs so an invisible
@@ -1338,21 +1343,15 @@ export default function PlanningContactTargets() {
                 {cycleClosed ? 'الخطة منتهية' : data.cycle.status === 'active' ? 'الخطة فعالة' : 'قيد التخطيط'}
               </span>
             )}
-            <label className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-600">
+            {/* The team key is positional within its day, so this screen is bound
+                to one (team, day) pair — the day is shown, not chosen here. */}
+            <span
+              className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-600"
+              title="يوم الخطة — لتغييره ارجع إلى ملخص الخطة"
+            >
               <Calendar className="h-4 w-4 text-sky-600" />
-              <input
-                type="date"
-                value={date}
-                onChange={event => {
-                  const next = new URLSearchParams(searchParams);
-                  next.set('date', event.target.value);
-                  next.set('page', '1');
-                  setSearchParams(next);
-                  clearSelection();
-                }}
-                className="bg-transparent font-mono text-sm outline-none"
-              />
-            </label>
+              <span className="font-mono text-sm">{date}</span>
+            </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -1619,22 +1618,22 @@ export default function PlanningContactTargets() {
                 }))}
                 onChange={values => updateFilters({ lastCallOutcomes: values })}
               />
-
-              <Select
-                value={filters.dueState ?? 'all'}
-                onChange={value => updateFilters({
-                  dueState: value === 'all' ? undefined : value as PlanningDashboardFilters['dueState'],
-                })}
-                ariaLabel="الاستحقاق"
-                className="w-full"
-                options={[
-                  { value: 'all', label: 'كل الاستحقاقات' },
-                  { value: 'OVERDUE', label: 'متأخرة' },
-                  { value: 'ON_DATE', label: 'مطلوبة في يوم الخطة' },
-                  { value: 'FUTURE', label: 'مستقبلية' },
-                  { value: 'NO_DATE', label: 'بلا تاريخ' },
-                ]}
-              />
+              {/* DEC-031: contacts with ≥1 open periodic task in the chosen states.
+                  The server sends the facet only to holders of the tracking permission. */}
+              {(data?.facets.periodicCommitment?.length ?? 0) > 0 && (
+                <MultiChoiceFilter
+                  label="حالة الالتزام بالدورية"
+                  values={filters.periodicCommitmentStates ?? []}
+                  options={(data?.facets.periodicCommitment ?? []).map(item => ({
+                    value: item.value,
+                    label: item.label,
+                    count: item.count,
+                  }))}
+                  onChange={values => updateFilters({
+                    periodicCommitmentStates: values as PlanningDashboardFilters['periodicCommitmentStates'],
+                  })}
+                />
+              )}
               <label className="block">
                 <span className="mb-1 block text-[11px] font-bold text-slate-500">أقل عدد مهام</span>
                 <input
@@ -1883,7 +1882,14 @@ export default function PlanningContactTargets() {
                     <SortButton label="الزبون" sortKey="clientName" currentKey={sortKey} direction={sortDir} onSort={handleSort} />
                   </DataTable.Th>
                   <DataTable.Th>
-                    <SortButton label="موقع العمل" sortKey="station" currentKey={sortKey} direction={sortDir} onSort={handleSort} />
+                    <SortButton
+                      label="موقع العمل"
+                      sortKey="station"
+                      currentKey={sortKey}
+                      direction={sortDir}
+                      onSort={handleSort}
+                      title="حسب ترتيب المحطات في نطاق العمل: من بداية المسار إلى نهايته، أو بالعكس"
+                    />
                   </DataTable.Th>
                   <DataTable.Th>الإسناد والملكية</DataTable.Th>
                   <DataTable.Th>القيود الفعالة</DataTable.Th>
@@ -1963,19 +1969,23 @@ export default function PlanningContactTargets() {
                             <MapPin className="h-4 w-4 shrink-0 text-sky-500" />
                             <span>{row.workLocationName || 'موقع غير مكتمل'}</span>
                           </div>
-                          {row.workLocationGeoUnitId && (
-                            <span className="mt-1 block text-[10px] text-slate-400">#{row.workLocationGeoUnitId}</span>
+                          {row.addressChange && (
+                            <p
+                              className="mt-1 text-[11px] font-black text-amber-700"
+                              title="الموقع محفوظ مع الخطة المعتمدة، وعنوان الزبون الحالي مختلف"
+                            >
+                              تغيّر العنوان: {row.addressChange.currentName || 'غير محدد'}
+                            </p>
                           )}
                         </DataTable.Td>
                         <DataTable.Td>
                           <p className="max-w-[210px] text-xs font-bold text-slate-700">
                             {ownershipLabel(row.ownershipType, row.ownerLabel)}
                           </p>
-                          <p className="mt-1 text-[10px] text-slate-400">
-                            {row.tasks.some(task => task.assignment.teamKey)
-                              ? teamLabel
-                              : 'غير مسندة حاليًا'}
-                          </p>
+                          {/* The team is the page's own (title); only the exception is shown. */}
+                          {!row.tasks.some(task => task.assignment.teamKey) && (
+                            <p className="mt-1 text-[10px] text-slate-400">غير مسندة حاليًا</p>
+                          )}
                         </DataTable.Td>
                         <DataTable.Td>
                           <div className="flex max-w-[290px] flex-wrap gap-1.5">

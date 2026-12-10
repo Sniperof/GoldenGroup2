@@ -14,6 +14,7 @@ import SmartTable, { type ColumnDef } from '../../components/SmartTable';
 import { DeviceStatusBadge } from '../../components/devices/DeviceStatusBadge';
 import { WarrantyStatusBadge } from '../../components/devices/WarrantyStatusBadge';
 import { PossessionHolderChip } from '../../components/devices/PossessionHolderChip';
+import { PeriodicCommitmentCell } from '../../components/devices/PeriodicCommitmentBadge';
 import GeoSmartSearch, { type GeoSelection, deepestGeoId, isInstallationGeoSelected } from '../../components/GeoSmartSearch';
 import MapPicker from '../../components/MapPicker';
 import Select from '../../components/ui/Select';
@@ -248,6 +249,7 @@ export function DevicesTab({ client }: Props) {
   const { hasPermission } = usePermissions();
   const canCreateServiceAgreement = hasPermission('contracts.edit');
   const canViewPossession = hasPermission('installed_devices.possession.view');
+  const canViewPeriodicTracking = hasPermission('installed_devices.periodic_tracking.view');
   const [rows, setRows] = useState<DeviceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeFilter, setActiveFilter] = useState<string>('all');
@@ -466,6 +468,16 @@ export function DevicesTab({ client }: Props) {
       key: 'warranty', label: 'الكفالة',
       render: ({ warranty }) => <WarrantyStatusBadge status={warranty?.status} cancellationReason={warranty?.cancellationReason} endDate={warranty?.endDate} />,
     },
+    // DEC-031: the commitment state of the device's current periodic (same cell
+    // as the installed-devices table); the server leaves it out where the user
+    // may not see the tracking on the device's branch.
+    ...(canViewPeriodicTracking ? [{
+      key: 'periodicCommitment',
+      label: 'حالة الدورية',
+      render: ({ device }: DeviceRow) => device.periodicCommitment
+        ? <PeriodicCommitmentCell label={device.periodicCommitment} />
+        : <span className="text-sm text-slate-400">—</span>,
+    } as ColumnDef<DeviceRow>] : []),
     ...(canViewPossession ? [{
       key: 'holder',
       label: 'الحائز الحالي',

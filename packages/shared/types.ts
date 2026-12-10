@@ -1422,6 +1422,11 @@ export interface TaskListItem {
     openTaskExpectedDate?: string | null;
     openTaskExpectedTime?: string | null;
     ownership?: CustomerOwnership | null;
+    /** DEC-031 live state of the item's open periodic task; absent without the tracking permission. */
+    periodicCommitmentState?: 'neutral' | 'within' | 'outside' | null;
+    /** Where the team goes NOW (client's current address / device installation); geoUnitId/addressText are the saved station. */
+    currentGeoUnitId?: number | null;
+    currentAddressText?: string | null;
 }
 
 export interface TaskList {
@@ -1433,6 +1438,8 @@ export interface TaskList {
     status?: 'open' | 'closed';
     closedAt?: string | null;
     closeReason?: string | null;
+    /** The team's stations (geo unit ids) in work-scope route order; [] without a route. */
+    stationOrder?: number[];
 }
 
 export interface CallLog {
@@ -1462,6 +1469,8 @@ export interface Appointment {
     workLocationGeoUnitId?: number | null;
     workLocationName?: string | null;
     workLocationPath?: string[];
+    /** Open visit whose current place (client address / device installation) left the team's route for its day. */
+    outsideRoute?: boolean;
     teamKey: string;
     date: string;
     timeSlot: string;
