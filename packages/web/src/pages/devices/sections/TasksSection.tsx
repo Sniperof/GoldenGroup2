@@ -27,7 +27,7 @@ import DateField from '../../../components/ui/DateField';
 import { usePermissions } from '../../../hooks/usePermissions';
 import GeoSmartSearch, { type GeoSelection, deepestGeoId } from '../../../components/GeoSmartSearch';
 import ClientSearchPicker, { type PickedClient } from '../../../components/ClientSearchPicker';
-import { labelOf, evaluateDeviceTaskEligibility, taskFamilyLabel, taskTypeLabel } from '@golden-crm/shared';
+import { labelOf, evaluateDeviceTaskEligibility, taskCreatePermissionKey, taskFamilyLabel, taskTypeLabel } from '@golden-crm/shared';
 import { deviceStatusLabel } from '../../../components/devices/DeviceStatusBadge';
 
 interface Props {
@@ -287,6 +287,11 @@ function taskAvailability(taskType: string, device: any, deviceTasks: any[]) {
 
 export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreated }: Props) {
   const { hasPermission } = usePermissions();
+  // DEC-032: the type's create key; the generic create path also needs
+  // open_tasks.edit, while the manual periodic path needs its type key alone (D3).
+  const canCreateType = (type: string) =>
+    hasPermission(taskCreatePermissionKey(type))
+    && (type === 'periodic_maintenance' || hasPermission('open_tasks.edit'));
   const [showDialog, setShowDialog] = useState(false);
   const [mode, setMode] = useState<'choose' | 'delivery' | 'installation' | 'activation' | 'disconnection' | 'emergency' | 'checkup' | 'retrieval' | 'return' | 'transfer' | 'periodic'>('choose');
   const [geoUnits, setGeoUnits] = useState<any[]>([]);
@@ -864,7 +869,8 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
                 <div className="grid gap-3 md:grid-cols-4">
                   {TASK_OPTIONS.map(({ type, label, Icon }) => {
                     const availability = taskAvailability(type, device, myTasks);
-                    const enabled = availability.allowed && (type !== 'periodic_maintenance' || hasPermission('tasks.periodic.create_manual'));
+                    const permitted = canCreateType(type);
+                    const enabled = availability.allowed && permitted;
                     return (
                       <button
                         key={type}
@@ -897,8 +903,8 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
                           {availability.allowed && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
                         </div>
                         <div className="mt-1 text-xs leading-relaxed">{availability.reason}</div>
-                        {availability.allowed && type === 'periodic_maintenance' && !hasPermission('tasks.periodic.create_manual') && (
-                          <div className="mt-2 text-xs font-bold text-amber-600">تحتاج صلاحية إنشاء دورية يدوياً</div>
+                        {availability.allowed && !permitted && (
+                          <div className="mt-2 text-xs font-bold text-amber-600">تحتاج صلاحية إنشاء هذا النوع من المهام</div>
                         )}
                       </button>
                     );

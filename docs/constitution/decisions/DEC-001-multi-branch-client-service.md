@@ -254,7 +254,7 @@ WHERE c.branch_id = 2                    ← زباين مسجلين بحمص
 | عرض بروفايل زبون | `clients` | `clients.view` | `BRANCH` أو "له جهاز/عقد بالفرع" |
 | تعديل بيانات زبون | `clients` | `clients.edit` | `BRANCH` فقط (فرع التسجيل) |
 | عرض مهام الجهاز | `open_tasks` | `open_tasks.view` | `BRANCH` (من `device_id`) |
-| فتح بلاغ طوارئ | `open_tasks` | `open_tasks.edit` | `BRANCH` (من `device_id`) |
+| فتح بلاغ طوارئ | `emergency_tickets` | `emergency_tickets.create` + `tasks.create.emergency_maintenance` (DEC-032 D5، كانت `open_tasks.edit` ولم تُفحص) | `BRANCH` (من فرع الزبون) |
 
 **المميزات:**
 - ✅ فريق الخدمة بيشوف الزبون يلي بيخدم جهازه

@@ -318,7 +318,8 @@ erDiagram
 
 | الملف | الصلاحية المستخدمة | الحالة |
 |---|---|---|
-| `routes/openTasks.ts` | `open_tasks.view` / `open_tasks.edit` | ✅ محدّث (migration 174) |
+| `routes/openTasks.ts` | `open_tasks.view` / `open_tasks.edit`، والإنشاء معه `tasks.create.<task_type>` | ✅ محدّث (migration 174؛ مفاتيح الأنواع migration 528، DEC-032) |
+| `routes/emergencyTickets.ts` (`POST /`) | `emergency_tickets.create` + `tasks.create.emergency_maintenance` | ✅ migration 528 (DEC-032). `GET` و`PUT` بلا فحص صلاحية |
 | `routes/fieldVisits.ts` | `marketing_visits.view` / `marketing_visits.update_result` | ⏳ ينتظر مراجعة دومان field-visits |
 | `routes/workScopes.ts` | `marketing_visits.view` / `marketing_visits.update_result` | ⏳ ينتظر مراجعة دومان workScopes |
 | `routes/emergencyResult.ts` | `marketing_visits.view` / `marketing_visits.update_result` | ⏳ ينتظر مراجعة دومان open-tasks §emergency |

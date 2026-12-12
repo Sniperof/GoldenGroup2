@@ -201,7 +201,10 @@ const PERM_LABELS: Record<string, { label: string; desc: string }> = {
   // Tasks
   'open_tasks.view': { label: 'عرض المهام والعمليات',        desc: 'الاطلاع على مهام اليوم والطوارئ والصيانة والمتابعة' },
   'open_tasks.edit': { label: 'إدارة المهام وتحديث حالاتها', desc: 'تغيير حالة المهام وتعيينها للفرق' },
-  'tasks.periodic.create_manual': { label: 'إنشاء صيانة دورية يدوياً', desc: 'إنشاء مهمة صيانة دورية يدوية لجهاز ضمن نطاق الفرع' },
+  // DEC-032: tasks.create.<type> keys take their label from the DB display_name
+  // («إنشاء مهمة: <النوع>»); only the keys needing a description are listed.
+  'tasks.create.periodic_maintenance': { label: 'إنشاء مهمة: صيانة دورية', desc: 'يكفي وحده لإنشاء دورية يدوية من صفحة الجهاز. في الإنشاء العام يحتاج معه «إدارة المهام وتحديث حالاتها»' },
+  'emergency_tickets.create': { label: 'فتح بلاغ طوارئ', desc: 'فتح بلاغ طوارئ ينشئ مهمة صيانة طارئة، ويحتاج معه «إنشاء مهمة: صيانة طارئة»' },
 
   // Planning
   'planning.view':   { label: 'عرض خطط وجداول الفرع',      desc: 'الاطلاع على ملخص الخطة وجداول الفرق' },

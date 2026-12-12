@@ -77,6 +77,7 @@ export const PERMISSION_SUBMODULE_LABELS: Record<string, string> = {
   my_visits: 'زياراتي',
   create_instant: 'إنشاء زيارة فورية',
   tasks: 'المهام',
+  task_creation: 'إنشاء المهام',
   periodic_maintenance: 'الصيانة الدورية',
   golden_warranty: 'الكفالة الذهبية',
   delivery: 'التسليم',

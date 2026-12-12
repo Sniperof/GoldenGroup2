@@ -28,7 +28,7 @@
 | 1 — فصل مسار المهمة عن قرار نتيجة التطبيق | ✅ موثّقة | أُثبتت القيم الرسمية في §هـ. لا كود دوري بعد؛ التصحيح يمنع خلط `rescheduled/cancelled` مع `final_decision`. |
 | 2 — إعدادات الصيانة الدورية | ✅ منفّذة | migration `327_periodic_maintenance_settings.sql` + helper `getPeriodicMaintenanceSettings()` + واجهة `/settings`. |
 | 3 — توليد أول دورية | ✅ منفّذة | بعد نتيجة `device_activation=activated_successfully` عبر `generateFirstPeriodicMaintenanceTask()`، مع فهرس منع دورية نشطة مكررة لكل جهاز. |
-| 4 — الإنشاء اليدوي | ✅ منفّذة | endpoint على الجهاز + صلاحية `tasks.periodic.create_manual` + payload يحفظ سبب الإنشاء والفترة المخصصة. |
+| 4 — الإنشاء اليدوي | ✅ منفّذة | endpoint على الجهاز + صلاحية `tasks.create.periodic_maintenance` (حلّت محل `tasks.periodic.create_manual`، DEC-032 D3) + payload يحفظ سبب الإنشاء والفترة المخصصة. |
 | 5 — مودل نتيجة الدورية | ⏳ | إعادة استخدام wizard الصيانة مع قرارات الدورية المصححة. |
 | 6 — توليد الدورية التالية | ✅ منفّذة جزئياً | بعد `final_decision=performed` فقط عبر `generateNextPeriodicMaintenanceTask()`؛ لا توليد بعد `partially_performed` أو `not_performed`. |
 | 7 — ربط البلاغ الطارئ بدورية قريبة | ⏳ | خيار للمستخدم لا قرار قسري. |
@@ -308,7 +308,7 @@
 
 | العنصر | التنفيذ |
 |---|---|
-| الصلاحية | `tasks.periodic.create_manual` بنطاق `GLOBAL/BRANCH` |
+| الصلاحية | `tasks.create.periodic_maintenance` بنطاق `GLOBAL/BRANCH/ASSIGNED`، وحدها على هذا المسار (DEC-032 D3). كانت `tasks.periodic.create_manual` حتى الهجرة 528 |
 | الـ endpoint | `POST /api/installed-devices/:id/periodic-maintenance` |
 | subject authorization | فرع الجهاز `installed_devices.branch_id` |
 | الإعداد الحاكم | `periodic_manual_creation_enabled` |

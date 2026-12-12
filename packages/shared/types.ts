@@ -1920,6 +1920,18 @@ export function isHiddenOperationalTaskType(taskType: string | null | undefined)
   return taskType != null && (HIDDEN_OPERATIONAL_TASK_TYPES as readonly string[]).includes(taskType);
 }
 
+// DEC-032 — creating a task needs the path's general key AND the type's own
+// create key. Only user-initiated paths check it; system-generated tasks
+// (contract chain, next periodic, result-spawned tasks) do not.
+export const TASK_CREATE_PERMISSION_PREFIX = 'tasks.create.';
+
+export function taskCreatePermissionKey(taskType: string): string {
+  return `${TASK_CREATE_PERMISSION_PREFIX}${taskType}`;
+}
+
+/** DEC-032 D5 — general key of POST /emergency-tickets. */
+export const EMERGENCY_TICKET_CREATE_PERMISSION = 'emergency_tickets.create';
+
 export interface OpenTask {
   id: number;
   clientId: number;

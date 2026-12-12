@@ -9,6 +9,7 @@ import {
   evaluateDeviceTaskEligibility,
   getTaskPhase,
   isHiddenOperationalTaskType,
+  taskCreatePermissionKey,
   taskStatusLabel,
   taskTypeLabel,
   type OpenTaskStatus,
@@ -1162,6 +1163,15 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
   if (isHiddenOperationalTaskType(taskType)) {
     return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مفعل حاليا` });
   }
+  // DEC-032 D1: the type's own create key, alongside open_tasks.edit. Checked
+  // here at endpoint level, and again on the task's branch below.
+  const typeCreatePermission = taskCreatePermissionKey(taskType);
+  if (!authorize(authContext, { permission: typeCreatePermission }).allowed) {
+    return res.status(403).json({
+      code: 'TASK_TYPE_CREATE_FORBIDDEN',
+      error: `ليس لديك صلاحية إنشاء مهمة «${taskTypeLabel(taskType)}»`,
+    });
+  }
   const taskFamily = typeof req.body?.taskFamily === 'string' ? req.body.taskFamily.trim() : 'marketing';
   let contractId = Number(req.body?.contractId) || null;
   let installedDeviceId = Number(req.body?.installedDeviceId ?? req.body?.deviceId) || null;
@@ -1781,7 +1791,8 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
 
   if (!canDeriveBranchFromInstallment) {
     const branchAccess = authorize(authContext, { permission: 'open_tasks.edit', branchId });
-    if (!branchAccess.allowed) {
+    const typeBranchAccess = authorize(authContext, { permission: typeCreatePermission, branchId });
+    if (!branchAccess.allowed || !typeBranchAccess.allowed) {
       return res.status(403).json({ error: 'ليس لديك صلاحية إنشاء مهمة ضمن هذا الفرع' });
     }
 
@@ -2042,7 +2053,8 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
       receivableSourceLabel = receivableSourceLabelInput ?? inst.sourceLabel;
 
       const collectionBranchAccess = authorize(authContext, { permission: 'open_tasks.edit', branchId });
-      if (!collectionBranchAccess.allowed) {
+      const collectionTypeAccess = authorize(authContext, { permission: typeCreatePermission, branchId });
+      if (!collectionBranchAccess.allowed || !collectionTypeAccess.allowed) {
         await pgClient.query('ROLLBACK');
         return res.status(403).json({ error: 'ليس لديك صلاحية إنشاء مهمة تسديد ذمة ضمن فرع هذا القسط' });
       }

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, History, Loader2, MapPin, PauseCircle, RotateCcw, Truck, Unplug, Wrench, Zap } from '../../../components/ui/icons';
 import { DeviceStatusBadge, deviceStatusLabel } from '../../../components/devices/DeviceStatusBadge';
 import { SectionShell } from './SectionShell';
+import { useCanCreateTask } from '../../../hooks/useCanCreateTask';
 import { api } from '../../../lib/api';
 import GeoSmartSearch, { formatGeoUnitLastLevels, type GeoSelection } from '../../../components/GeoSmartSearch';
 import MapPicker from '../../../components/MapPicker';
@@ -154,6 +155,7 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
   const [disconnectionCreationReasons, setDisconnectionCreationReasons] = useState<CreationReasonOption[]>([]);
   const [disconnectionCreationReason, setDisconnectionCreationReason] = useState('');
   const next = ALLOWED_NEXT_TASK[device?.status];
+  const canCreateTask = useCanCreateTask();
   // Guard against duplicate scheduling — backend rejects with 409 if a task
   // of the same type is already open on this device. Hide the button when
   // such a task exists and show a helper pointing to the existing one.
@@ -457,11 +459,11 @@ export function OperationalStatusSection({ device, tasks, canManageDeliverySuspe
                 <AlertCircle className="h-3.5 w-3.5" />
                 يوجد مهمة {next.label.replace('جدولة مهمة ', '')} نشطة بالفعل #{existingActiveTask.id}
               </span>
-            ) : (
+            ) : canCreateTask(next.type) ? (
               <Button size="sm" icon={next.Icon} onClick={handleSchedule} loading={busy}>
                 {next.label}
               </Button>
-            ))}
+            ) : null)}
             {canManageDeliverySuspension && device?.status === 'pending_delivery' && (
               <Button size="sm" variant="secondary" icon={PauseCircle} onClick={openSuspensionChange}>
                 تعليق التسليم
