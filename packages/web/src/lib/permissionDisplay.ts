@@ -77,6 +77,7 @@ export const PERMISSION_SUBMODULE_LABELS: Record<string, string> = {
   my_visits: 'زياراتي',
   create_instant: 'إنشاء زيارة فورية',
   tasks: 'المهام',
+  task_creation: 'إنشاء المهام',
   periodic_maintenance: 'الصيانة الدورية',
   golden_warranty: 'الكفالة الذهبية',
   delivery: 'التسليم',
@@ -129,6 +130,17 @@ export const PERMISSION_SUBMODULE_LABELS: Record<string, string> = {
   human_resources: 'تقارير الموارد البشرية',
   service: 'تقارير الخدمة',
   daily_work: 'تقارير العمل اليومي',
+  app_notifications: 'إشعارات التطبيق',
+  collections: 'التحصيل من المكتب',
+  exchange_rates: 'أسعار الصرف',
+  fx_differences: 'فروقات سعر الصرف',
+  installed_device_activity_log: 'سجل تغييرات الجهاز',
+  installed_device_lifecycle: 'دورة حياة الجهاز',
+  installed_device_periodic_tracking: 'متابعة الصيانة الدورية',
+  profile_activity_log: 'سجل تغييرات الزبون',
+  profile_lifecycle: 'دورة حياة الزبون',
+  profile_ownership: 'ملكية الزبون',
+  team_types: 'أنواع الفرق',
 };
 
 function readableIdentifier(identifier: string): string {
