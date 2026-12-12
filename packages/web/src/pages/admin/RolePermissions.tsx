@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useRef } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { Navigate, useParams, useNavigate } from 'react-router-dom';
 import { useRoleStore } from '../../hooks/useRoleStore';
 import type { Permission, RolePermissionGrant } from '../../hooks/useRoleStore';
@@ -6,17 +6,25 @@ import { trpc } from '../../lib/trpc';
 import { usePermissions } from '../../hooks/usePermissions';
 import Select from '../../components/ui/Select';
 import Card from '../../components/ui/Card';
-import Checkbox from '../../components/ui/Checkbox';
 import {
   getPermissionModuleLabel,
   getPermissionSubmoduleLabel,
 } from '../../lib/permissionDisplay';
+import { confirmDialog } from '../../lib/dialogs';
+import {
+  PERMISSION_SECTIONS, LEVEL_LABELS, SCOPE_LABELS, SCOPE_ORDER,
+  allowsScope, applyGroupLevel, availableLevels, availableLevelsForScope, choiceItems, getActionLevel, nearestWiderScope,
+  buildPermissionGroups, buildProfileWarnings, groupScopeOptions,
+  ladderPermissions, pickGroupScope, readGroupState, scopeExcludedPermissions,
+} from '../../lib/permissionLadder';
+import type { GroupState, LadderLevel, LadderPermission, PermissionGroup } from '../../lib/permissionLadder';
 import {
   ShieldCheck, ChevronRight, Save, Loader2, AlertTriangle,
   Key, Eye, Plus, Pencil, Trash2,
   ToggleRight, Award, Users, BookOpen, ClipboardList,
   Briefcase, GraduationCap, Settings, ListChecks, CheckCheck,
-  UserCheck, Calendar, FileText, AlertCircle, BarChart2, ChevronDown
+  UserCheck, Calendar, FileText, AlertCircle, BarChart2, ChevronDown,
+  Check, Search, Undo2, Info, Lock,
 } from '../../components/ui/icons';
 
 type ScopeType = RolePermissionGrant['scopeType'];
@@ -340,6 +348,45 @@ function getPermDesc(perm: Permission): string | null {
   return PERM_LABELS[perm.key]?.desc ?? null;
 }
 
+
+// ── Ladder adapters ───────────────────────────────────────────────────────────
+function toLadderPermission(perm: Permission): LadderPermission {
+  const { module, subModule } = getPermissionGrouping(perm);
+  return {
+    id: perm.id,
+    key: perm.key,
+    module,
+    subModule,
+    action: perm.action ?? '',
+    allowedScopes: (perm.allowedScopes ?? []) as ScopeType[],
+    displayOrder: perm.displayOrder ?? 0,
+  };
+}
+
+function sameGrants(a: ReadonlyMap<number, ScopeType>, b: ReadonlyMap<number, ScopeType>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [id, scope] of a) if (b.get(id) !== scope) return false;
+  return true;
+}
+
+const LEVEL_VERBS: Record<1 | 2 | 3, string> = { 3: 'يدير', 2: 'يعدّل وينشئ', 1: 'يرى' };
+
+const DETAIL_COLUMNS: Array<{ key: string; level: 1 | 2 | 3 | null; label: string; className: string; tileOn: string; dotOn: string }> = [
+  { key: 'view', level: 1, label: 'عرض', className: 'bg-sky-100 text-sky-700', tileOn: 'border-sky-300', dotOn: 'bg-sky-500' },
+  { key: 'edit', level: 2, label: 'تعديل', className: 'bg-amber-100 text-amber-800', tileOn: 'border-amber-300', dotOn: 'bg-amber-500' },
+  { key: 'manage', level: 3, label: 'إدارة', className: 'bg-rose-100 text-rose-700', tileOn: 'border-rose-300', dotOn: 'bg-rose-500' },
+  { key: 'extras', level: null, label: 'خصائص إضافية', className: 'bg-slate-200 text-slate-700', tileOn: 'border-slate-400', dotOn: 'bg-slate-500' },
+];
+
+const LEVEL_BAR_CLASS: Record<1 | 2 | 3, string> = { 1: 'bg-sky-300', 2: 'bg-amber-300', 3: 'bg-rose-300' };
+
+const LEVEL_ACTIVE_CLASS: Record<LadderLevel, string> = {
+  0: 'bg-slate-200 text-slate-700',
+  1: 'bg-sky-100 text-sky-700',
+  2: 'bg-amber-100 text-amber-800',
+  3: 'bg-rose-100 text-rose-700',
+};
+
 // ── Main Page ─────────────────────────────────────────────────────────────────
 export default function RolePermissions() {
   const { id } = useParams<{ id: string }>();
@@ -350,15 +397,37 @@ export default function RolePermissions() {
   const { roles, allPermissions, fetchRoles, fetchPermissions, updateRolePermissions } = useRoleStore();
   const role = roles.find(r => r.id === roleId);
   const canManageRolePermissions = hasPermission('admin.roles.manage');
-  const isProtectedRole = role?.isSystem || role?.isProtected;
+  const isProtectedRole = !!(role?.isSystem || role?.isProtected);
+  const readOnly = !canManageRolePermissions || isProtectedRole;
 
   const [assigned, setAssigned] = useState<Map<number, ScopeType>>(new Map());
-  const previousScopes = useRef(new Map<number, ScopeType>());
+  const [savedAssigned, setSavedAssigned] = useState<Map<number, ScopeType>>(new Map());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
-  const [openModules, setOpenModules] = useState<Set<string>>(new Set());
+  const [defaultScope, setDefaultScope] = useState<ScopeType>('BRANCH');
+  const [groupScopes, setGroupScopes] = useState<Map<string, ScopeType>>(new Map());
+  const [activeSection, setActiveSection] = useState(PERMISSION_SECTIONS[0].key);
+  const [openDetails, setOpenDetails] = useState<Set<string>>(new Set());
+  const [search, setSearch] = useState('');
+  const [templateRoleId, setTemplateRoleId] = useState<number>(0);
+  const [highlightGroup, setHighlightGroup] = useState<string | null>(null);
+  const [warningsOpen, setWarningsOpen] = useState(false);
+  const [openProfileSections, setOpenProfileSections] = useState<Set<string>>(new Set([PERMISSION_SECTIONS[0].key]));
+
+  useEffect(() => {
+    setOpenProfileSections(prev => (prev.has(activeSection) ? prev : new Set(prev).add(activeSection)));
+  }, [activeSection]);
+
+  function toggleProfileSection(key: string) {
+    setOpenProfileSections(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
 
   useEffect(() => {
     Promise.all([fetchRoles(), fetchPermissions()]).then(() => setLoading(false));
@@ -368,103 +437,206 @@ export default function RolePermissions() {
     if (!roleId) return;
     trpc.roles.getPermissions.query({ id: roleId })
       .then((perms: RolePermissionGrant[]) => {
-        setAssigned(new Map(perms.map(p => [p.id, p.scopeType ?? getDefaultScope(p)])));
+        const map = new Map<number, ScopeType>(perms.map(p => [p.id, p.scopeType ?? getDefaultScope(p)]));
+        setAssigned(map);
+        setSavedAssigned(new Map(map));
       })
       .catch(() => {});
   }, [roleId]);
 
-  // Group by module → subModule
-  const grouped = useMemo(() => {
-    const map: Record<string, Record<string, Permission[]>> = {};
-    for (const p of allPermissions) {
-      if (isLegacyPermission(p)) continue;
-      const { module: mod, subModule: sub } = getPermissionGrouping(p);
-      if (!map[mod]) map[mod] = {};
-      if (!map[mod][sub]) map[mod][sub] = [];
-      map[mod][sub].push(p);
+  const permById = useMemo(() => new Map(allPermissions.map(p => [p.id, p])), [allPermissions]);
+
+  const groups = useMemo(
+    () => buildPermissionGroups(allPermissions.filter(p => !isLegacyPermission(p)).map(toLadderPermission)),
+    [allPermissions],
+  );
+
+  const groupsBySection = useMemo(() => {
+    const map = new Map<string, PermissionGroup[]>();
+    for (const g of groups) {
+      const list = map.get(g.sectionKey) ?? [];
+      list.push(g);
+      map.set(g.sectionKey, list);
     }
     return map;
-  }, [allPermissions]);
+  }, [groups]);
 
-  const moduleEntries = useMemo(() => Object.entries(grouped), [grouped]);
-  const moduleKeys = useMemo(() => moduleEntries.map(([module]) => module), [moduleEntries]);
+  const states = useMemo(
+    () => new Map(groups.map(g => [g.id, readGroupState(g, assigned)])),
+    [groups, assigned],
+  );
+  const warnings = useMemo(() => buildProfileWarnings(groups, assigned), [groups, assigned]);
+  const dirty = useMemo(() => !sameGrants(assigned, savedAssigned), [assigned, savedAssigned]);
 
-  useEffect(() => {
-    setOpenModules(prev => new Set([...prev].filter(module => moduleKeys.includes(module))));
-  }, [moduleKeys]);
+  function labelOf(p: LadderPermission): string {
+    const perm = permById.get(p.id);
+    return perm ? getPermLabel(perm) : p.key;
+  }
 
-  function toggle(perm: Permission) {
-    if (!canManageRolePermissions || isProtectedRole) return;
+  function groupLabel(g: PermissionGroup): string {
+    return getSubModuleLabel(g.subModule);
+  }
+
+  function isGroupOn(g: PermissionGroup): boolean {
+    const s = states.get(g.id);
+    if (!s) return false;
+    if (s.kind === 'custom') return true;
+    if (s.kind === 'choices') return s.granted.length > 0;
+    return s.level > 0 || g.extras.some(p => assigned.has(p.id));
+  }
+
+  function scopeFor(g: PermissionGroup): ScopeType {
+    const s = states.get(g.id);
+    if (s?.kind === 'level' && s.scope) return s.scope;
+    const chosen = groupScopes.get(g.id);
+    if (s?.kind === 'choices') {
+      if (chosen) return chosen;
+      const counts = new Map<ScopeType, number>();
+      for (const p of s.granted) {
+        const sc = assigned.get(p.id)!;
+        if (allowsScope(p, sc)) counts.set(sc, (counts.get(sc) ?? 0) + 1);
+      }
+      const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (top) return top[0];
+    }
+    const grantedExtra = g.extras.find(p => assigned.has(p.id));
+    if (grantedExtra) return assigned.get(grantedExtra.id)!;
+    return chosen ?? pickGroupScope(g, defaultScope);
+  }
+
+  function setLevel(g: PermissionGroup, level: LadderLevel) {
+    if (readOnly) return;
+    const scope = scopeFor(g);
+    setAssigned(prev => applyGroupLevel(g, prev, level, scope).assigned);
+  }
+
+  function changeGroupScope(g: PermissionGroup, scope: ScopeType) {
+    if (readOnly) return;
+    setGroupScopes(prev => new Map(prev).set(g.id, scope));
+    const s = states.get(g.id);
+    if (s?.kind === 'choices') {
+      setAssigned(prev => {
+        const next = new Map(prev);
+        for (const p of g.all) if (next.has(p.id) && allowsScope(p, scope)) next.set(p.id, scope);
+        return next;
+      });
+      return;
+    }
+    const current = s?.kind === 'level' ? s.level : 0;
+    const plus = s?.kind === 'level' ? s.plus : [];
+    const levels = availableLevelsForScope(g, scope);
+    const level = ([...levels].reverse().find(l => l <= current) ?? 0) as LadderLevel;
     setAssigned(prev => {
-      const next = new Map(prev);
-      if (next.has(perm.id)) {
-        previousScopes.current.set(perm.id, next.get(perm.id)!);
-        next.delete(perm.id);
-      } else {
-        const prevScope = previousScopes.current.get(perm.id);
-        next.set(perm.id, prevScope ?? getDefaultScope(perm));
+      const next = applyGroupLevel(g, prev, level, scope).assigned;
+      for (const p of plus) {
+        if (allowsScope(p, scope)) next.set(p.id, scope);
+        else if (prev.get(p.id) === nearestWiderScope(p, scope)) next.set(p.id, prev.get(p.id)!);
       }
       return next;
     });
   }
 
-  function setScope(permId: number, scopeType: ScopeType) {
-    if (!canManageRolePermissions || isProtectedRole) return;
+  function toggleKey(g: PermissionGroup, p: LadderPermission) {
+    if (readOnly) return;
+    const scope = scopeFor(g);
     setAssigned(prev => {
       const next = new Map(prev);
-      next.set(permId, scopeType);
+      if (next.has(p.id)) next.delete(p.id);
+      else if (allowsScope(p, scope)) next.set(p.id, scope);
       return next;
     });
   }
 
-  function toggleSubModule(perms: Permission[]) {
-    if (!canManageRolePermissions || isProtectedRole) return;
-    const ids = perms.map(p => p.id);
-    const allSelected = ids.every(id => assigned.has(id));
+  /** «زر منح صريح»: grants one refused key at the nearest wider scope it accepts. */
+  function grantExplicit(p: LadderPermission, scope: ScopeType) {
+    if (readOnly) return;
+    setAssigned(prev => new Map(prev).set(p.id, scope));
+  }
+
+  /** Choice item: dependent keys (export) need the base key (view); removing the base removes the item. */
+  function toggleChoice(g: PermissionGroup, keys: LadderPermission[], p: LadderPermission) {
+    if (readOnly) return;
+    const scope = scopeFor(g);
+    const base = keys[0];
     setAssigned(prev => {
       const next = new Map(prev);
-      allSelected ? ids.forEach(id => next.delete(id)) : ids.forEach(id => {
-        const perm = perms.find(p => p.id === id)!;
-        next.set(id, getDefaultScope(perm));
-      });
+      if (next.has(p.id)) {
+        if (p.id === base.id) keys.forEach(k => next.delete(k.id));
+        else next.delete(p.id);
+        return next;
+      }
+      if (!allowsScope(p, scope)) return prev;
+      next.set(p.id, scope);
+      if (p.id !== base.id && !next.has(base.id) && allowsScope(base, scope)) next.set(base.id, scope);
       return next;
     });
   }
 
-  function toggleModule(subGroups: Record<string, Permission[]>) {
-    if (!canManageRolePermissions || isProtectedRole) return;
-    const allPerms = Object.values(subGroups).flat();
-    const ids = allPerms.map(p => p.id);
-    const allSelected = ids.every(id => assigned.has(id));
+  function setChoiceAll(g: PermissionGroup, on: boolean) {
+    if (readOnly) return;
+    const scope = scopeFor(g);
     setAssigned(prev => {
       const next = new Map(prev);
-      allSelected ? ids.forEach(id => next.delete(id)) : ids.forEach(id => {
-        const perm = allPerms.find(p => p.id === id)!;
-        next.set(id, getDefaultScope(perm));
-      });
+      for (const p of g.all) {
+        if (!on) next.delete(p.id);
+        else if (!next.has(p.id) && allowsScope(p, scope)) next.set(p.id, scope);
+      }
       return next;
     });
   }
 
-  function toggleModulePanel(module: string) {
-    setOpenModules(prev => {
+  function choiceKeyLabel(p: LadderPermission): string {
+    if (p.action === 'export') return 'تصدير';
+    if (p.action === 'download') return 'تنزيل';
+    const level = getActionLevel(p.action);
+    return level ? LEVEL_LABELS[level] : labelOf(p);
+  }
+
+  function toggleDetails(groupKey: string) {
+    setOpenDetails(prev => {
       const next = new Set(prev);
-      if (next.has(module)) next.delete(module);
-      else next.add(module);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
       return next;
     });
   }
 
-  function expandAllModules() {
-    setOpenModules(new Set(moduleKeys));
+  function jumpTo(g: PermissionGroup) {
+    setSearch('');
+    setActiveSection(g.sectionKey);
+    setHighlightGroup(g.id);
+    window.setTimeout(() => {
+      document.getElementById(`perm-group-${g.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 50);
+    window.setTimeout(() => setHighlightGroup(current => (current === g.id ? null : current)), 2500);
   }
 
-  function collapseAllModules() {
-    setOpenModules(new Set());
+  async function copyFromRole(sourceId: number) {
+    if (readOnly || !sourceId) return;
+    const source = roles.find(r => r.id === sourceId);
+    const ok = await confirmDialog({
+      title: 'البدء من دور قائم',
+      message: `ستحلّ صلاحيات «${source?.displayName ?? sourceId}» محلّ صلاحيات هذا الدور على الشاشة. لا يُحفظ شيء حتى تضغط «حفظ التغييرات».`,
+      confirmText: 'نسخ الصلاحيات',
+    });
+    if (!ok) {
+      setTemplateRoleId(0);
+      return;
+    }
+    try {
+      const grants = await trpc.roles.getPermissions.query({ id: sourceId });
+      setAssigned(new Map(grants.map((p: RolePermissionGrant) => [p.id, p.scopeType ?? getDefaultScope(p)])));
+      setGroupScopes(new Map());
+      setError('');
+    } catch (e: any) {
+      setError(e?.message ?? 'تعذّر تحميل صلاحيات الدور');
+    } finally {
+      setTemplateRoleId(0);
+    }
   }
 
   async function handleSave() {
-    if (!canManageRolePermissions || isProtectedRole) return;
+    if (readOnly) return;
     setSaving(true);
     setError('');
     setSuccess(false);
@@ -473,6 +645,7 @@ export default function RolePermissions() {
         roleId,
         [...assigned.entries()].map(([permissionId, scopeType]) => ({ permissionId, scopeType })),
       );
+      setSavedAssigned(new Map(assigned));
       setSuccess(true);
       setTimeout(() => setSuccess(false), 3000);
     } catch (e: any) {
@@ -481,6 +654,47 @@ export default function RolePermissions() {
       setSaving(false);
     }
   }
+
+  // ── Role profile («ملامح الدور») ──────────────────────────────────────────
+  const profile = useMemo(() => {
+    return PERMISSION_SECTIONS.map(section => {
+      const list = groupsBySection.get(section.key) ?? [];
+      const items: Array<{ group: PermissionGroup; level: 1 | 2 | 3; scope: ScopeType; plus: number; exceptions: number }> = [];
+      const choices: Array<{ group: PermissionGroup; granted: number; total: number }> = [];
+      const extras: Array<{ group: PermissionGroup; permission: LadderPermission }> = [];
+      const custom: PermissionGroup[] = [];
+      for (const g of list) {
+        const s = states.get(g.id);
+        if (!s) continue;
+        if (s.kind === 'custom') custom.push(g);
+        else if (s.kind === 'choices') {
+          if (s.granted.length) choices.push({ group: g, granted: s.granted.length, total: s.total });
+          continue;
+        } else if (s.level > 0 && s.scope) {
+          items.push({ group: g, level: s.level as 1 | 2 | 3, scope: s.scope, plus: s.plus.length, exceptions: s.exceptions.length });
+        }
+        for (const p of g.extras) if (assigned.has(p.id)) extras.push({ group: g, permission: p });
+      }
+      items.sort((a, b) => b.level - a.level);
+      const counts = { 3: 0, 2: 0, 1: 0 } as Record<1 | 2 | 3, number>;
+      for (const item of items) counts[item.level]++;
+      return { section, total: list.length, items, choices, extras, custom, counts };
+    });
+  }, [groupsBySection, states, assigned]);
+
+  const reachedSections = profile.filter(s => s.items.length || s.choices.length || s.extras.length || s.custom.length);
+  const unreachedSections = profile.filter(s => s.total > 0 && !s.items.length && !s.choices.length && !s.extras.length && !s.custom.length);
+
+  const totals = reachedSections.reduce(
+    (acc, s) => ({
+      3: acc[3] + s.counts[3],
+      2: acc[2] + s.counts[2],
+      1: acc[1] + s.counts[1],
+      extras: acc.extras + s.extras.length,
+      custom: acc.custom + s.custom.length,
+    }),
+    { 3: 0, 2: 0, 1: 0, extras: 0, custom: 0 },
+  );
 
   if (loading) {
     return (
@@ -498,112 +712,467 @@ export default function RolePermissions() {
     return <Navigate to="/admin/roles" replace />;
   }
 
-  const visibleAssignedCount = Object.values(grouped)
-    .flatMap(subGroups => Object.values(subGroups).flat())
-    .filter(permission => assigned.has(permission.id)).length;
-  const totalPerms = Object.values(grouped)
-    .reduce((sum, subGroups) => sum + Object.values(subGroups).flat().length, 0);
-  const grantedPercent = totalPerms > 0 ? Math.round((visibleAssignedCount / totalPerms) * 100) : 0;
+  const enabledGroups = groups.filter(isGroupOn).length;
+  const scopeSelectOptions = SCOPE_ORDER.map(s => ({ value: s, label: SCOPE_LABELS[s] }));
+  const templateOptions = [
+    { value: 0, label: 'البدء من دور قائم…' },
+    ...roles.filter(r => r.id !== roleId).map(r => ({ value: r.id, label: r.displayName })),
+  ];
+
+  const query = search.trim();
+  const visibleGroups: PermissionGroup[] = query
+    ? groups.filter(g => {
+        const haystack = [groupLabel(g), getModuleConfig(g.module).label, ...g.all.map(labelOf)].join(' ');
+        return haystack.includes(query);
+      })
+    : groupsBySection.get(activeSection) ?? [];
+
+  const visibleByModule: Array<[string, PermissionGroup[]]> = [];
+  for (const g of visibleGroups) {
+    const existing = visibleByModule.find(([m]) => m === g.module);
+    if (existing) existing[1].push(g);
+    else visibleByModule.push([g.module, [g]]);
+  }
+
+  function renderKeyTile(g: PermissionGroup, p: LadderPermission, scope: ScopeType, tone: { tileOn: string; dotOn: string }, label = labelOf(p)) {
+    const perm = permById.get(p.id);
+    const on = assigned.has(p.id);
+    const allowed = on || allowsScope(p, scope);
+    const desc = perm ? getPermDesc(perm) : null;
+    const keyScope = assigned.get(p.id);
+    const wider = allowed ? null : nearestWiderScope(p, scope);
+    if (!allowed) {
+      return (
+        <div key={p.id} className="w-full flex items-start gap-2 rounded-lg border border-dashed border-slate-200 px-2.5 py-2">
+          <span className="mt-0.5 w-4 h-4 shrink-0 rounded-full flex items-center justify-center text-slate-300">
+            <Lock className="w-3 h-3" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs font-medium leading-snug text-slate-400">{label}</span>
+            <span className="mt-0.5 block text-[11px] text-amber-600">لا يقبل «{SCOPE_LABELS[scope]}»</span>
+            {wider && !readOnly && (
+              <button
+                type="button"
+                onClick={() => grantExplicit(p, wider)}
+                className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+              >
+                <Plus className="w-3 h-3" />
+                امنحه بنطاق «{SCOPE_LABELS[wider]}»
+              </button>
+            )}
+          </span>
+        </div>
+      );
+    }
+    return (
+      <button
+        key={p.id}
+        type="button"
+        role="switch"
+        aria-checked={on}
+        disabled={readOnly}
+        onClick={() => toggleKey(g, p)}
+        className={`w-full flex items-start gap-2 rounded-lg border px-2.5 py-2 text-right transition-colors ${
+          on ? `${tone.tileOn} bg-white` : 'border-slate-200 bg-white hover:border-slate-300'
+        } ${readOnly ? 'cursor-default' : ''}`}
+      >
+        <span className={`mt-0.5 w-4 h-4 shrink-0 rounded-full flex items-center justify-center ${on ? tone.dotOn : 'border border-slate-300'}`}>
+          {on && <Check className="w-3 h-3 text-white" />}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className={`block text-xs font-medium leading-snug ${on ? 'text-slate-800' : 'text-slate-600'}`}>{label}</span>
+          {desc && <span className="block text-[11px] text-slate-400 leading-relaxed line-clamp-2">{desc}</span>}
+          {on && keyScope && keyScope !== scope && (
+            <span className="mt-1 inline-block rounded bg-amber-50 px-1.5 text-[11px] text-amber-800">بنطاق «{SCOPE_LABELS[keyScope]}»</span>
+          )}
+        </span>
+      </button>
+    );
+  }
+
+  function renderScopeControl(g: PermissionGroup, scope: ScopeType) {
+    const scopeOptions = groupScopeOptions(g);
+    if (scopeOptions.length > 1) {
+      return (
+        <Select<ScopeType>
+          value={scope}
+          onChange={v => changeGroupScope(g, v)}
+          disabled={readOnly}
+          ariaLabel={`نطاق ${groupLabel(g)}`}
+          size="sm"
+          options={scopeOptions.map(s => ({ value: s, label: SCOPE_LABELS[s] }))}
+        />
+      );
+    }
+    if (scopeOptions.length === 1) {
+      return (
+        <span className="inline-block rounded-lg border border-slate-100 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-500">
+          {SCOPE_LABELS[scopeOptions[0]]} فقط
+        </span>
+      );
+    }
+    return null;
+  }
+
+  function renderChoiceGroup(g: PermissionGroup, state: Extract<GroupState, { kind: 'choices' }>) {
+    const scope = scopeFor(g);
+    const items = choiceItems(g);
+    const allOn = g.all.every(p => assigned.has(p.id) || !allowsScope(p, scope));
+    return (
+      <div
+        key={g.id}
+        id={`perm-group-${g.id}`}
+        className={`px-4 py-3 transition-colors ${highlightGroup === g.id ? 'bg-amber-50' : ''}`}
+      >
+        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_auto] gap-3 md:items-center">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm font-semibold text-slate-800">{groupLabel(g)}</span>
+              <span className="rounded-full bg-slate-100 text-slate-600 px-2 py-0.5 text-xs font-medium">
+                {state.granted.length} من {state.total}
+              </span>
+              {query && (
+                <span className="rounded-full bg-slate-100 text-slate-500 px-2 py-0.5 text-xs">{getModuleConfig(g.module).label}</span>
+              )}
+            </div>
+            <p className="text-xs mt-0.5 text-slate-400">اختيارات مستقلة: فعّل ما يحتاجه الدور منها</p>
+          </div>
+          {!readOnly ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setChoiceAll(g, !allOn)}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                {allOn ? 'إلغاء الكل' : 'تحديد الكل'}
+              </button>
+            </div>
+          ) : <span />}
+          <div className="shrink-0 w-32">{renderScopeControl(g, scope)}</div>
+        </div>
+
+        <div className="mt-2 grid gap-1.5 sm:grid-cols-2 2xl:grid-cols-3">
+          {items.map(item => {
+            if (item.keys.length === 1) {
+              return renderKeyTile(g, item.keys[0], scope, { tileOn: 'border-sky-300', dotOn: 'bg-sky-500' });
+            }
+            const base = item.keys[0];
+            const baseOn = assigned.has(base.id);
+            return (
+              <div
+                key={item.id}
+                className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${baseOn ? 'border-sky-300 bg-white' : 'border-slate-200 bg-white'}`}
+              >
+                <span className={`min-w-0 flex-1 text-xs font-medium leading-snug ${baseOn ? 'text-slate-800' : 'text-slate-600'}`}>
+                  {labelOf(base).replace(/^عرض\s+/, '')}
+                </span>
+                {item.keys.map(p => {
+                  const on = assigned.has(p.id);
+                  const allowed = on || allowsScope(p, scope);
+                  const keyScope = assigned.get(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="switch"
+                      aria-checked={on}
+                      aria-label={`${choiceKeyLabel(p)} ${labelOf(base)}`}
+                      disabled={readOnly || !allowed}
+                      title={allowed ? (keyScope && keyScope !== scope ? `بنطاق «${SCOPE_LABELS[keyScope]}»` : undefined) : `لا يقبل «${SCOPE_LABELS[scope]}»`}
+                      onClick={() => toggleChoice(g, item.keys, p)}
+                      className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        on
+                          ? 'border-sky-200 bg-sky-50 text-sky-700'
+                          : allowed
+                            ? 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                            : 'border-dashed border-slate-200 text-slate-300 cursor-not-allowed'
+                      }`}
+                    >
+                      {on ? <Check className="w-3 h-3" /> : allowed ? <Plus className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                      {choiceKeyLabel(p)}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  function renderGroup(g: PermissionGroup) {
+    const state: GroupState = states.get(g.id) ?? { kind: 'level', level: 0, scope: null, plus: [], exceptions: [] };
+    if (state.kind === 'choices') return renderChoiceGroup(g, state);
+    const isCustom = state.kind === 'custom';
+    const scope = scopeFor(g);
+    const levelsForScope = availableLevelsForScope(g, scope);
+    const excluded = scopeExcludedPermissions(g, state, assigned);
+    const currentLevel = state.kind === 'level' ? state.level : null;
+    const plus = state.kind === 'level' ? state.plus : [];
+    const exceptions = state.kind === 'level' ? state.exceptions : [];
+    const grantedLadder = ladderPermissions(g).filter(p => assigned.has(p.id));
+    const showDetails = isCustom || openDetails.has(g.id);
+    const hasLadder = availableLevels(g).length > 0;
+
+    const plusText = ([2, 3] as const)
+      .map(l => {
+        const keys = plus.filter(p => getActionLevel(p.action) === l);
+        return keys.length ? `+ من ${LEVEL_LABELS[l]}: ${keys.map(labelOf).join('، ')}` : '';
+      })
+      .filter(Boolean)
+      .join(' ');
+
+    const description = isCustom
+      ? `منح مخصّص لا يطابق درجة (${grantedLadder.length} من ${ladderPermissions(g).length}) — يبقى كما هو حتى تختار درجة`
+      : currentLevel
+        ? `${LEVEL_LABELS[currentLevel]} كامل${plusText ? ` ${plusText}` : ''}`
+        : hasLadder ? 'لا يصل إليها' : 'خصائص فقط';
+
+    return (
+      <div
+        key={g.id}
+        id={`perm-group-${g.id}`}
+        className={`px-4 py-3 transition-colors ${highlightGroup === g.id ? 'bg-amber-50' : ''}`}
+      >
+        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_auto] gap-3 md:items-center">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm font-semibold text-slate-800">{groupLabel(g)}</span>
+              {isCustom && (
+                <span className="rounded-full bg-violet-50 text-violet-700 px-2 py-0.5 text-xs font-medium">مخصّص</span>
+              )}
+              {query && (
+                <span className="rounded-full bg-slate-100 text-slate-500 px-2 py-0.5 text-xs">{getModuleConfig(g.module).label}</span>
+              )}
+            </div>
+            <p className={`text-xs mt-0.5 line-clamp-2 ${isCustom ? 'text-violet-600' : currentLevel ? 'text-slate-500' : 'text-slate-400'}`}>
+              {description}
+            </p>
+            {exceptions.length > 0 && (
+              <p className="text-[11px] mt-0.5 text-amber-700">
+                {exceptions.map(p => `${labelOf(p)} بنطاق «${SCOPE_LABELS[assigned.get(p.id)!]}»`).join('، ')}
+              </p>
+            )}
+          </div>
+
+          {hasLadder ? (
+            <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 shrink-0" role="radiogroup" aria-label={`درجة ${groupLabel(g)}`}>
+              {([0, 1, 2, 3] as LadderLevel[]).map(level => {
+                const exists = level === 0 || g.levels[level as 1 | 2 | 3].length > 0;
+                const allowed = level === 0 || levelsForScope.includes(level as 1 | 2 | 3);
+                const active = currentLevel === level;
+                const plusCount = level > 0 ? plus.filter(p => getActionLevel(p.action) === level).length : 0;
+                const title = level === 0
+                  ? 'إزالة كل درجات المجموعة'
+                  : !exists
+                    ? 'لا توجد صلاحيات بهذه الدرجة'
+                    : !allowed
+                      ? `لا تقبل نطاق «${SCOPE_LABELS[scope]}»`
+                      : g.levels[level as 1 | 2 | 3].map(labelOf).join('، ');
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    title={plusCount ? `${title} — ممنوح منها ${plusCount}` : title}
+                    disabled={readOnly || !exists || !allowed}
+                    onClick={() => setLevel(g, level)}
+                    className={`relative min-w-[3.75rem] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      active
+                        ? LEVEL_ACTIVE_CLASS[level]
+                        : plusCount
+                          ? 'text-slate-600 bg-slate-50 hover:bg-slate-100'
+                          : exists && allowed
+                            ? 'text-slate-500 hover:bg-slate-50'
+                            : 'text-slate-300 cursor-not-allowed'
+                    } ${readOnly && !active ? 'cursor-default' : ''}`}
+                  >
+                    {LEVEL_LABELS[level]}
+                    {plusCount > 0 && (
+                      <span className={`absolute -top-1.5 -left-1 rounded-full px-1 text-[10px] leading-4 font-bold ${LEVEL_ACTIVE_CLASS[level]}`}>
+                        +{plusCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : <span />}
+
+          <div className="shrink-0 w-32">{!isCustom && renderScopeControl(g, scope)}</div>
+        </div>
+
+        {excluded.length > 0 && state.kind === 'level' && state.scope && (
+          <div className="mt-2 flex items-start gap-1.5 text-xs text-amber-700 flex-wrap">
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <span>لم يُمنح لأنه لا يقبل نطاق «{SCOPE_LABELS[state.scope]}»:</span>
+            {excluded.map(p => {
+              const wider = nearestWiderScope(p, state.scope!);
+              return (
+                <span key={p.id} className="inline-flex items-center gap-1">
+                  <span className="font-medium">{labelOf(p)}</span>
+                  {wider && !readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => grantExplicit(p, wider)}
+                      className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                    >
+                      امنحه بنطاق «{SCOPE_LABELS[wider]}»
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+          {g.extras.map(p => {
+            const on = assigned.has(p.id);
+            const allowed = on || allowsScope(p, scope);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                disabled={readOnly || !allowed}
+                title={allowed ? undefined : `لا تقبل نطاق «${SCOPE_LABELS[scope]}»`}
+                onClick={() => toggleKey(g, p)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                  on
+                    ? 'border-sky-200 bg-sky-50 text-sky-700'
+                    : allowed
+                      ? 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                      : 'border-slate-100 bg-white text-slate-300 cursor-not-allowed'
+                }`}
+              >
+                {on ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                {labelOf(p)}
+              </button>
+            );
+          })}
+          {!isCustom && (
+            <button
+              type="button"
+              onClick={() => toggleDetails(g.id)}
+              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-sky-600 px-1"
+            >
+              <ChevronDown className={`w-3 h-3 transition-transform ${showDetails ? 'rotate-180' : ''}`} />
+              المفاتيح ({g.all.length})
+            </button>
+          )}
+        </div>
+
+        {showDetails && (
+          <div className="mt-2 grid gap-2 sm:grid-cols-2 2xl:grid-cols-4">
+            {DETAIL_COLUMNS.map(column => {
+              const keys = column.level ? g.levels[column.level] : g.extras;
+              if (keys.length === 0) return null;
+              const grantedCount = keys.filter(p => assigned.has(p.id)).length;
+              return (
+                <div key={column.key} className="rounded-xl bg-slate-50/70 p-2">
+                  <div className="flex items-center justify-between px-1 pb-1.5">
+                    <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${column.className}`}>{column.label}</span>
+                    <span className="text-[11px] text-slate-400">{grantedCount}/{keys.length}</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {keys.map(p => renderKeyTile(g, p, scope, column))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="h-full overflow-y-auto bg-slate-50">
-      <div className="max-w-4xl mx-auto px-4 py-8 space-y-5">
+      <div className="w-full px-4 lg:px-6 py-5 space-y-4">
 
         {/* Header */}
         <div className="flex items-center gap-3 flex-wrap">
           <button
             onClick={() => navigate('/admin/roles')}
             className="p-2 rounded-xl hover:bg-slate-200 text-slate-500 transition-colors"
+            aria-label="رجوع إلى الأدوار"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
-          <div className="w-10 h-10 rounded-xl bg-sky-500 flex items-center justify-center shadow-lg shadow-sky-500/30 shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-sky-500 flex items-center justify-center shrink-0">
             <Key className="w-5 h-5 text-white" />
           </div>
           <div className="flex-1 min-w-0">
-            <h1 className="text-2xl font-bold text-slate-800 truncate">
-              صلاحيات دور: <span className="text-sky-600">{role?.displayName ?? `#${roleId}`}</span>
+            <h1 className="text-xl font-bold text-slate-800 truncate">
+              صلاحيات دور: <span className="text-sky-600">{role.displayName}</span>
             </h1>
             <p className="text-xs text-slate-500">
-              {visibleAssignedCount} صلاحية مُفعَّلة من أصل {totalPerms}
+              {enabledGroups} مجموعة مفعّلة من {groups.length} · {assigned.size} مفتاح ممنوح
+              {dirty && <span className="text-amber-600"> · تغييرات غير محفوظة</span>}
             </p>
           </div>
+          {dirty && !readOnly && (
+            <button
+              onClick={() => setAssigned(new Map(savedAssigned))}
+              className="flex items-center gap-1.5 text-sm text-slate-600 px-3 py-2.5 rounded-xl hover:bg-slate-200 transition-colors"
+            >
+              <Undo2 className="w-4 h-4" />
+              تراجع
+            </button>
+          )}
           <button
             onClick={handleSave}
-            disabled={saving || !canManageRolePermissions || !!isProtectedRole}
-            className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-colors shadow-sm disabled:opacity-50 shrink-0"
+            disabled={saving || readOnly || !dirty}
+            className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-colors disabled:opacity-50 shrink-0"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             حفظ التغييرات
           </button>
         </div>
 
-        {/* Progress bar */}
+        {/* Toolbar */}
         <Card padding="sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-            <span>نسبة الصلاحيات الممنوحة</span>
-            <span className="font-bold text-slate-700">
-              {grantedPercent}%
-            </span>
-          </div>
-          <div className="w-full bg-slate-100 rounded-full h-2">
-            <div
-              className="bg-sky-500 h-2 rounded-full transition-all duration-500"
-              style={{ width: `${grantedPercent}%` }}
-            />
-          </div>
-        </Card>
-
-        <Card padding="sm" className="space-y-3">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div>
-              <p className="text-sm font-bold text-slate-800">{'\u0627\u0644\u0623\u0642\u0633\u0627\u0645'}</p>
-              <p className="text-xs text-slate-500">{'\u0643\u0644 \u0643\u0627\u0631\u062f \u0623\u0635\u0628\u062d \u0642\u0627\u0628\u0644\u0627\u064b \u0644\u0644\u0637\u064a. \u0627\u0641\u062a\u062d \u0627\u0644\u0642\u0633\u0645 \u0627\u0644\u0630\u064a \u062a\u0631\u064a\u062f\u0647 \u0641\u0642\u0637.'}</p>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3" />
+              <input
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="ابحث عن صلاحية أو مجموعة"
+                className="w-full rounded-xl border border-slate-200 bg-white pr-9 pl-3 py-2 text-sm focus:outline-none focus:border-sky-300"
+              />
             </div>
-            <div className="flex items-center gap-2 shrink-0 flex-nowrap">
-              <button
-                onClick={expandAllModules}
-                className="px-3 py-2 rounded-xl text-xs font-semibold bg-sky-50 text-sky-600 hover:bg-sky-100 transition-colors"
-              >
-                {'\u0641\u062a\u062d \u0627\u0644\u0643\u0644'}
-              </button>
-              <button
-                onClick={collapseAllModules}
-                className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors"
-              >
-                {'\u0637\u064a \u0627\u0644\u0643\u0644'}
-              </button>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-500 whitespace-nowrap">النطاق الافتراضي</span>
+              <div className="w-36">
+                <Select<ScopeType>
+                  value={defaultScope}
+                  onChange={setDefaultScope}
+                  disabled={readOnly}
+                  ariaLabel="النطاق الافتراضي للمجموعات الجديدة"
+                  size="sm"
+                  options={scopeSelectOptions}
+                />
+              </div>
             </div>
+            {!readOnly && (
+              <div className="w-56">
+                <Select<number>
+                  value={templateRoleId}
+                  onChange={v => { setTemplateRoleId(v); void copyFromRole(v); }}
+                  ariaLabel="البدء من دور قائم"
+                  size="sm"
+                  options={templateOptions}
+                />
+              </div>
+            )}
           </div>
-
-          <div className="flex flex-wrap gap-2">
-            {moduleEntries.map(([module, subGroups]) => {
-              const modCfg = getModuleConfig(module);
-              const allModulePerms = Object.values(subGroups).flat();
-              const moduleSelected = allModulePerms.filter(p => assigned.has(p.id)).length;
-              const isOpen = openModules.has(module);
-
-              return (
-                <button
-                  key={module}
-                  onClick={() => toggleModulePanel(module)}
-                  className={`inline-flex items-center gap-2 rounded-2xl border px-3 py-2 text-xs font-semibold transition-all ${
-                    isOpen
-                      ? 'border-sky-200 bg-sky-50 text-sky-700 shadow-sm'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
-                  }`}
-                >
-                  <span className={`w-6 h-6 rounded-lg flex items-center justify-center ${modCfg.color}`}>
-                    {modCfg.icon}
-                  </span>
-                  <span>{modCfg.label}</span>
-                  <span className={`rounded-full px-2 py-0.5 ${isOpen ? 'bg-sky-100 text-sky-700' : 'bg-slate-100 text-slate-500'}`}>
-                    {moduleSelected}/{allModulePerms.length}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          <p className="text-[11px] text-slate-400 mt-2 flex items-center gap-1">
+            <Info className="w-3 h-3" />
+            كل درجة تشمل ما قبلها. النطاق الافتراضي يُطبَّق على المجموعات التي تفعّلها من الآن، ويمكن تغييره لكل مجموعة.
+          </p>
         </Card>
 
         {/* Feedback */}
@@ -614,7 +1183,7 @@ export default function RolePermissions() {
         )}
         {success && (
           <div className="flex items-center gap-2 text-sm text-emerald-600 bg-emerald-50 rounded-xl p-4">
-            <ShieldCheck className="w-4 h-4 shrink-0" />تم حفظ الصلاحيات بنجاح
+            <ShieldCheck className="w-4 h-4 shrink-0" />تم حفظ الصلاحيات
           </div>
         )}
         {isProtectedRole && (
@@ -623,182 +1192,258 @@ export default function RolePermissions() {
           </div>
         )}
 
-        {/* Permissions grouped by module → subModule */}
-        {moduleEntries.map(([module, subGroups]) => {
-          const modCfg = getModuleConfig(module);
-          const allModulePerms = Object.values(subGroups).flat();
-          const moduleSelected = allModulePerms.filter(p => assigned.has(p.id)).length;
-          const moduleTotal = allModulePerms.length;
-          const allModuleSelected = moduleSelected === moduleTotal;
-          const isOpen = openModules.has(module);
-          const subModulePreviews = Object.keys(subGroups).map(subModule => ({
-            key: subModule,
-            label: getSubModuleLabel(subModule),
-          }));
+        <div className="grid gap-4 grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)] xl:grid-cols-[230px_minmax(0,1fr)_380px] 2xl:grid-cols-[250px_minmax(0,1fr)_440px] items-start">
 
-          return (
-            <div key={module} className={`bg-white rounded-2xl border overflow-hidden transition-all ${isOpen ? 'border-sky-200 shadow-lg shadow-sky-100/60' : 'border-slate-100 shadow-sm hover:shadow-md hover:border-slate-200'}`}>
-              {/* Module Header */}
-              <div className={`flex items-start justify-between gap-4 px-5 py-4 ${isOpen ? 'border-b border-slate-100 bg-gradient-to-l from-sky-50 via-white to-white' : ''}`}>
-                <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                  <span className={`w-8 h-8 rounded-lg flex items-center justify-center ${modCfg.color}`}>
-                    {modCfg.icon}
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="text-base font-bold text-slate-800">{modCfg.label}</h3>
-                    {!isOpen && (
-                      <div className="flex flex-wrap gap-1.5 mt-2 mb-1">
-                        {subModulePreviews.slice(0, 3).map(subModule => (
-                          <span key={subModule.key} className="inline-flex items-center rounded-full bg-slate-100 text-slate-500 px-2 py-0.5 text-xs font-medium">
-                            {subModule.label}
-                          </span>
-                        ))}
-                        {subModulePreviews.length > 3 && (
-                          <span className="inline-flex items-center rounded-full bg-slate-100 text-slate-400 px-2 py-0.5 text-xs font-medium">
-                            +{subModulePreviews.length - 3}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <p className="text-xs text-slate-400">{moduleSelected} من {moduleTotal} صلاحية مُفعَّلة</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
+          {/* Sections */}
+          <Card padding="sm" className="lg:sticky lg:top-4">
+            <nav className="space-y-0.5" aria-label="أقسام الصلاحيات">
+              {PERMISSION_SECTIONS.map(section => {
+                const list = groupsBySection.get(section.key) ?? [];
+                if (list.length === 0) return null;
+                const on = list.filter(isGroupOn).length;
+                const active = !query && activeSection === section.key;
+                return (
                   <button
-                    onClick={() => toggleModule(subGroups)}
-                    className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap ${
-                      allModuleSelected
-                        ? 'bg-sky-100 text-sky-600 hover:bg-sky-200'
-                        : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                    key={section.key}
+                    type="button"
+                    onClick={() => { setSearch(''); setActiveSection(section.key); }}
+                    aria-current={active ? 'true' : undefined}
+                    className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm transition-colors ${
+                      active ? 'bg-sky-50 text-sky-700 font-semibold' : 'text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    {allModuleSelected ? '\u0625\u0644\u063a\u0627\u0621 \u0627\u0644\u0643\u0644' : '\u062a\u062d\u062f\u064a\u062f \u0627\u0644\u0643\u0644'}
+                    <span className="truncate">{section.label}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] ${
+                      on > 0 ? 'bg-sky-100 text-sky-700' : 'bg-slate-100 text-slate-400'
+                    }`}>
+                      {on}/{list.length}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleModulePanel(module)}
-                    aria-expanded={isOpen}
-                    className="p-2 rounded-xl border border-slate-200 bg-white text-slate-400 hover:text-sky-600 hover:border-sky-200 transition-all"
-                  >
-                    <ChevronDown className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-                  </button>
+                );
+              })}
+            </nav>
+          </Card>
+
+          {/* Groups */}
+          <div className="space-y-4 min-w-0">
+            {visibleByModule.map(([module, list]) => {
+              const cfg = getModuleConfig(module);
+              return (
+                <div key={module} className="bg-white rounded-2xl border border-slate-100 overflow-hidden">
+                  <div className="flex items-center gap-2 px-4 py-2.5 border-b border-slate-100 bg-slate-50/60">
+                    <span className={`w-6 h-6 rounded-lg flex items-center justify-center ${cfg.color}`}>{cfg.icon}</span>
+                    <span className="text-sm font-bold text-slate-700">{cfg.label}</span>
+                    <span className="text-xs text-slate-400">{list.filter(isGroupOn).length}/{list.length}</span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {list.map(renderGroup)}
+                  </div>
                 </div>
+              );
+            })}
+            {visibleGroups.length === 0 && (
+              <div className="text-center py-16 text-slate-400">
+                <Key className="w-12 h-12 mx-auto mb-3 opacity-30" />
+                <p className="text-sm">{query ? 'لا توجد صلاحية بهذا الاسم' : 'لا توجد صلاحيات في هذا القسم'}</p>
               </div>
+            )}
+          </div>
 
-              {/* SubModule Groups */}
-              {isOpen && (
-              <div className="divide-y divide-slate-50">
-                {Object.entries(subGroups).map(([sub, perms]) => {
-                  const subLabel = getSubModuleLabel(sub);
-                  const subSelected = perms.filter(p => assigned.has(p.id)).length;
-                  const allSubSelected = subSelected === perms.length;
+          {/* Role profile */}
+          <Card padding="sm" className="lg:col-span-2 xl:col-span-1 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
+            <div className="flex items-center gap-2">
+              <UserCheck className="w-4 h-4 text-sky-600" />
+              <h2 className="text-sm font-bold text-slate-800">ملامح الدور</h2>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5 mb-3">ما يستطيع صاحب هذا الدور فعله، كما سيُحفظ</p>
 
+            {/* Totals */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {([3, 2, 1] as const).map(level => (
+                <div key={level} className={`rounded-xl px-2 py-2 text-center ${totals[level] ? LEVEL_ACTIVE_CLASS[level] : 'bg-slate-50 text-slate-400'}`}>
+                  <div className="text-lg font-bold leading-none">{totals[level]}</div>
+                  <div className="text-[11px] mt-1">{LEVEL_VERBS[level]}</div>
+                </div>
+              ))}
+              <div className={`rounded-xl px-2 py-2 text-center ${totals.extras ? 'bg-slate-100 text-slate-700' : 'bg-slate-50 text-slate-400'}`}>
+                <div className="text-lg font-bold leading-none">{totals.extras}</div>
+                <div className="text-[11px] mt-1">خصائص</div>
+              </div>
+            </div>
+
+            {/* Warnings */}
+            {warnings.length > 0 && (
+              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/60">
+                <button
+                  type="button"
+                  onClick={() => setWarningsOpen(v => !v)}
+                  aria-expanded={warningsOpen}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-xs font-bold text-amber-800"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="flex-1 text-right">{warnings.length} تنبيه يحتاج مراجعة</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${warningsOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {warningsOpen && (
+                  <div className="px-2 pb-2 space-y-1">
+                    {warnings.map((w, i) => {
+                      if (w.kind === 'custom') {
+                        return (
+                          <div key={`custom-${i}`} className="rounded-lg bg-white px-2.5 py-1.5 text-xs text-violet-700">
+                            {w.groups.length} مجموعة منحُها لا يطابق درجة، وتُحفظ كما هي
+                          </div>
+                        );
+                      }
+                      const text = w.kind === 'scope_excluded'
+                        ? `${groupLabel(w.group)}: ${w.permissions.length} مفتاح لا يقبل نطاق «${SCOPE_LABELS[w.scope]}» ولم يُمنح`
+                        : w.kind === 'without_main'
+                          ? `${groupLabel(w.group)} مفعّلة دون «${groupLabel(w.main)}»`
+                          : `${groupLabel(w.group)} بنطاق «${SCOPE_LABELS[w.scope]}» أوسع من «${groupLabel(w.main)}» (${SCOPE_LABELS[w.mainScope]})`;
+                      return (
+                        <button
+                          key={`${w.kind}-${w.group.id}`}
+                          type="button"
+                          onClick={() => jumpTo(w.group)}
+                          className="w-full text-right rounded-lg bg-white px-2.5 py-1.5 text-xs text-amber-800 hover:bg-amber-100"
+                        >
+                          {text}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Sections */}
+            {reachedSections.length === 0 ? (
+              <p className="mt-4 text-xs text-slate-400">لم يُمنح هذا الدور أي صلاحية بعد. اختر درجة لأي مجموعة لتظهر ملامحه هنا.</p>
+            ) : (
+              <div className="mt-3 space-y-2">
+                {reachedSections.map(({ section, total, items, choices, extras, custom, counts }) => {
+                  const open = openProfileSections.has(section.key);
+                  const reached = items.length + choices.length + custom.length;
                   return (
-                    <div key={sub}>
-                      {/* SubModule header */}
-                      <div className="flex items-center justify-between px-5 py-2.5 bg-slate-50/60">
-                        <span className="text-xs font-semibold text-slate-500">{subLabel}</span>
+                    <div key={section.key} className="rounded-xl border border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => toggleProfileSection(section.key)}
+                        aria-expanded={open}
+                        className="w-full px-3 py-2.5 text-right"
+                      >
                         <div className="flex items-center gap-2">
-                          <span className="text-xs text-slate-400">{subSelected}/{perms.length}</span>
-                          <button
-                            onClick={() => toggleSubModule(perms)}
-                            className={`text-xs font-semibold px-2.5 py-1 rounded-lg transition-colors ${
-                              allSubSelected
-                                ? 'bg-sky-100 text-sky-600 hover:bg-sky-200'
-                                : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-50'
-                            }`}
-                          >
-                            {allSubSelected ? 'إلغاء' : 'تحديد الكل'}
-                          </button>
+                          <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+                          <span className="flex-1 text-sm font-bold text-slate-700">{section.label}</span>
+                          <span className="text-[11px] text-slate-400">{reached} من {total}</span>
                         </div>
-                      </div>
+                        <div className="mt-1.5 flex h-1.5 rounded-full overflow-hidden bg-slate-100" aria-hidden="true">
+                          {([3, 2, 1] as const).map(level => counts[level] > 0 && (
+                            <div key={level} className={LEVEL_BAR_CLASS[level]} style={{ width: `${(counts[level] / total) * 100}%` }} />
+                          ))}
+                          {custom.length > 0 && <div className="bg-violet-300" style={{ width: `${(custom.length / total) * 100}%` }} />}
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                          {([3, 2, 1] as const).map(level => counts[level] > 0 && (
+                            <span key={level}>{LEVEL_VERBS[level]} {counts[level]}</span>
+                          ))}
+                          {choices.length > 0 && <span>اختيارات {choices.length}</span>}
+                          {extras.length > 0 && <span>خصائص {extras.length}</span>}
+                          {custom.length > 0 && <span className="text-violet-600">مخصّص {custom.length}</span>}
+                        </div>
+                      </button>
 
-                      {/* Permission rows */}
-                      {perms
-                        .sort((a, b) => ((a as any).display_order ?? 0) - ((b as any).display_order ?? 0))
-                        .map(perm => {
-                          const isOn = assigned.has(perm.id);
-                          const scopeType = assigned.get(perm.id) ?? getDefaultScope(perm);
-                          const desc = getPermDesc(perm);
-                          const action = (perm as any).action ?? '';
-                          const scopeOptions = getScopeOptions(perm);
-
-                          return (
-                            <div
-                              key={perm.id}
-                              className={`flex items-start gap-3 px-5 py-3.5 transition-colors group ${
-                                isOn ? 'bg-sky-50/40 hover:bg-sky-50/70' : 'hover:bg-slate-50/80'
-                              }`}
+                      {open && (
+                        <div className="border-t border-slate-100 px-3 py-2 space-y-0.5">
+                          {items.map(({ group, level, scope, plus, exceptions }) => (
+                            <button
+                              key={group.id}
+                              type="button"
+                              onClick={() => jumpTo(group)}
+                              className="w-full flex items-center gap-2 rounded-lg px-1.5 py-1 text-right hover:bg-slate-50"
                             >
-                              <Checkbox
-                                checked={isOn}
-                                onCheckedChange={() => toggle(perm)}
-                                disabled={!canManageRolePermissions || !!isProtectedRole}
-                                label={getPermLabel(perm)}
-                                className="mt-0.5"
-                              />
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-start justify-between gap-3">
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <span className={`text-sm font-semibold ${isOn ? 'text-slate-800' : 'text-slate-600'}`}>
-                                        {getPermLabel(perm)}
-                                      </span>
-                                      <ActionBadge action={action} />
-                                    </div>
-                                    {desc && (
-                                      <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{desc}</p>
-                                    )}
-                                  </div>
-                                  {isOn && scopeOptions.length > 1 && (
-                                    <div onClick={event => event.stopPropagation()} className="shrink-0">
-                                      <Select<ScopeType>
-                                        value={scopeType}
-                                        onChange={v => setScope(perm.id, v)}
-                                        disabled={!canManageRolePermissions || !!isProtectedRole}
-                                        ariaLabel="نطاق الصلاحية"
-                                        size="sm"
-                                        options={scopeOptions}
-                                      />
-                                    </div>
-                                  )}
-                                  {isOn && scopeOptions.length === 1 && (
-                                    <span className="shrink-0 rounded-lg border border-slate-100 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-400">
-                                      {scopeOptions[0].label}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
+                              <span className={`shrink-0 w-[4.5rem] text-center rounded-md py-0.5 text-[11px] font-semibold ${LEVEL_ACTIVE_CLASS[level]}`}>
+                                {LEVEL_VERBS[level]}
+                              </span>
+                              <span className="flex-1 min-w-0 truncate text-xs text-slate-700">
+                                {groupLabel(group)}
+                                {plus > 0 && <span className="text-slate-400"> +{plus}</span>}
+                                {exceptions > 0 && <span className="text-amber-600"> · {exceptions} بنطاق أوسع</span>}
+                              </span>
+                              <span className={`shrink-0 text-[11px] ${scope === defaultScope ? 'text-slate-300' : 'text-slate-500 font-medium'}`}>
+                                {SCOPE_LABELS[scope]}
+                              </span>
+                            </button>
+                          ))}
+                          {choices.map(({ group, granted, total: count }) => (
+                            <button
+                              key={group.id}
+                              type="button"
+                              onClick={() => jumpTo(group)}
+                              className="w-full flex items-center gap-2 rounded-lg px-1.5 py-1 text-right hover:bg-slate-50"
+                            >
+                              <span className="shrink-0 w-[4.5rem] text-center rounded-md py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-600">
+                                اختيارات
+                              </span>
+                              <span className="flex-1 min-w-0 truncate text-xs text-slate-700">{groupLabel(group)}</span>
+                              <span className="shrink-0 text-[11px] text-slate-500">{granted} من {count}</span>
+                            </button>
+                          ))}
+                          {custom.map(group => (
+                            <button
+                              key={group.id}
+                              type="button"
+                              onClick={() => jumpTo(group)}
+                              className="w-full flex items-center gap-2 rounded-lg px-1.5 py-1 text-right hover:bg-slate-50"
+                            >
+                              <span className="shrink-0 w-[4.5rem] text-center rounded-md py-0.5 text-[11px] font-semibold bg-violet-50 text-violet-700">
+                                مخصّص
+                              </span>
+                              <span className="flex-1 min-w-0 truncate text-xs text-slate-700">{groupLabel(group)}</span>
+                            </button>
+                          ))}
+                          {extras.length > 0 && (
+                            <div className="pt-1.5 flex flex-wrap gap-1">
+                              {extras.map(({ group, permission }) => (
+                                <button
+                                  key={permission.id}
+                                  type="button"
+                                  onClick={() => jumpTo(group)}
+                                  className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-200"
+                                >
+                                  {labelOf(permission)}
+                                </button>
+                              ))}
                             </div>
-                          );
-                        })}
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
-              )}
-            </div>
-          );
-        })}
+            )}
 
-        {Object.keys(grouped).length === 0 && (
-          <div className="text-center py-16 text-slate-400">
-            <Key className="w-12 h-12 mx-auto mb-3 opacity-30" />
-            <p className="text-sm">لا توجد صلاحيات متاحة</p>
-          </div>
-        )}
+            {unreachedSections.length > 0 && (
+              <p className="mt-3 text-xs text-slate-400">
+                لا يصل إلى: {unreachedSections.map(s => s.section.label).join('، ')}
+              </p>
+            )}
+          </Card>
+        </div>
 
         {/* Sticky Save */}
-        <div className="sticky bottom-4 flex justify-center pb-2">
-          <button
-            onClick={handleSave}
-            disabled={saving || !canManageRolePermissions || !!isProtectedRole}
-            className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-white text-sm font-semibold px-8 py-3 rounded-2xl transition-colors shadow-lg disabled:opacity-50"
-          >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            حفظ التغييرات
-          </button>
-        </div>
+        {dirty && !readOnly && (
+          <div className="sticky bottom-4 flex justify-center pb-2">
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-white text-sm font-semibold px-8 py-3 rounded-2xl transition-colors shadow-lg disabled:opacity-50"
+            >
+              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              حفظ التغييرات
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
