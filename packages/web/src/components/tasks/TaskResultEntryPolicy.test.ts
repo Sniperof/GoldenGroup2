@@ -8,7 +8,7 @@ test('task details are read-only for execution results and link to the visit', (
     'utf8',
   );
 
-  assert.match(resultTab, /تُسجّل نتيجة التنفيذ من داخل الزيارة المرتبطة فقط/);
+  assert.match(resultTab, /المهمة محجوزة في زيارة — تُسجَّل النتيجة من داخل الزيارة\./);
   assert.match(resultTab, /to=\{`\/field-visits\/\$\{activeVisit\.id\}`\}/);
   assert.doesNotMatch(resultTab, /setShowResultModal|recordTaskResult|<ResultModal/);
 });

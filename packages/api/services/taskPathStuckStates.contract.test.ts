@@ -81,7 +81,10 @@ test('maintenance: an edit undoes what the previous decision created before the 
   // Another open periodic on the device is named, not a database error.
   assert.match(before, /على الجهاز صيانة دورية مفتوحة أخرى/);
   // needs_followup saved again reuses its follow-up instead of creating another.
-  assert.match(costs.slice(statusAt), /if \(finalDecision === 'needs_followup' && previousFollowUpId != null\) \{\s*[\s\S]*?followUpTaskId = previousFollowUpId;\s*\} else if \(finalDecision === 'needs_followup' && meta\.contractId && !isNewPath\)/);
+  // The live follow-up is read before the cascade, and reused when there is one.
+  const after = costs.slice(statusAt);
+  assert.match(after, /JOIN open_tasks ot ON ot\.id = c\.follow_up_task_id[\s\S]*?ot\.status NOT IN \('cancelled', 'completed', 'closed'\)/);
+  assert.match(after, /if \(finalDecision === 'needs_followup' && meta\.contractId && !isNewPath\) \{\s*if \(prior\) \{\s*followUpTaskId = Number\(prior\.id\);[\s\S]*?\} else \{\s*const \{ rows: newTaskRows \} = await db\.query\(\s*`INSERT INTO open_tasks/);
 
   // Cancelled only while untouched; planned or in a visit, the edit is refused.
   const helper = between(emergencyRoute, 'async function cancelUntouchedCreatedTask', '/**');
