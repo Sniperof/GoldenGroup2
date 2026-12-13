@@ -166,6 +166,7 @@ UNIQUE (branch_id, target_id, work_location_geo_unit_id, date)
 التطبيق يوفر 16 نتيجة معيارية مقسمة لـ 5 مجموعات كبرى بالاتساق المطلق مع السيرفر و `telemarketingOutcomes.ts`:
 1. **لم يتم التواصل (`not_reached`):** `no_answer`, `busy`, `out_of_coverage`, `not_in_service`, `wrong_number`, `auto_disconnected`, `message_sent`.
 2. **تم التواصل - بدون موعد (`reached`):** `currently_busy`, `interrupted`, `not_interested` (موحّدة)، `address_updated`, `new_number`.
+   > **[DEC-033](../decisions/DEC-033-not-interested-task-refusal.md):** `not_interested` رفضٌ لمهام يختارها التيلماركتر، لا للزبون كله. مهام `marketing` تُلغى، ومهام `service`/`collection` تعود للانتظار مؤجلةً. السبب إلزامي، ويُسجَّل في `customer_call_logs` و`call_task_links` بمعاملة واحدة على الخادم.
 3. **تم التواصل - طلب خدمة (`service_request`):** `service_request`, `company_customer_missing_phone`.
 4. **حجز موعد (`booked`):** `booked_marketing_appointment` فقط.
 5. **وعد بمتابعة (`followup_promise`) 🆕 — D22:** `customer_requested_followup` — الزبون طلب اتصال/زيارة بموعد محدد. تتطلب `expected_date` + `expected_time` + سبب من `customer_followup_reasons`. تنقل `open_task` لـ `needs_follow_up`. `closesContactTarget = false`.
@@ -178,7 +179,7 @@ UNIQUE (branch_id, target_id, work_location_geo_unit_id, date)
 - `location_missing_reasons` — تُستخدم عند استثناء GPS أثناء الزيارة. إلزامية.
 - `cooldown_manual_reasons` — تُستخدم عند تفعيل cooldown يدوياً. إلزامية.
 - `visit_not_completed_reasons` — تُستخدم عند توثيق زيارة بنتيجة `not_completed`. إلزامية.
-- `not_interested_reasons` — تُستخدم اختياراً عند `not_interested` لأغراض التقارير. **اختيارية**.
+- `not_interested_reasons` — تُستخدم عند `not_interested`. ~~اختيارية~~ **إلزامية** منذ [DEC-033](../decisions/DEC-033-not-interested-task-refusal.md) D6؛ «أخرى» تُلزم بملاحظة.
 
 **فئات محذوفة من الكود الحالي:**
 - ⛔ `telemarketing_rejection_reason` — مغطاة بـ outcomes الجديدة المتمايزة. القيم الست تُهجَّر للحذف.
@@ -281,6 +282,8 @@ erDiagram
 
 #### قاعدة جوهرية (DEC-005 D26)
 
+**استثناء ([DEC-033](../decisions/DEC-033-not-interested-task-refusal.md) D5):** إذا شمل رفض `not_interested` كل مهام الجهة المفتوحة، تُغلق تلقائياً بسبب `closing_reason = 'all_tasks_refused'`. الرفض الجزئي يُبقيها مفتوحة وفق القاعدة أدناه.
+
 **لا إغلاق تلقائي على نتائج الرفض.** عند نتيجة `not_interested` أو `other_company_not_interested` أو `seen_offer_not_interested` أو أي نتيجة رفض أخرى، الـ contact_target يبقى مفتوحاً. السبب أن التيليماركتر قد تجرب رقم آخر للزبون. القرار النهائي بالإغلاق يدوي.
 
 ملاحظة على الكود: حقل `closesContactTarget` في `packages/shared/telemarketingOutcomes.ts` يصير `false` لكل النتائج باستثناء `booked_marketing_appointment` (الذي يُعالج بمنطق إنشاء الزيارة).
@@ -342,7 +345,9 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 
 ### حالات التفعيل التلقائي
 
-عند تسجيل نتيجة `not_interested` (الموحّدة بعد DEC-006 D39 — تستوعب كل أسباب عدم الاهتمام)، النظام يضع `cooldown_until = CURRENT_DATE + default_cooldown_days` تلقائياً. السبب اختياري من `not_interested_reasons` لأغراض التقارير.
+~~عند تسجيل نتيجة `not_interested` (الموحّدة بعد DEC-006 D39 — تستوعب كل أسباب عدم الاهتمام)، النظام يضع `cooldown_until = CURRENT_DATE + default_cooldown_days` تلقائياً. السبب اختياري من `not_interested_reasons` لأغراض التقارير.~~
+
+**أُلغي بـ [DEC-033](../decisions/DEC-033-not-interested-task-refusal.md) D3:** لا تهدئة تلقائية على الزبون. مهمة الخدمة أو التحصيل المرفوضة تحمل «مؤجلة حتى» = يوم المكالمة + `refused_task_deferral_days` (مبدئياً 7)، ولا تدخل الأهلية ما دام `D` ≤ ذلك التاريخ. التهدئة الكاملة تبقى يدوية عند إغلاق الهدف (أدناه).
 
 **فك cooldown اليدوي قبل المدة (DEC-006 D32):** صلاحية حصرية لـ **مدير الفرع** عبر `permissions.cooldown_unlock`. التيلماركتر والمشرف لا يملكان هذه الصلاحية. السبب: cooldown غالباً يُفعَّل بعد رفض صريح من الزبون أو قرار تشغيلي مدروس؛ فكّه قبل المدة يعني تجاوز قرار سابق. المشرف قد يُضغط لفك cooldown تحت تحقيق أهداف يومية.
 

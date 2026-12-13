@@ -2189,6 +2189,27 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    /** DEC-033 — "not interested": refusal of chosen tasks, one server transaction. */
+    recordRefusal: (taskListId: string, itemId: string, data: {
+      refusedTaskIds: number[];
+      reasonId: number;
+      reasonNote?: string;
+      contactId?: string | null;
+      contactNumber?: string | null;
+      contactLabel?: string | null;
+      communicationMethod?: string | null;
+      notes?: string | null;
+    }) =>
+      request<{
+        telemarketingCallLogId: string;
+        customerCallId: string;
+        reasonLabel: string;
+        contactTargetClosed: boolean;
+        tasks: Array<{ taskId: number; effect: 'cancelled' | 'deferred'; deferredUntil: string | null }>;
+      }>(`/telemarketing/task-lists/${encodeURIComponent(taskListId)}/items/${encodeURIComponent(itemId)}/refusal`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
   },
   // Legacy `visits` wrapper removed 2026-06-10 — replaced by `fieldVisits`
   // (multi-stakeholder visits, FK-enforced, integer IDs). The single

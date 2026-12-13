@@ -36,7 +36,6 @@ import {
   normaliseOutcomeCode,
   taskRequiresInstalledDevice,
   taskTypeLabel,
-  TelemarketingOutcomeCode,
 } from '@golden-crm/shared';
 import {
   buildCustomerOwnershipSelectColumns,
@@ -64,6 +63,13 @@ import {
   refreshContactTargetVisitType,
 } from '../services/planningContactTargetScope.js';
 import { syncContactTargetSiblingItems } from '../services/taskListItemSync.js';
+import {
+  recordTaskRefusal,
+  REFUSAL_DEFERRAL_DEFAULT_DAYS,
+  REFUSAL_DEFERRAL_SETTING,
+  TaskRefusalError,
+} from '../services/telemarketingRefusal.js';
+import { OpenTaskCancellationError } from '../services/openTaskCancellation.js';
 import {
   isTelemarketingServiceRequestTaskType,
   TELEMARKETING_SERVICE_REQUEST_TASK_TYPES,
@@ -157,12 +163,6 @@ async function clientHasDeviceDemoTask(clientId: number): Promise<boolean> {
   );
   return rows.length > 0;
 }
-
-// DEC-005 D29: outcomes that auto-activate cooldown on the client. After
-// DEC-006 D39 the 4 "not interested" variants are unified into not_interested.
-const AUTO_COOLDOWN_OUTCOMES = new Set<TelemarketingOutcomeCode>([
-  'not_interested',
-]);
 
 const router = Router();
 
@@ -2339,6 +2339,15 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
     });
   }
 
+  // DEC-033: a client's "not interested" is a refusal of chosen tasks, recorded
+  // with its reason and task effects in one transaction by the refusal route.
+  if (normaliseOutcomeCode(String(log.outcome ?? '')) === 'not_interested') {
+    return res.status(409).json({
+      error: 'تُسجّل نتيجة «غير مهتم» عبر مسار الرفض مع المهام المرفوضة وسببها',
+      code: 'USE_REFUSAL_ROUTE',
+    });
+  }
+
   // Scope check: if taskListId provided, verify access to the parent task list
   if (log.taskListId) {
     const taskList = await verifyTaskListAccess(req, res, log.taskListId);
@@ -2495,24 +2504,8 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
       );
     }
 
-    // ── DEC-005 D29: auto-activate cooldown on not_interested ─────────────
-    // Sits OUTSIDE the close branches so the cooldown fires even when the
-    // close branch is dead. The contact_target itself stays open until manual
-    // close — this matches DEC-005 D26 (no auto-close on rejection outcomes).
-    if (AUTO_COOLDOWN_OUTCOMES.has(normalised) && taskListItem.entity_type === 'client') {
-      const days = await getSystemSettingNumber('default_cooldown_days', 7);
-      await pool.query(
-        `UPDATE clients
-            SET cooldown_until  = CURRENT_DATE + ($1 || ' days')::INTERVAL,
-                cooldown_reason = $2,
-                cooldown_set_by = $3,
-                cooldown_set_at = NOW()
-          WHERE id = $4
-            -- preserve a longer existing cooldown if one is already in effect
-            AND (cooldown_until IS NULL OR cooldown_until < CURRENT_DATE + ($1 || ' days')::INTERVAL)`,
-        [days, `تفعيل تلقائي بنتيجة: ${outcome}`, calledBy ?? null, taskListItem.entity_id],
-      );
-    }
+    // DEC-033 D3: a "not interested" call no longer puts a cooldown on the
+    // client; client refusals go through POST .../items/:itemId/refusal.
   }
 
     return res.json(rows[0]);
@@ -2973,6 +2966,146 @@ router.post(
     } catch (err: any) {
       console.error('[telemarketing] manual close error:', err);
       return res.status(500).json({ error: err.message || 'فشل الإغلاق اليدوي' });
+    }
+  },
+);
+
+/**
+ * @swagger
+ * /api/telemarketing/task-lists/{taskListId}/items/{itemId}/refusal:
+ *   post:
+ *     tags: [Telemarketing]
+ *     summary: Record a "not interested" call as a refusal of chosen tasks (DEC-033)
+ *     description: >
+ *       One transaction: the call (both call tables, reason on customer_call_logs),
+ *       marketing tasks cancelled, other tasks back to waiting and deferred,
+ *       per-task effect on call_task_links, and the contact target closed with
+ *       all_tasks_refused when every open task was refused.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [refusedTaskIds, reasonId]
+ *             properties:
+ *               refusedTaskIds: { type: array, items: { type: integer } }
+ *               reasonId: { type: integer }
+ *               reasonNote: { type: string }
+ *               contactId: { type: string }
+ *               contactNumber: { type: string }
+ *               contactLabel: { type: string }
+ *               communicationMethod: { type: string }
+ *               notes: { type: string }
+ *     responses:
+ *       201: { description: Recorded }
+ *       400: { description: Missing or invalid reason or tasks }
+ *       403: { description: Not allowed }
+ *       409: { description: Locked target, closed plan, blocked client, or task not open in the target }
+ */
+router.post(
+  '/task-lists/:taskListId/items/:itemId/refusal',
+  requirePermission('telemarketing.calls.create'),
+  async (req, res) => {
+    const taskListId = String(req.params.taskListId);
+    const itemId = String(req.params.itemId);
+    const body = req.body ?? {};
+    const userId = getCallerId(req);
+    const branchId = getBranchId(req);
+    if (userId == null) return res.status(401).json({ error: 'غير مصرح' });
+
+    const taskList = await verifyTaskListAccess(req, res, taskListId);
+    if (!taskList) return;
+    if (branchId != null && taskList.branch_id != null && taskList.branch_id !== branchId) {
+      return res.status(403).json({ error: 'غير مصرح بتسجيل اتصال لفرع آخر' });
+    }
+
+    const item = await loadTaskListItem(pool, taskListId, itemId);
+    if (!item) return res.status(404).json({ error: 'عنصر القائمة غير موجود' });
+    if (item.entity_type !== 'client') {
+      return res.status(400).json({ error: 'الرفض على المهام يخص الزبائن فقط', code: 'REFUSAL_CLIENT_ONLY' });
+    }
+    const clientId = Number(item.entity_id);
+    const contactTargetId: number | null = item.contact_target_id ?? null;
+
+    const releaseContactControlGuard = await acquireClientContactControlReadGuard(clientId);
+    try {
+      const { rows: contactControlRows } = await pool.query(
+        `SELECT
+           c.do_not_contact AS "doNotContact",
+           (c.cooldown_until IS NOT NULL AND c.cooldown_until >= task_list.date::date) AS "cooldownActive",
+           ct.status AS "contactTargetStatus"
+         FROM telemarketing_task_list_items item
+         JOIN clients c ON c.id = item.entity_id
+         JOIN telemarketing_task_lists task_list ON task_list.id = item.task_list_id
+         LEFT JOIN contact_targets ct ON ct.id = item.contact_target_id
+        WHERE item.id = $1 AND item.task_list_id = $2`,
+        [itemId, taskListId],
+      );
+      if (rejectBlockedContactExecution(res, contactControlRows[0] ?? {})) return;
+
+      try {
+        await claimContactTarget(pool, contactTargetId, userId);
+      } catch (err: any) {
+        if (err instanceof ContactTargetLockError) {
+          return res.status(err.statusCode).json({ error: err.message, ownerName: err.ownerName });
+        }
+        throw err;
+      }
+
+      const deferralDays = await getSystemSettingNumber(
+        REFUSAL_DEFERRAL_SETTING,
+        REFUSAL_DEFERRAL_DEFAULT_DAYS,
+      );
+      const callerRole: string | null =
+        (req.authContext as any)?.callerRole ??
+        (req.authContext?.grants?.[0] as any)?.role ??
+        (req as any).user?.role ??
+        null;
+
+      const pgClient = await pool.connect();
+      try {
+        await pgClient.query('BEGIN');
+        const result = await recordTaskRefusal(pgClient, {
+          taskListId,
+          itemId,
+          contactTargetId,
+          clientId,
+          teamKey: String(taskList.team_key),
+          branchId: branchId ?? taskList.branch_id ?? null,
+          userId,
+          callerRole,
+          refusedTaskIds: body.refusedTaskIds,
+          reasonId: body.reasonId,
+          reasonNote: body.reasonNote,
+          deferralDays: Math.max(0, Math.trunc(deferralDays)),
+          contactId: typeof body.contactId === 'string' ? body.contactId : null,
+          contactNumber: typeof body.contactNumber === 'string' ? body.contactNumber : null,
+          contactLabel: typeof body.contactLabel === 'string' ? body.contactLabel : null,
+          communicationMethod: typeof body.communicationMethod === 'string' ? body.communicationMethod : null,
+          notes: typeof body.notes === 'string' ? body.notes : null,
+        });
+        await pgClient.query('COMMIT');
+        return res.status(201).json(result);
+      } catch (err) {
+        await pgClient.query('ROLLBACK');
+        if (err instanceof TaskRefusalError) {
+          return res.status(err.status).json({ error: err.message, code: err.code });
+        }
+        if (err instanceof OpenTaskCancellationError) {
+          return res.status(err.status).json({ error: err.message });
+        }
+        throw err;
+      } finally {
+        pgClient.release();
+      }
+    } catch (err: any) {
+      console.error('[telemarketing] refusal error:', err);
+      return res.status(500).json({ error: 'فشل تسجيل رفض الزبون' });
+    } finally {
+      await releaseContactControlGuard();
     }
   },
 );

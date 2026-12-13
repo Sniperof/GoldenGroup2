@@ -6,6 +6,7 @@ import {
   buildPlanningContactContextAvailablePredicate,
   buildPlanningTaskExcludedPredicate,
   buildPlanningTaskAvailablePredicate,
+  buildRefusalDeferralClearPredicate,
 } from './planningContactTargetScope.js';
 import type { CustomerOwnership } from '@golden-crm/shared';
 import {
@@ -1327,7 +1328,11 @@ export async function getPlanningWorkScope(params: {
                AND ot.assigned_for_date = $4::date
              )
            )
-           AND (${includeExcluded ? 'TRUE' : buildPlanningTaskAvailablePredicate('ot', '$6', '$4')})
+           AND (${includeExcluded
+             // DEC-033 D3: a refusal deferral is not a curation exclusion the
+             // manager can restore, so it stays out even in the review view.
+             ? buildRefusalDeferralClearPredicate('ot', '$4')
+             : buildPlanningTaskAvailablePredicate('ot', '$6', '$4')})
            AND (${includeExcluded
              ? `(
                  ${buildPlanningContactContextAvailablePredicate('ot', 'ttc', 'inst', '$6', '$4')}

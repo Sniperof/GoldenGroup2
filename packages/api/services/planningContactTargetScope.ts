@@ -63,12 +63,29 @@ export function buildPlanningTaskExcludedPredicate(
 // DEC-026 D7 — task types outside the grain (see teamCapability.ts).
 const SEVERABLE_TASK_TYPES_SQL = [...SEVERABLE_TASK_TYPES].map(type => `'${type.replace(/'/g, "''")}'`).join(', ');
 
+/**
+ * DEC-033 D3 — a task the client refused on a call is held out of planning
+ * while the planning day D is on or before refusal_deferred_until. This is a
+ * blocking condition of DEC-009 block 3 (on the task, not the client), so it
+ * is part of every eligibility query through
+ * buildPlanningTaskAvailablePredicate.
+ */
+export function buildRefusalDeferralClearPredicate(
+  taskAlias: string,
+  dateParameter: string,
+): string {
+  const alias = assertSqlToken(taskAlias, SQL_IDENTIFIER, 'task alias');
+  const date = assertSqlToken(dateParameter, SQL_PARAMETER, 'date parameter');
+  return `(${alias}.refusal_deferred_until IS NULL OR ${alias}.refusal_deferred_until < ${date}::date)`;
+}
+
 export function buildPlanningTaskAvailablePredicate(
   taskAlias: string,
   teamParameter: string,
   dateParameter: string,
 ): string {
-  return `NOT ${buildPlanningTaskExcludedPredicate(taskAlias, teamParameter, dateParameter)}`;
+  return `(NOT ${buildPlanningTaskExcludedPredicate(taskAlias, teamParameter, dateParameter)}
+    AND ${buildRefusalDeferralClearPredicate(taskAlias, dateParameter)})`;
 }
 
 /**
