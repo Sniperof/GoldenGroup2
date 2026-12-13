@@ -55,6 +55,7 @@
 | **RA-R006** | لا تكرار بترتيب المحطات | `routeAssignments.ts` | `seenStationOrder` Set ترفض `zoneId` مكرر في `stationOrder`. |
 | **RA-R007** | حفظ التوزيع ومزامنة المهام عملية ذرية واحدة تحت قفل يوم التخطيط | `routeAssignments.ts` | يبدأ المسار transaction واحدة، ثم يأخذ `lockPlanningDayMutation(branchId, date)`، ويعيد التحقق داخل القفل من هوية الفريق وقيد التجميد بعد التوليد، ثم ينفذ `UPSERT route_assignments` و`syncAssignedTasks(..., db: pgClient)` قبل `COMMIT`. أي فشل في الحفظ أو المزامنة ينفذ `ROLLBACK` للعملية كلها؛ لا يجوز تثبيت التوزيع منفرداً أو إرجاع `syncWarning`. |
 | **RA-R008** | يجب تحديد الفرع (`actingBranchId`) | `routeAssignments.ts` | غياب الفرع يرجع `400` برسالة `يجب تحديد الفرع`. |
+| **RA-R009** | `station_order` هو ترتيب المحطات عند القراءة ([DEC-035](../decisions/DEC-035-route-station-order-in-lists.md) D1) | `planningMarketingTargets.ts` | كشف التيلماركتر وتحضير جهات الاتصال يرتّبان بمحطات `station_order` الموجودة في النطاق، ثم بالمحطات الغائبة عنه بترتيب التركيب. سجل بلا `station_order` يعطي ترتيب التركيب. (غير منفَّذ: الكود اليوم يرتّب بالتركيب وحده) |
 
 ---
 
