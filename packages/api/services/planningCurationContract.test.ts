@@ -5,6 +5,7 @@ import {
   buildPlanningContactContextAvailablePredicate,
   buildPlanningTaskAvailablePredicate,
   buildPlanningTaskExcludedPredicate,
+  buildRefusalDeferralClearPredicate,
 } from './planningContactTargetScope.js';
 import {
   applyClientDoNotContactState,
@@ -108,7 +109,9 @@ test('planning exclusion predicate combines legacy, all-team, and current-team l
   assert.match(predicate, /planning_exclusion\.team_key = \$3/);
 
   const available = buildPlanningTaskAvailablePredicate('ot', '$3', '$4');
-  assert.equal(available, `NOT ${predicate}`);
+  // DEC-033 D3: available also requires the refusal deferral to have passed.
+  assert.equal(available, `(NOT ${predicate}
+    AND ${buildRefusalDeferralClearPredicate('ot', '$4')})`);
 });
 
 test('contact-grain predicate prevents another team owning a sibling task or target', () => {
@@ -476,8 +479,8 @@ test('closed contact targets and client contact controls block every execution e
   );
   assert.equal(
     (telemarketingRouteSource.match(/rejectBlockedContactExecution\(/g) ?? []).length,
-    5,
-    'the shared guard must be defined once and called by item patch, claim, call-log, and book-visit',
+    6,
+    'the shared guard must be defined once and called by item patch, claim, call-log, refusal (DEC-033), and book-visit',
   );
 
   const bookingStart = telemarketingRouteSource.indexOf(
