@@ -406,7 +406,8 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 | `GET /api/telemarketing/task-lists/:taskListId/items/:itemId/client-details` | `telemarketing.lists.view` أو `telemarketing.lists.view_device_demo` | Subject قائمة الاتصال + الفرع + عضوية الفريق | قراءة تفاصيل الزبون من سياق بند ظاهر ومصرح به؛ لا تمنح تصفحاً عاماً للزبائن، وتعيد التحقق من شرط عرض الجهاز للصلاحية المقيّدة |
 | `POST /task-lists/upsert` | `telemarketing.lists.generate`| BRANCH / GLOBAL | إنشاء أو تحديث كشوف الاتصالات يدوياً |
 | `POST /task-lists/generate-from-plan`| `telemarketing.lists.generate`| BRANCH / GLOBAL | توليد بنود الكشوف بناء على الخطط |
-| `POST /api/telemarketing/call-logs`| `telemarketing.calls.create` | BRANCH / GLOBAL | تسجيل مكالمة هاتفية وتحديث المحصلة |
+| `POST /api/telemarketing/call-logs`| `telemarketing.calls.create` | BRANCH / GLOBAL | تسجيل مكالمة هاتفية وتحديث المحصلة. يرفض محصلة `not_interested` برمز `409 USE_REFUSAL_ROUTE` |
+| `POST /api/telemarketing/task-lists/:taskListId/items/:itemId/refusal`| `telemarketing.calls.create` | Subject قائمة الاتصال + الفرع + عضوية الفريق | تسجيل «غير مهتم» رفضاً لمهام مختارة مع سببه ([DEC-033](../decisions/DEC-033-not-interested-task-refusal.md)). للزبائن فقط، ويخضع لقفل جهة الاتصال وحظر `do_not_contact` والتهدئة كالمكالمة العادية |
 | `POST /api/telemarketing/appointments`| `telemarketing.appointments.book`| BRANCH / GLOBAL | حجز موعد وتأكيد الزيارات الميدانية |
 | `GET /api/telemarketing/service-task-devices`| `telemarketing.calls.create` | ASSIGNED / BRANCH / GLOBAL | lookup تشغيلي محدود يعرض أجهزة الزبون في الفرع وأهلية كل جهاز لنوع المهمة المطلوب |
 | `POST /api/telemarketing/service-tasks`| `telemarketing.calls.create` | ASSIGNED / BRANCH / GLOBAL | تحويل طلب العميل إلى مهمة بعد تفويض سجل العميل وفرعه والتحقق من رابط الجهاز عند الحاجة |
@@ -458,12 +459,28 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
    - **المدخلات (Request Body):**
      `{ "entityType": "client", "entityId": 1024, "outcome": "busy", "teamKey": "team_tele_damascus", "notes": "الرقم مشغول يرجى الإعادة" }`
 
-3. **`POST /api/telemarketing/appointments`**
+3. **`POST /api/telemarketing/task-lists/:taskListId/items/:itemId/refusal`** ([DEC-033](../decisions/DEC-033-not-interested-task-refusal.md))
+   - **الغرض:** تسجيل مكالمة «غير مهتم» رفضاً لمهام يختارها التيلماركتر من مهام الجهة، كلها مختارة افتراضياً (D1). هو المسار الوحيد لهذه المحصلة، و`/call-logs` يردّها.
+   - **المدخلات:**
+     `{ "refusedTaskIds": [171], "reasonId": 42, "reasonNote": null, "contactId": "...", "contactNumber": "...", "communicationMethod": "phone", "notes": "..." }`
+     - `refusedTaskIds` إلزامي، وكل مهمة فيه يجب أن تكون مفتوحة ضمن جهة الاتصال نفسها.
+     - `reasonId` إلزامي من قائمة `not_interested_reasons`. ومع «أخرى» تلزم `reasonNote` (D6).
+   - **الأثر، في معاملة واحدة:**
+     - المكالمة تُكتب في `telemarketing_call_logs` و`customer_call_logs`، والسبب في `customer_call_logs.refusal_reason_id` و`refusal_reason_label` (D4).
+     - مهام `marketing` تُلغى. ومهام `service` و`collection` تعود `open` وتحمل `open_tasks.refusal_deferred_until` = يوم المكالمة + `refused_task_deferral_days` (D2، D3).
+     - أثر كل مهمة يُحفظ في `call_task_links.refusal_effect` (`cancelled` أو `deferred`) و`refusal_deferred_until`.
+     - إذا شمل الرفض كل مهام الجهة المفتوحة تُغلق الجهة بسبب `all_tasks_refused` (D5).
+   - **الاستجابة `201`:**
+     `{ "telemarketingCallLogId": "...", "customerCallId": "...", "reasonLabel": "...", "contactTargetClosed": true, "tasks": [{ "taskId": 171, "effect": "cancelled", "deferredUntil": null }] }`
+   - **الأخطاء:** `400` (`REFUSAL_REASON_REQUIRED`، `REFUSAL_REASON_INVALID`، `REFUSAL_NOTE_REQUIRED`، `REFUSAL_TASKS_REQUIRED`، `REFUSAL_CLIENT_ONLY`)، `403` فرع أو كشف غير مصرح، `404` البند أو المهمة غير موجودة، `409` جهة مقفلة لموظف آخر أو زبون محظور أو `REFUSAL_TASK_NOT_IN_TARGET`.
+   - **التنفيذ:** `recordTaskRefusal` في `services/telemarketingRefusal.ts`.
+
+4. **`POST /api/telemarketing/appointments`**
    - **الغرض:** حجز موعد زيارة وإطلاق سلسلة التكليف والمهام التلقائية ميدانياً.
    - **المدخلات:**
      `{ "entityType": "client", "entityId": 1024, "customerName": "أحمد", "date": "2026-05-26", "timeSlot": "10:00-11:00", "teamKey": "team_tele_damascus" }`
 
-4. **`GET /api/contact-targets/marketing`**
+5. **`GET /api/contact-targets/marketing`**
    - **الغرض:** جلب قائمة أهداف المبيعات المفتوحة اليومية المخصصة للمتابعة بالفرع.
    - **الرأس (Headers):** `X-Branch-Id` (معرف فرع التشغيل الجاري بصرامة).
 
@@ -541,3 +558,4 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 | **2026-05** | `151_contact_targets_add_date.sql`| الانتقال لنمط الأهداف اليومية وإضافة حقل التاريخ وتثبيت راية المفتاح الفريد الموحد يومياً للعميل. |
 | **2026-05** | `154_contact_targets_zone_unique.sql`| ترقية القيد الفريد للأهداف ليشمل المعرف الجغرافي للمنطقة `zone_id` تفادياً للتعارضات وتكامل التحضير. |
 | **2026-05** | `166_answered_by_and_visit_referral_sheets.sql`| إضافة حقل تدوين اسم مجيب الاتصال `answered_by` لجدول مواعيد التسويق لرفع دقة التوثيق. |
+| **2026-12** | `530_not_interested_task_refusal.sql`| [DEC-033](../decisions/DEC-033-not-interested-task-refusal.md): سبب الرفض على `customer_call_logs`، وأثر الرفض لكل مهمة على `call_task_links`، و«مؤجلة حتى» وسببها على `open_tasks`، والإعداد `refused_task_deferral_days` (7). |
