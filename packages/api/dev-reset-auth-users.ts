@@ -57,7 +57,6 @@ const BRANCH_USER_PERMISSIONS = [
   'contracts.edit',
   'contracts.delete',
   'tasks.view_list',
-  'tasks.create',
   'tasks.edit',
   'tasks.delete',
   'departments.view_list',

@@ -10,6 +10,7 @@ import { labelOf } from '@golden-crm/shared';
 import { useState } from 'react';
 import { Award, CreditCard } from '../../../components/ui/icons';
 import { WarrantyStatusBadge } from '../../../components/devices/WarrantyStatusBadge';
+import { useCanCreateTask } from '../../../hooks/useCanCreateTask';
 import SmartTable, { type ColumnDef } from '../../../components/SmartTable';
 import GoldenWarrantyOfferCreateModal from '../../../taskTypes/golden_warranty_offer/GoldenWarrantyOfferCreateModal';
 import GoldenWarrantyCardCreateModal from '../../../taskTypes/golden_warranty_card_delivery/GoldenWarrantyCardCreateModal';
@@ -40,7 +41,8 @@ const TYPE_LABEL: Record<string, string> = {
 
 function OfferGoldenButton({ device, onCreated }: { device: DeviceCtx; onCreated?: () => void }) {
   const [open, setOpen] = useState(false);
-  if (!device.customerId) return null;
+  const canCreateTask = useCanCreateTask();
+  if (!device.customerId || !canCreateTask('golden_warranty_offer')) return null;
   return (
     <>
       <button
@@ -65,7 +67,8 @@ function OfferGoldenButton({ device, onCreated }: { device: DeviceCtx; onCreated
 
 function CardDeliveryButton({ device, onCreated }: { device: DeviceCtx; onCreated?: () => void }) {
   const [open, setOpen] = useState(false);
-  if (!device.customerId) return null;
+  const canCreateTask = useCanCreateTask();
+  if (!device.customerId || !canCreateTask('golden_warranty_card_delivery')) return null;
   return (
     <>
       <button

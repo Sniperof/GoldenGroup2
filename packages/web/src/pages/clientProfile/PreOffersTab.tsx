@@ -10,6 +10,7 @@ import { api } from '../../lib/api';
 import { getOpenTaskDetailPath } from '../../lib/taskRoutes';
 import SmartTable, { type ColumnDef } from '../../components/SmartTable';
 import { useAuthStore } from '../../hooks/useAuthStore';
+import { useCanCreateTask } from '../../hooks/useCanCreateTask';
 import { OutcomeChip, type PreOfferOutcomeState } from '../../components/preOffers/OutcomeChip';
 import DeviceOfferModal from '../../components/clients/DeviceOfferModal';
 import StandaloneDeviceOffersModal from '../../components/clients/StandaloneDeviceOffersModal';
@@ -97,6 +98,7 @@ const FILTERS: Array<{ key: FilterKey; label: string }> = [
 export function PreOffersTab({ client }: Props) {
   const navigate = useNavigate();
   const hasPermission = useAuthStore(s => s.hasPermission);
+  const canCreateDeviceDemo = useCanCreateTask()('device_demo');
   const [data, setData] = useState<Response | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<FilterKey>('all');
@@ -145,8 +147,10 @@ export function PreOffersTab({ client }: Props) {
       <Button
         icon={Plus}
         onClick={() => setCreateOpen(true)}
-        disabled={hasActiveDeviceDemo}
-        title={hasActiveDeviceDemo ? 'توجد مهمة عرض جهاز نشطة لهذا الزبون' : undefined}
+        disabled={hasActiveDeviceDemo || !canCreateDeviceDemo}
+        title={hasActiveDeviceDemo
+          ? 'توجد مهمة عرض جهاز نشطة لهذا الزبون'
+          : !canCreateDeviceDemo ? 'تحتاج صلاحية إنشاء مهمة عرض جهاز' : undefined}
       >
         إنشاء عرض جهاز
       </Button>

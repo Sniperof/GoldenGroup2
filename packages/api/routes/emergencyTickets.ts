@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { persistOpenTaskSnapshots } from './openTasks.js';
+import { requirePermission } from '../middleware/permission.js';
+import { authorize } from '../services/authorizationService.js';
+import { EMERGENCY_TICKET_CREATE_PERMISSION, taskCreatePermissionKey } from '@golden-crm/shared';
+
+const EMERGENCY_TASK_CREATE_PERMISSION = taskCreatePermissionKey('emergency_maintenance');
 
 const router = Router();
 
@@ -216,7 +221,17 @@ router.get('/', async (req, res) => {
  *       500:
  *         description: Server error
  */
-router.post('/', async (req, res) => {
+// DEC-032 D5: emergency_tickets.create, together with the emergency-maintenance
+// type key, both checked again on the client's branch below.
+router.post('/', requirePermission(EMERGENCY_TICKET_CREATE_PERMISSION), async (req, res) => {
+  if (!authorize(req.authContext!, { permission: EMERGENCY_TASK_CREATE_PERMISSION }).allowed) {
+    res.status(403).json({
+      code: 'TASK_TYPE_CREATE_FORBIDDEN',
+      message: 'ليس لديك صلاحية إنشاء مهمة صيانة طارئة',
+      error: 'ليس لديك صلاحية إنشاء مهمة صيانة طارئة',
+    });
+    return;
+  }
   const ticket = req.body;
   const db = await pool.connect();
 
@@ -265,6 +280,15 @@ router.post('/', async (req, res) => {
     if (!branchId) {
       await db.query('ROLLBACK');
       res.status(400).json({ message: 'يجب تحديد الفرع لإنشاء مهمة الصيانة الطارئة' });
+      return;
+    }
+    if (
+      !authorize(req.authContext!, { permission: EMERGENCY_TICKET_CREATE_PERMISSION, branchId }).allowed
+      || !authorize(req.authContext!, { permission: EMERGENCY_TASK_CREATE_PERMISSION, branchId }).allowed
+    ) {
+      await db.query('ROLLBACK');
+      const message = 'ليس لديك صلاحية فتح بلاغ طوارئ ضمن فرع هذا الزبون';
+      res.status(403).json({ code: 'TASK_TYPE_CREATE_FORBIDDEN', message, error: message });
       return;
     }
 

@@ -37,6 +37,7 @@ import PhoneCallLog from '../components/customers/PhoneCallLog';
 import DeviceOfferModal from '../components/clients/DeviceOfferModal';
 import NewServiceRequestModal from '../components/service-requests/NewServiceRequestModal';
 import { usePermissions } from '../hooks/usePermissions';
+import { useCanCreateTask } from '../hooks/useCanCreateTask';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
 import ClientAppAccountCard from '../components/appAccounts/ClientAppAccountCard';
 import ServiceRequestsTab from './clientProfile/ServiceRequestsTab';
@@ -1580,6 +1581,8 @@ export function VisitsTab({ client }: { client: Client }) {
     const [loading, setLoading] = useState(false);
     const [modalOpen, setModalOpen] = useState(false);
     const [serviceRequestModalOpen, setServiceRequestModalOpen] = useState(false);
+    const canCreateTask = useCanCreateTask();
+    const canCreateDeviceDemo = canCreateTask('device_demo');
     const hasActiveDeviceDemo = tasks.some((task) => {
         const taskType = task.taskType ?? task.task_type ?? task.openTaskType;
         return taskType === 'device_demo' && !['completed', 'cancelled', 'closed'].includes(task.status);
@@ -1648,7 +1651,8 @@ export function VisitsTab({ client }: { client: Client }) {
                     </button>
                     <button
                         onClick={() => setModalOpen(true)}
-                        disabled={hasActiveDeviceDemo}
+                        disabled={hasActiveDeviceDemo || !canCreateDeviceDemo}
+                        title={!canCreateDeviceDemo ? 'تحتاج صلاحية إنشاء مهمة عرض جهاز' : undefined}
                         className="flex-1 sm:flex-none justify-center px-4 py-2 bg-sky-600 text-white font-bold rounded-xl shadow-sm hover:bg-sky-500 transition-all flex items-center gap-1.5 text-sm disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
                     >
                         <Plus className="w-4 h-4" /> عرض جهاز

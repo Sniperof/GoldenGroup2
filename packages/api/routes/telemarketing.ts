@@ -34,6 +34,7 @@ import {
   CLOSES_TARGET_OUTCOMES,
   evaluateDeviceTaskEligibility,
   normaliseOutcomeCode,
+  taskCreatePermissionKey,
   taskRequiresInstalledDevice,
   taskTypeLabel,
   TelemarketingOutcomeCode,
@@ -3037,15 +3038,19 @@ router.post(
  *       500:
  *         description: Internal Server Error
  */
-router.get('/task-type-options', requirePermission('telemarketing.calls.create'), async (_req, res) => {
+router.get('/task-type-options', requirePermission('telemarketing.calls.create'), async (req, res) => {
   try {
+    // DEC-032: offer only the types the caller holds a create key for.
+    const creatableTypes = Array.from(TELEMARKETING_SERVICE_REQUEST_TASK_TYPES).filter(type =>
+      authorize(req.authContext!, { permission: taskCreatePermissionKey(type) }).allowed,
+    );
     const { rows } = await pool.query(
       `SELECT task_type AS "taskType", arabic_label AS "arabicLabel", task_family AS "taskFamily"
         FROM task_type_config
         WHERE is_active = TRUE
           AND task_type = ANY($1::text[])
         ORDER BY display_order ASC, task_type ASC`,
-      [Array.from(TELEMARKETING_SERVICE_REQUEST_TASK_TYPES)],
+      [creatableTypes],
     );
     return res.json(rows);
   } catch (err: any) {
@@ -3209,6 +3214,14 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
     if (!isTelemarketingServiceRequestTaskType(taskType)) {
       return res.status(409).json({
         error: 'نوع المهمة المحدد يحتاج بيانات ارتباط لا يوفرها طلب الخدمة الهاتفي. أنشئ المهمة من مسارها التشغيلي المخصص.',
+      });
+    }
+    // DEC-032 D1: the type's create key alongside telemarketing.calls.create,
+    // on the branch the task is created in (the acting branch = client branch).
+    if (!authorize(req.authContext!, { permission: taskCreatePermissionKey(taskType), branchId }).allowed) {
+      return res.status(403).json({
+        code: 'TASK_TYPE_CREATE_FORBIDDEN',
+        error: `ليس لديك صلاحية إنشاء مهمة «${taskTypeLabel(taskType)}»`,
       });
     }
     if (taskRequiresInstalledDevice(taskType) && !installedDeviceId) {

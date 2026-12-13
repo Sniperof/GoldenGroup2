@@ -269,7 +269,8 @@ erDiagram
 | الصلاحية (Permission Key) | النطاق (Allowed Scopes) | الوصف |
 |---|---|---|
 | `open_tasks.view` | `GLOBAL / BRANCH` | قراءة كشوف المهام وتفاصيلها وسجل الأنشطة — جميع GET endpoints |
-| `open_tasks.edit` | `GLOBAL / BRANCH` | إنشاء مهام وتعديل حالاتها وتعيين الفرق ضمن سياسة موضوع المهمة |
+| `open_tasks.edit` | `GLOBAL / BRANCH` | إنشاء مهام وتعديل حالاتها وتعيين الفرق ضمن سياسة موضوع المهمة. الإنشاء يحتاج معه مفتاح النوع (DEC-032) |
+| `tasks.create.<task_type>` | `GLOBAL / BRANCH / ASSIGNED` | إنشاء مهمة من هذا النوع، مع المفتاح العام للمسار، ويُفحص على فرع المهمة. مفتاح لكل نوع مفعّل (DEC-032) |
 | `planning.manage` | `GLOBAL / BRANCH` | قراءة وتنقية حمل فريق يومي بعد التحقق من الفرع و`D` والفريق والمهمة |
 | `clients.contact_control.edit` | `GLOBAL / BRANCH` | تفعيل/إلغاء عدم التواصل على فرع تسجيل كل زبون |
 
@@ -300,7 +301,7 @@ erDiagram
 | `GET /:id/activity` | `open_tasks.view` | سجل أنشطة المهمة مرتب تصاعدياً | — |
 | `GET /:id/devices` | `open_tasks.view` | أجهزة المهمة المرفقة | — |
 | `GET /:id/calls` | `open_tasks.view` | مكالمات المهمة (مع legacy fallback) | — |
-| `POST /` | `open_tasks.edit` | إنشاء مهمة يدوية | `clientId`✱، `branchId`✱، `taskType`، `taskFamily`، `reason`✱، `priority`، `dueDate`، `expectedDate`، `contractId`، `devices[]`، `preOffers[]` |
+| `POST /` | `open_tasks.edit` + `tasks.create.<taskType>` (DEC-032) | إنشاء مهمة يدوية | `clientId`✱، `branchId`✱، `taskType`، `taskFamily`، `reason`✱، `priority`، `dueDate`، `expectedDate`، `contractId`، `devices[]`، `preOffers[]` |
 | `POST /:id/assign-team` | `open_tasks.edit` | تعيين فريق → يُحوّل الحالة لـ `scheduled` | `supervisorId`، `technicianId`، `traineeId` |
 | `POST /:id/cancel` | `open_tasks.edit` | إلغاء قبل الجدولة فقط؛ فئة السبب تحلها سياسة الإلغاء المشتركة حسب نوع المهمة | `reasonId`✱ |
 | `PATCH /:id` | `open_tasks.edit` | تحديث حالات غير نهائية / تواريخ / أولوية؛ لا يسجل نتيجة ولا يغلق المهمة | `status`، `dueDate`، `expectedDate`، `priority`، `waitingReasonId`، `waitingReasonText`، `notes` |

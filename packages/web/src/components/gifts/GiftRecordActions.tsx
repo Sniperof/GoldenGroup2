@@ -6,6 +6,7 @@ import DateField from '../ui/DateField';
 import Select, { type SelectOption } from '../ui/Select';
 import { api } from '../../lib/api';
 import { usePermissions } from '../../hooks/usePermissions';
+import { taskCreatePermissionKey } from '@golden-crm/shared';
 import GiftSourceStatusPanel from './GiftSourceStatusPanel';
 import {
   giftConditionStatusLabels,
@@ -63,7 +64,9 @@ export default function GiftRecordActions({
   const canVerify = hasPermission('contract_gifts.verify_condition') && (status === 'promised' || status === 'approved_for_delivery');
   const canApprove = hasPermission('contract_gifts.approve_delivery') && status === 'promised';
   const canWithdraw = hasPermission('contract_gifts.approve_delivery') && status === 'approved_for_delivery' && !record.deliveryTaskId;
-  const canCreateTask = hasPermission('contract_gifts.create_delivery_task') && status === 'approved_for_delivery' && isClientBeneficiary && !record.deliveryTaskId;
+  // DEC-032: the gift-delivery type key alongside the gift path's key.
+  const canCreateTask = hasPermission('contract_gifts.create_delivery_task')
+    && hasPermission(taskCreatePermissionKey('gift_delivery')) && status === 'approved_for_delivery' && isClientBeneficiary && !record.deliveryTaskId;
   const canManual = hasPermission('contract_gifts.manual_delivery') && status === 'approved_for_delivery' && !record.deliveryTaskId;
   const canReopen = hasPermission('contract_gifts.reopen_manual_delivery') && status === 'delivered_manually';
   const canCancel = hasPermission('contract_gifts.cancel') && (status === 'promised' || status === 'approved_for_delivery');

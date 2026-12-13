@@ -8,6 +8,7 @@ import { loadDeviceOverview } from '../services/deviceOverview.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
+import { taskCreatePermissionKey } from '@golden-crm/shared';
 import { assertGeoUnitInScope } from '../services/geoScopeService.js';
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { createManualPeriodicMaintenanceTask } from '../services/periodicMaintenanceTasks.js';
@@ -31,6 +32,7 @@ import {
 } from '../services/deviceDeliverySuspension.js';
 
 const router = Router();
+const PERIODIC_CREATE_PERMISSION = taskCreatePermissionKey('periodic_maintenance');
 router.use(requireAuth);
 
 const selectFields = `
@@ -695,7 +697,9 @@ router.get('/:id/lifecycle', requirePermission('installed_devices.lifecycle.view
 });
 
 // POST /api/installed-devices/:id/periodic-maintenance
-router.post('/:id/periodic-maintenance', requirePermission('tasks.periodic.create_manual'), async (req, res) => {
+// DEC-032 D3: the type key alone gates this path (it replaced
+// tasks.periodic.create_manual, which was this path's key and type key at once).
+router.post('/:id/periodic-maintenance', requirePermission(PERIODIC_CREATE_PERMISSION), async (req, res) => {
   const authContext = req.authContext!;
   const deviceId = Number(req.params.id);
   if (!Number.isInteger(deviceId) || deviceId <= 0) {
@@ -711,7 +715,7 @@ router.post('/:id/periodic-maintenance', requirePermission('tasks.periodic.creat
   if (!devRows[0]) return res.status(404).json({ error: 'الجهاز غير موجود' });
 
   const access = authorize(authContext, {
-    permission: 'tasks.periodic.create_manual',
+    permission: PERIODIC_CREATE_PERMISSION,
     branchId: devRows[0].branchId,
   });
   if (!access.allowed) return res.status(403).json({ error: 'غير مسموح بإنشاء دورية لهذا الفرع' });

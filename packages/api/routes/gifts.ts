@@ -2,6 +2,10 @@ import { Router } from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getOrBuildAuthContext, requirePermission } from '../middleware/permission.js';
+import { authorize } from '../services/authorizationService.js';
+import { taskCreatePermissionKey } from '@golden-crm/shared';
+
+const GIFT_DELIVERY_CREATE_PERMISSION = taskCreatePermissionKey('gift_delivery');
 import { canAccessGift, getGiftListAccessPlan, giftContractLinkSql } from '../policies/giftPolicy.js';
 import { canEditCandidate } from '../policies/candidatePolicy.js';
 import { canEditReferralSheet } from '../policies/referralSheetPolicy.js';
@@ -974,6 +978,13 @@ async function createDeliveryTaskForGiftRecords(req: any, res: any, ids: number[
   }
 
   const authContext = await getOrBuildAuthContext(req);
+  // DEC-032 D1: the gift-delivery type key alongside contract_gifts.create_delivery_task.
+  if (!authorize(authContext, { permission: GIFT_DELIVERY_CREATE_PERMISSION }).allowed) {
+    return res.status(403).json({
+      code: 'TASK_TYPE_CREATE_FORBIDDEN',
+      error: 'ليس لديك صلاحية إنشاء مهمة تسليم هدية',
+    });
+  }
   for (const id of ids) {
     const subject = await loadRecordSubject(id, authContext.userId, req.user?.employeeId ?? null);
     if (!subject) return res.status(404).json({ error: `سجل الهدية ${id} غير موجود` });
@@ -1094,6 +1105,13 @@ async function createDeliveryTaskForGiftRecords(req: any, res: any, ids: number[
         'كل سجلات مهمة التسليم يجب أن تتبع فرع مسؤولية واحداً',
         400,
         'GIFT_DELIVERY_BRANCH_MISMATCH',
+      );
+    }
+    if (!authorize(authContext, { permission: GIFT_DELIVERY_CREATE_PERMISSION, branchId }).allowed) {
+      throw new GiftDeliveryTaskCreationError(
+        'ليس لديك صلاحية إنشاء مهمة تسليم هدية ضمن هذا الفرع',
+        403,
+        'TASK_TYPE_CREATE_FORBIDDEN',
       );
     }
     const giftLabel = lockedRows.length === 1
