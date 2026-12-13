@@ -81,6 +81,8 @@
 
 ### 2.4 جدول مواعيد التسويق `telemarketing_appointments`
 
+> **مؤرشف بـ [DEC-034](../decisions/DEC-034-post-call-writes-on-server.md) D6:** لا يقرأه ولا يكتبه أي كود منذ 2026-06-10 (الحجز عبر `book-visit`، DEC-003 D2). يُعاد تسميته إلى `_archived_telemarketing_appointments`، والوصف أدناه تاريخي.
+
 يخزن المواعيد الجاري حجزها هاتفياً وتفاصيل الزيارات المبرمة.
 
 | الحقل (Field) | النوع (SQL Type) | NULL? | DEFAULT | Constraints | الوصف والشرح بالعربية | مثال واقعي (Example) |
@@ -167,6 +169,7 @@ UNIQUE (branch_id, target_id, work_location_geo_unit_id, date)
 1. **لم يتم التواصل (`not_reached`):** `no_answer`, `busy`, `out_of_coverage`, `not_in_service`, `wrong_number`, `auto_disconnected`, `message_sent`.
 2. **تم التواصل - بدون موعد (`reached`):** `currently_busy`, `interrupted`, `not_interested` (موحّدة)، `address_updated`, `new_number`.
    > **[DEC-033](../decisions/DEC-033-not-interested-task-refusal.md):** `not_interested` رفضٌ لمهام يختارها التيلماركتر، لا للزبون كله. مهام `marketing` تُلغى، ومهام `service`/`collection` تعود للانتظار مؤجلةً. السبب إلزامي، ويُسجَّل في `customer_call_logs` و`call_task_links` بمعاملة واحدة على الخادم.
+   > **[DEC-034](../decisions/DEC-034-post-call-writes-on-server.md):** بقية النتائج كذلك: `/call-logs` يكتب المكالمة في الجدولين وحالة الرقم والمتابعة في معاملة واحدة، والمتابعة على مهام يختارها التيلماركتر.
 3. **تم التواصل - طلب خدمة (`service_request`):** `service_request`, `company_customer_missing_phone`.
 4. **حجز موعد (`booked`):** `booked_marketing_appointment` فقط.
 5. **وعد بمتابعة (`followup_promise`) 🆕 — D22:** `customer_requested_followup` — الزبون طلب اتصال/زيارة بموعد محدد. تتطلب `expected_date` + `expected_time` + سبب من `customer_followup_reasons`. تنقل `open_task` لـ `needs_follow_up`. `closesContactTarget = false`.
@@ -397,8 +400,10 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 
 ## 6. صلاحيات الوصول (Permission Matrix)
 
-> [!CAUTION]
-> **ثغرة أمنية هيكلية (GAP-022):** مسار الأهداف الهاتفية المباشرة والمزامنة اليومية الميدانية للتحصيل بملف `routes/contactTargets.ts` يفتقر بالكامل لوجود بوابات التحقق من الصلاحيات المعيارية للفرع (`requirePermission`)، مما يسمح لأي مستخدم مصرح له بالدخول (حتى لو كان متدرباً) بالمزامنة وعرض كافة أهداف المبيعات والمتابعة الجغرافية.
+> [!NOTE]
+> **GAP-022 مغلقة:** حُذف مسار `/api/contact-targets` كله في `383885b` (2026-11-22)، فلم يبقَ مسار بلا صلاحية. والنص التالي تاريخي ([DEC-034](../decisions/DEC-034-post-call-writes-on-server.md) D5).
+>
+> ~~**ثغرة أمنية هيكلية (GAP-022):** مسار الأهداف الهاتفية المباشرة والمزامنة اليومية الميدانية للتحصيل بملف `routes/contactTargets.ts` يفتقر بالكامل لوجود بوابات التحقق من الصلاحيات المعيارية للفرع (`requirePermission`)، مما يسمح لأي مستخدم مصرح له بالدخول (حتى لو كان متدرباً) بالمزامنة وعرض كافة أهداف المبيعات والمتابعة الجغرافية.~~
 
 | المسار التشغيلي (Route Path) | المفتاح الفعلي المطلوب | النطاق المسموح (Scope) | الوصف والشرح بالعربية |
 |---|---|---|---|
@@ -506,7 +511,7 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 
 تم رصد عدد من الثغرات والعيوب الهيكلية الحرجة التي تهدد كفاءة وحماية الكيانات الهاتفية:
 
-### 🚨 9.1 الثغرة الأولى: غياب أمني كامل للتحقق بصلاحيات أهداف الاتصال (Missing Branch Sync Auth Scopes on Contact Targets)
+### ✅ 9.1 الثغرة الأولى (مغلقة: حُذف المسار في `383885b`، [DEC-034](../decisions/DEC-034-post-call-writes-on-server.md) D5): غياب أمني كامل للتحقق بصلاحيات أهداف الاتصال (Missing Branch Sync Auth Scopes on Contact Targets)
 - **التضارب:** مسار الأهداف الهاتفية الميدانية والمزامنة اليومية الميدانية للتحصيل بملف `routes/contactTargets.ts` يفتقر بالكامل لوجود بوابات التحقق من الصلاحيات المعيارية للفرع (`requirePermission`)، مما يسمح لأي مستخدم مصرح له بالدخول (حتى لو كان متدرباً) بالمزامنة وعرض كافة أهداف المبيعات والمتابعة الجغرافية.
 - **الأثر التشغيلي:** إمكانية تسريب بيانات المبيعات الحساسة للفروع المنافسة أو العبث غير المحسوب بمعدلات ومؤشرات أهداف الفرع ومزامنتها.
 - **التوصية:** إدراج بوابات الأمان `requirePermission('contact_targets.view')` و `requirePermission('contact_targets.manage')` للمسارات فوراً وتصفية البيانات بصرامة.
@@ -517,6 +522,8 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 - **التوصية:** بناء وإتاحة مسار تعديل صريح `PATCH /api/telemarketing/appointments/:id` لتحديث التواريخ والشرائح والمزامنة التشغيلية.
 
 ### ⚠️ 9.3 الثغرة الثالثة: غياب فحص قيود وسيلة الاتصال وتوحيدها (Unconstrained Communication Method Values)
+> **تُحل بـ [DEC-034](../decisions/DEC-034-post-call-writes-on-server.md) D4:** تحقق على الخادم من قائمتين ثابتتين، `communication_method` مشتقة من `communication_channel`.
+
 - **التضارب:** حقل وسيلة الاتصال الموثق بـ `telemarketing_call_logs.communication_method` نوعه `VARCHAR(30)` ولكنه يفتقر بالكامل لوجود قيد فحص `CHECK constraint` بالـ DB أو Server Validation بالـ Controller.
 - **الأثر التشغيلي:** إدخال بيانات عشوائية أو مشوهة إملائياً من الواجهات (مثل `phone`, `Phone`, `واتس اب`, `whatsapp`) مما يعطل كفاءة إعداد تقارير الأداء وتتبع قنوات التواصل.
 - **التوصية:** إرساء قيد فحص صارم ومحدد بالقيم المقبولة حصرياً (`'phone', 'whatsapp', 'sms'`).
