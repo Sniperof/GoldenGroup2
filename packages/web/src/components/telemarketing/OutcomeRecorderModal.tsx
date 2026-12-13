@@ -14,6 +14,7 @@ import {
     TelemarketingOutcomeCode, OUTCOME_MAP, OUTCOMES_BY_GROUP,
     PHONE_STATUS_LABELS, PHONE_STATUS_TO_CONTACT_ENTRY,
     getOutcomeMeta, normaliseOutcomeCode,
+    OPEN_TASK_TYPE_LABELS, OPEN_TASK_PRE_SCHEDULE_CANCELLABLE_STATUSES,
 } from '@golden-crm/shared';
 import type { PhoneStatusUpdate } from '@golden-crm/shared';
 import { TaskListItem, ContactStatus } from '../../lib/types';
@@ -57,6 +58,38 @@ export interface SaveExtras {
     visitTime?: string;
     waterSource?: string;
     technicianNotes?: string;
+    /** DEC-033: "not interested" — the tasks the client refused and the mandatory reason. */
+    refusal?: { taskIds: number[]; reasonId: number; reasonNote?: string };
+}
+
+interface RefusalReasonOption {
+    id: number;
+    value: string;
+}
+
+/** DEC-033 D6: «أخرى» needs a written note. */
+const REFUSAL_OTHER_REASON_VALUE = 'أخرى';
+
+type RefusableTaskSource = {
+    openTaskId?: number | null;
+    openTaskType: string | null;
+    openTaskStatus?: string | null;
+};
+
+/** Tasks a refusal can act on: linked and not yet booked (DEC-033 D1). */
+function getRefusableTasks(tasks: RefusableTaskSource[]): Array<{ id: number; label: string }> {
+    const seen = new Set<number>();
+    const result: Array<{ id: number; label: string }> = [];
+    for (const task of tasks) {
+        if (task.openTaskId == null || seen.has(task.openTaskId)) continue;
+        if (task.openTaskStatus && !(OPEN_TASK_PRE_SCHEDULE_CANCELLABLE_STATUSES as readonly string[]).includes(task.openTaskStatus)) continue;
+        seen.add(task.openTaskId);
+        result.push({
+            id: task.openTaskId,
+            label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[task.openTaskType ?? ''] || task.openTaskType || 'مهمة',
+        });
+    }
+    return result;
 }
 
 interface OutcomeRecorderModalProps {
@@ -70,8 +103,8 @@ interface OutcomeRecorderModalProps {
     /** Whether the current user has telemarketing.appointments.book permission.
      *  Only relevant for non-free-call (task list) mode; ignored for free calls. */
     canBook?: boolean;
-    /** Open tasks for this customer — used to determine if water source is required */
-    customerOpenTasks?: Array<{ openTaskType: string | null }>;
+    /** Open tasks for this customer — water-source requirement and the "not interested" task picker */
+    customerOpenTasks?: RefusableTaskSource[];
     appointmentDate?: string;
     /** HH:MM times already booked for the same team on this date (conflict guard). */
     bookedTimes?: string[];
@@ -266,6 +299,11 @@ export default function OutcomeRecorderModal({
     const [followUpDueDate, setFollowUpDueDate] = useState('');
     const [followUpPriority, setFollowUpPriority] = useState<'high' | 'medium' | 'low' | ''>('');
     const [rescheduleReason, setRescheduleReason] = useState('');
+    // DEC-033 — refusal ("not interested")
+    const [refusalReasons, setRefusalReasons] = useState<RefusalReasonOption[]>([]);
+    const [refusedTaskIds, setRefusedTaskIds] = useState<number[]>([]);
+    const [refusalReasonId, setRefusalReasonId] = useState<number | null>(null);
+    const [refusalNote, setRefusalNote] = useState('');
     const [saving, setSaving] = useState(false);
     const [saveError, setSaveError] = useState<string | null>(null);
     const currentUser = useAuthStore((state) => state.user);
@@ -290,6 +328,14 @@ export default function OutcomeRecorderModal({
         api.telemarketing.taskTypeOptions()
             .then(data => setTaskTypeOptions(data))
             .catch(() => setTaskTypeOptions([]));
+    }, []);
+
+    useEffect(() => {
+        api.systemLists.list({ category: 'not_interested_reasons', activeOnly: true })
+            .then((data: any[]) => setRefusalReasons(
+                data.map(item => ({ id: Number(item.id), value: String(item.value) })),
+            ))
+            .catch(() => setRefusalReasons([]));
     }, []);
 
     const outcomeMeta = outcome ? OUTCOME_MAP[outcome] : null;
@@ -318,6 +364,9 @@ export default function OutcomeRecorderModal({
             setFollowUpDueDate('');
             setFollowUpPriority('');
             setRescheduleReason('');
+            setRefusedTaskIds([]);
+            setRefusalReasonId(null);
+            setRefusalNote('');
             setServiceTaskType('');
             setVisitDate(appointmentDate || getTomorrow());
             setVisitTime('');
@@ -340,6 +389,13 @@ export default function OutcomeRecorderModal({
         } else {
             setSelectedPhoneStatus('');
         }
+        // DEC-033 D1: every open task is picked by default; the telemarketer unticks
+        // the ones the client did not refuse. Read once per outcome choice on
+        // purpose: background refreshes must not reset the operator's picks.
+        setRefusedTaskIds(outcome === 'not_interested'
+            ? getRefusableTasks(customerOpenTasks).map(t => t.id)
+            : []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [outcome]);
 
     if (!isOpen || !entityDetails) return null;
@@ -389,6 +445,19 @@ export default function OutcomeRecorderModal({
         !!lockedVisitDate && !!visitTime && !bookingTimeConflict && (!hasDeviceDemo || !!apptWaterSource)
     );
 
+    // DEC-033 — "not interested" from a call list is a refusal of chosen tasks
+    const isRefusal = outcome === 'not_interested' && !isFreeCall && !isTextMessage;
+    const refusableTasks = isRefusal ? getRefusableTasks(customerOpenTasks) : [];
+    const selectedRefusalReason = refusalReasons.find(r => r.id === refusalReasonId) ?? null;
+    const refusalNeedsNote = selectedRefusalReason?.value === REFUSAL_OTHER_REASON_VALUE;
+    const refusalValid = !isRefusal || (
+        refusedTaskIds.length > 0
+        && selectedRefusalReason != null
+        && (!refusalNeedsNote || refusalNote.trim().length > 0)
+    );
+    const toggleRefusedTask = (taskId: number) => setRefusedTaskIds(ids =>
+        ids.includes(taskId) ? ids.filter(id => id !== taskId) : [...ids, taskId]);
+
     const canSave =
         !!(selectedContactId || preselectedContactId) &&
         (isTextMessage || !!outcome) &&
@@ -396,7 +465,8 @@ export default function OutcomeRecorderModal({
         (!requiresNotes || notes.trim().length > 0) &&
         (!requiresPhoneStatus || !!selectedPhoneStatus) &&
         (!requiresRejectionReason || !!rejectionReason) &&
-        bookingValid;
+        bookingValid &&
+        refusalValid;
 
     const handleSave = async () => {
         if (!canSave || saving) return;
@@ -423,10 +493,15 @@ export default function OutcomeRecorderModal({
             visitTime:  isBookingOutcome ? visitTime  : undefined,
             waterSource: isBookingOutcome ? apptWaterSource : undefined,
             technicianNotes: isBookingOutcome && apptNotes ? apptNotes : undefined,
-            // rejectionReason is shared by two flows:
-            //   1. "رفض الجدولة" checkbox (not-reached outcomes)
-            //   2. "غير مهتم" reason picker (reached, telemarketer only)
+            // "رفض الجدولة" checkbox (not-reached outcomes)
             rejectionReason: rejectionReason || undefined,
+            refusal: isRefusal && selectedRefusalReason
+                ? {
+                    taskIds: refusedTaskIds,
+                    reasonId: selectedRefusalReason.id,
+                    reasonNote: refusalNote.trim() || undefined,
+                }
+                : undefined,
             followUpDueDate: showFollowUpDate && followUpDueDate ? followUpDueDate : undefined,
             followUpPriority: showFollowUpDate && followUpPriority ? followUpPriority as 'high' | 'medium' | 'low' : undefined,
             rescheduleReason: showFollowUpDate && rescheduleReason ? rescheduleReason : undefined,
@@ -828,26 +903,67 @@ export default function OutcomeRecorderModal({
                         </div>
                     )}
 
-                    {/* سبب عدم الاهتمام — telemarketer only, when not_interested is selected */}
-                    {outcome === 'not_interested' && !isFreeCall && !isTextMessage && rejectionReasons.length > 0 && (
-                        <div className="space-y-2">
-                            <label className="text-sm font-bold text-slate-700 flex items-center justify-between">
-                                <span>سبب عدم الاهتمام</span>
-                                <span className="text-xs text-slate-400 font-normal">اختياري</span>
-                            </label>
-                            <div className="grid grid-cols-2 gap-1.5">
-                                {rejectionReasons.map(r => (
-                                    <button
-                                        key={r}
-                                        type="button"
-                                        onClick={() => setRejectionReason(v => v === r ? '' : r)}
-                                        className={`px-2.5 py-2 rounded-lg border text-xs font-bold text-right transition-all ${rejectionReason === r
-                                            ? 'bg-slate-700 border-slate-700 text-white shadow-sm'
-                                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
-                                    >
-                                        {r}
-                                    </button>
-                                ))}
+                    {/* DEC-033 — «غير مهتم»: المهام المرفوضة + السبب الإلزامي */}
+                    {isRefusal && (
+                        <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                            <div className="space-y-2">
+                                <label className="text-sm font-bold text-slate-700">المهام التي رفضها الزبون</label>
+                                {refusableTasks.length === 0 ? (
+                                    <p className="text-xs text-red-600">لا توجد مهام مفتوحة يمكن تسجيل رفضها لهذه الجهة.</p>
+                                ) : (
+                                    <div className="space-y-1.5">
+                                        {refusableTasks.map(task => (
+                                            <label
+                                                key={task.id}
+                                                className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 cursor-pointer"
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    checked={refusedTaskIds.includes(task.id)}
+                                                    onChange={() => toggleRefusedTask(task.id)}
+                                                    className="h-4 w-4 accent-slate-700"
+                                                />
+                                                <span>{task.label}</span>
+                                                <span className="text-xs font-normal text-slate-400">#{task.id}</span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                )}
+                                <p className="text-xs text-slate-500">
+                                    مهام التسويق المرفوضة تُلغى. مهام الخدمة والتحصيل تعود للانتظار وتُؤجَّل عن الكشوف.
+                                    إذا رُفضت كل المهام تُغلق جهة الاتصال.
+                                </p>
+                            </div>
+
+                            <div className="space-y-2">
+                                <label className="text-sm font-bold text-slate-700">سبب عدم الاهتمام</label>
+                                {refusalReasons.length === 0 ? (
+                                    <p className="text-xs text-red-600">قائمة أسباب عدم الاهتمام فارغة؛ يجب أن يضيف المدير أسبابها أولاً.</p>
+                                ) : (
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                        {refusalReasons.map(r => (
+                                            <button
+                                                key={r.id}
+                                                type="button"
+                                                onClick={() => setRefusalReasonId(id => id === r.id ? null : r.id)}
+                                                className={`px-2.5 py-2 rounded-lg border text-xs font-bold text-right transition-all ${refusalReasonId === r.id
+                                                    ? 'bg-slate-700 border-slate-700 text-white shadow-sm'
+                                                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                                            >
+                                                {r.value}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                                {refusalNeedsNote && (
+                                    <textarea
+                                        value={refusalNote}
+                                        onChange={e => setRefusalNote(e.target.value)}
+                                        placeholder="اكتب السبب..."
+                                        rows={2}
+                                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm focus:border-slate-500 focus:ring-2 focus:ring-slate-500/20 focus:outline-none resize-none"
+                                    />
+                                )}
                             </div>
                         </div>
                     )}

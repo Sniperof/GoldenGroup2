@@ -201,13 +201,16 @@ router.get(
         ccl.answered_by            AS "answeredBy",
         ccl.communication_channel  AS "communicationChannel",
         ccl.status,
+        ccl.refusal_reason_label   AS "refusalReasonLabel",
         ccl.created_at             AS "createdAt",
         COALESCE(hu.name, 'مجهول') AS "callerName",
         COALESCE(
           (SELECT json_agg(jsonb_build_object(
-                   'taskId',      ot.id,
-                   'taskType',    ot.task_type,
-                   'arabicLabel', COALESCE(ttc.arabic_label, ot.task_type)
+                   'taskId',               ot.id,
+                   'taskType',             ot.task_type,
+                   'arabicLabel',          COALESCE(ttc.arabic_label, ot.task_type),
+                   'refusalEffect',        ctl.refusal_effect,
+                   'refusalDeferredUntil', ctl.refusal_deferred_until::text
                  ) ORDER BY ot.id)
              FROM call_task_links ctl
              JOIN open_tasks ot ON ot.id = ctl.task_id

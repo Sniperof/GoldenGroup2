@@ -1168,6 +1168,38 @@ export default function TelemarketerWorkspace() {
             return;
         }
 
+        // DEC-033 — «غير مهتم»: the server records the call, cancels or defers the
+        // refused tasks and closes the target in one transaction. Nothing else is
+        // written from the browser for this outcome.
+        if (outcome === 'not_interested' && selectedCustomer.entityType === 'client') {
+            if (!extras?.refusal) {
+                throw new Error('اختر المهام المرفوضة وسبب عدم الاهتمام');
+            }
+            setCallLogSaveError(null);
+            try {
+                await api.contactTargets.recordRefusal(activeTaskList.id, selectedCustomer.primaryItem.id, {
+                    refusedTaskIds: extras.refusal.taskIds,
+                    reasonId: extras.refusal.reasonId,
+                    reasonNote: extras.refusal.reasonNote,
+                    contactId: selectedContact?.id ?? null,
+                    contactNumber: selectedContact?.number ?? null,
+                    contactLabel: selectedContact?.label ?? null,
+                    communicationMethod: communicationMethod ?? null,
+                    notes: notes || null,
+                });
+            } catch (err: any) {
+                if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
+                throw new Error(actionErrorMessage(err, 'فشل تسجيل رفض الزبون — تحقق من الاتصال وحاول مجدداً'));
+            }
+            setIsOutcomeModalOpen(false);
+            await loadData(date, appointmentDate);
+            setTimeout(() => {
+                const pendingGroups = filteredGroups.filter(cg => cg.status === 'pending' && cg.key !== selectedCustomer.key);
+                if (pendingGroups.length > 0) setSelectedCustomerKey(pendingGroups[0].key);
+            }, 500);
+            return;
+        }
+
         // Log the call — failure is surfaced to the user rather than swallowed.
         setCallLogSaveError(null);
         let bookingCallLogId: string | null = null;
@@ -1226,22 +1258,6 @@ export default function TelemarketerWorkspace() {
                 );
                 await updateWorkspaceClient(selectedCustomer.entityId, { contacts: updatedContacts }).catch(() => {});
             }
-        }
-
-        // Not-interested: cancel open tasks. Reason (if provided) is stored in task notes.
-        // Legacy codes other_company_not_interested / seen_offer_not_interested are kept in
-        // OUTCOME_MAP for backward compatibility but no longer presented in the UI.
-        if (outcome === 'not_interested' && selectedCustomer.entityType === 'client') {
-            const reasonNote = extras?.rejectionReason ? `غير مهتم — ${extras.rejectionReason}` : 'غير مهتم';
-            await Promise.all(
-                selectedCustomer.openTasks
-                    .filter(ot => ot.openTaskId != null)
-                    .map(ot => api.openTasks.update(ot.openTaskId!, {
-                        status: 'cancelled',
-                        cancellationReason: reasonNote,
-                        notes: reasonNote,
-                    }).catch(() => {}))
-            );
         }
 
         // Follow-up outcomes: set expected date, priority, and structured waiting reason

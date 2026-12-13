@@ -10,6 +10,7 @@ import type {
   ZoneMapTaskItem,
 } from '@golden-crm/shared';
 import { eligiblePersonalOwnerCondition } from './customerOwnership.js';
+import { buildRefusalDeferralClearPredicate } from './planningContactTargetScope.js';
 import { buildOpenTaskEligibilityPredicate } from './planningMarketingTargets.js';
 import { listAllGeoUnits, resolveGeoScopeForBranch } from './geoScopeService.js';
 
@@ -94,6 +95,7 @@ async function loadTasks(branchId: number, date: string): Promise<ZoneMapTaskIte
         AND c.deleted_at IS NULL
         AND c.do_not_contact = FALSE
         AND (c.cooldown_until IS NULL OR c.cooldown_until < $2::date)
+        AND ${buildRefusalDeferralClearPredicate('ot', '$2')}
         AND ( ${eligibility} )
         -- Day-wide planning exclusions (DEC-015 ALL_TEAMS_DAY + legacy excluded_for_date).
         -- Team-only exclusions don't apply: no teams exist yet at study time.
