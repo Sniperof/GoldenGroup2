@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { TaskList, TaskListItem, Appointment, CallLog, CallLogRequestExtras } from '../lib/types';
 import type { TelemarketingOutcomeCode } from '@golden-crm/shared';
 import type { SelectedTaskEntry } from '../components/telemarketing/AppointmentSchedulerModal';
-import { api } from '../lib/api';
+import { api, type BookingCallDetails } from '../lib/api';
 
 function simpleUUID() {
     return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
@@ -15,7 +15,8 @@ function simpleUUID() {
 const normalizeTimeSlot = (value: string | null | undefined) => String(value || '').slice(0, 5);
 
 interface VisitBookingContactContext {
-    callLogId?: string | null;
+    /** DEC-034 D8: the call recorded by the booking itself. */
+    call?: BookingCallDetails | null;
     telemarketerNotes?: string | null;
     answeredBy?: 'customer' | 'spouse' | 'child' | 'other' | null;
     fieldInstructions?: string | null;
@@ -116,7 +117,8 @@ export const useTelemarketingStore = create<TelemarketingStore>((set, get) => ({
                     occupation: appointmentInput.occupation,
                     waterSource: appointmentInput.waterSource,
                 },
-                callLogId: contactContext?.callLogId ?? undefined,
+                call: contactContext?.call ?? null,
+                waterSource: appointmentInput.waterSource || null,
                 telemarketerNotes: contactContext?.telemarketerNotes ?? null,
                 answeredBy: contactContext?.answeredBy ?? null,
                 fieldInstructions: contactContext?.fieldInstructions ?? appointmentInput.notes ?? null,
@@ -180,6 +182,7 @@ export const useTelemarketingStore = create<TelemarketingStore>((set, get) => ({
                 waterSource: appointmentInput.waterSource,
             },
             fieldInstructions: appointmentInput.notes,
+            waterSource: appointmentInput.waterSource || null,
         });
 
         const saved: Appointment = {

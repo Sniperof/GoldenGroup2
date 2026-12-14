@@ -292,7 +292,7 @@ export default function TelemarketerWorkspace() {
     // details panel). Loaded per list — never the branch's whole client roster,
     // which took over a minute and >100 MB on large branches.
     const [listClients, setListClients] = useState<Client[]>([]);
-    const { taskLists, appointments, callLogs, availableTeams, loadData, addCallLog, addAppointment, addDirectAppointment, updateTaskListItemStatus, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
+    const { taskLists, appointments, callLogs, availableTeams, loadData, addCallLog, addAppointment, addDirectAppointment, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
     const canBook = useAuthStore(state => state.hasPermission('telemarketing.appointments.book'));
     const authUser = useAuthStore(state => state.user);
     const { items: rejectionReasons } = useSystemList('telemarketing_rejection_reason');
@@ -1213,39 +1213,14 @@ export default function TelemarketerWorkspace() {
             return;
         }
 
-        // DEC-034 D1: one request. The server writes both call tables, the task
-        // links, the chosen number's status, the follow-up on the chosen tasks (D2)
-        // and the card status in one transaction; any failure is shown here.
-        setCallLogSaveError(null);
-        let bookingCallLogId: string | null = null;
-        try {
-            const savedCallLog = await addCallLog({
-                entityType: selectedCustomer.entityType,
-                entityId: selectedCustomer.entityId,
-                taskListId: activeTaskList.id,
-                taskListItemId: selectedCustomer.primaryItem.id,
-                teamKey: selectedTeamKey,
-                outcome,
-                contactId: selectedContact?.id ?? null,
-                contactLabel: selectedContact?.label,
-                contactNumber: selectedContact?.number,
-                notes,
-                communicationChannel: extras?.communicationChannel ?? 'cellular_call',
-                answeredBy: extras?.answeredBy ?? null,
-                status: extras?.status ?? 'completed',
-                callDate: toCallInstant(extras?.callDateTime),
-                phoneStatusUpdate: meta.requiresPhoneStatusUpdate ? extras?.phoneStatusUpdate ?? null : null,
-                followUp: extras?.followUp ?? null,
-            });
-            bookingCallLogId = savedCallLog.id;
-        } catch (err: any) {
-            if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
-            throw new Error(actionErrorMessage(err, 'فشل حفظ سجل الاتصال — تحقق من الاتصال وحاول مجدداً'));
-        }
-
-        // ── Inline appointment booking — atomic: no separate modal ──────────────
-        if (outcome === 'booked_marketing_appointment' && extras?.visitDate && extras?.visitTime && activeTaskList) {
-            // Filter out tasks with no linked openTaskId (backend rejects null IDs via G-PL-05)
+        // DEC-034 D8 — «حجز موعد»: one request to the booking route. It records
+        // the call (both call tables, task links), creates the visit, closes the
+        // target, books the cards and saves the water source in one transaction.
+        // A failed booking leaves no call behind, so a retry writes only one.
+        if (outcome === 'booked_marketing_appointment') {
+            if (!extras?.visitDate || !extras?.visitTime) {
+                throw new Error('اختر تاريخ الزيارة ووقتها لحجز الموعد');
+            }
             const selectedTaskEntries = selectedCustomer.openTasks
                 .filter(t => t.openTaskId != null)
                 .map(t => ({
@@ -1253,14 +1228,13 @@ export default function TelemarketerWorkspace() {
                     openTaskId: t.openTaskId,
                     taskType: t.openTaskType || 'device_demo',
                 }));
-
             const bookedAppointment = {
                 entityId: selectedCustomer.entityId,
                 teamKey: selectedTeamKey,
                 date: extras.visitDate,
                 timeSlot: extras.visitTime,
             };
-
+            setCallLogSaveError(null);
             try {
                 await addAppointment({
                     entityType: selectedCustomer.entityType,
@@ -1280,41 +1254,60 @@ export default function TelemarketerWorkspace() {
                     requestedDeviceModelId: null,
                     requestedDeviceName: '',
                 }, selectedTaskEntries.length > 0 ? selectedTaskEntries : undefined, {
-                    callLogId: bookingCallLogId,
+                    call: {
+                        contactId: selectedContact?.id ?? null,
+                        contactLabel: selectedContact?.label ?? null,
+                        contactNumber: selectedContact?.number ?? null,
+                        communicationChannel: extras?.communicationChannel ?? 'cellular_call',
+                        status: extras?.status ?? 'completed',
+                        callDate: toCallInstant(extras?.callDateTime),
+                    },
                     telemarketerNotes: notes || null,
                     answeredBy: extras?.answeredBy ?? null,
                     fieldInstructions: extras?.technicianNotes ?? null,
                 });
             } catch (err: any) {
+                if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
                 throw new Error(actionErrorMessage(err, 'فشل حجز الموعد — تحقق من التفاصيل وحاول مجدداً'));
             }
-
             // The visit is committed. Leave the editable validation state before
-            // secondary synchronization can publish the new slot back to the modal.
+            // the reload can publish the new slot back to the modal.
             setIsOutcomeModalOpen(false);
-
-            let clientSyncFailed = false;
-            if (selectedCustomer.entityType === 'client' && extras.waterSource) {
-                try {
-                    await updateWorkspaceClient(selectedCustomer.entityId, { waterSource: extras.waterSource });
-                } catch {
-                    clientSyncFailed = true;
-                }
-            }
-            // Mark as booked AFTER appointment is confirmed.
-            await Promise.all(selectedCustomer.allItems.map(item =>
-                updateTaskListItemStatus(activeTaskList.id, item.id, 'booked', outcome)
-            ));
             await loadData(date, appointmentDate);
             setLastBookedAppointment({
                 ...bookedAppointment,
                 key: getAppointmentDisplayKey(bookedAppointment),
                 customerName: selectedCustomer.name,
             });
-            if (clientSyncFailed) {
-                setCallLogSaveError('تم حجز الموعد بنجاح، لكن تعذر تحديث مصدر المياه في بيانات الزبون.');
-            }
             return;
+        }
+
+        // DEC-034 D1: one request. The server writes both call tables, the task
+        // links, the chosen number's status, the follow-up on the chosen tasks (D2)
+        // and the card status in one transaction; any failure is shown here.
+        setCallLogSaveError(null);
+        try {
+            await addCallLog({
+                entityType: selectedCustomer.entityType,
+                entityId: selectedCustomer.entityId,
+                taskListId: activeTaskList.id,
+                taskListItemId: selectedCustomer.primaryItem.id,
+                teamKey: selectedTeamKey,
+                outcome,
+                contactId: selectedContact?.id ?? null,
+                contactLabel: selectedContact?.label,
+                contactNumber: selectedContact?.number,
+                notes,
+                communicationChannel: extras?.communicationChannel ?? 'cellular_call',
+                answeredBy: extras?.answeredBy ?? null,
+                status: extras?.status ?? 'completed',
+                callDate: toCallInstant(extras?.callDateTime),
+                phoneStatusUpdate: meta.requiresPhoneStatusUpdate ? extras?.phoneStatusUpdate ?? null : null,
+                followUp: extras?.followUp ?? null,
+            });
+        } catch (err: any) {
+            if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
+            throw new Error(actionErrorMessage(err, 'فشل حفظ سجل الاتصال — تحقق من الاتصال وحاول مجدداً'));
         }
 
         // ── Normal flow for all other outcomes ────────────────────────────────────
@@ -1335,10 +1328,6 @@ export default function TelemarketerWorkspace() {
             setServiceTaskDeviceId('');
             setServiceTaskDeviceError('');
             setIsServiceTaskOpen(true);
-        } else if (meta.opensAppointment) {
-            // Fallback: legacy path if inline data is missing
-            setAppointmentMode('call_result');
-            setIsAppointmentModalOpen(true);
         } else if (outcome === 'address_updated' || outcome === 'new_number') {
             setIsClientEditModalOpen(true);
         } else if (newStatus !== 'pending') {
@@ -1395,20 +1384,8 @@ export default function TelemarketerWorkspace() {
         setIsAppointmentModalOpen(false);
         setAppointmentMode('call_result');
 
-        let clientSyncFailed = false;
-        if (selectedCustomer.entityType === 'client' && data.waterSource) {
-            try {
-                await updateWorkspaceClient(selectedCustomer.entityId, { waterSource: data.waterSource });
-            } catch {
-                clientSyncFailed = true;
-            }
-        }
-
-        // Update ALL items for this customer as booked in the store.
-        await Promise.all(selectedCustomer.allItems.map(item =>
-            updateTaskListItemStatus(activeTaskList.id, item.id, 'booked', 'booked_marketing_appointment')
-        ));
-
+        // DEC-034 D3/D8: the booking transaction already booked the cards and
+        // saved the water source; reload to show them.
         await loadData(date, appointmentDate);
         setLastBookedAppointment({
             key: getAppointmentDisplayKey({
@@ -1422,9 +1399,6 @@ export default function TelemarketerWorkspace() {
             date: bookedDate,
             timeSlot: data.visitTime,
         });
-        if (clientSyncFailed) {
-            setCallLogSaveError('تم حجز الموعد بنجاح، لكن تعذر تحديث مصدر المياه في بيانات الزبون.');
-        }
     };
 
     // ── Manual close handler ─────────────────────────────────────────────────

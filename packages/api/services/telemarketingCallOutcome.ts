@@ -185,6 +185,11 @@ export interface TelemarketingCallInput {
    * table and the card are written here.
    */
   customerCallRecorded?: boolean;
+  /**
+   * DEC-034 D8: the tasks the call is about when it is not a follow-up — the
+   * tasks booked by the visit this call made. Marked is_primary.
+   */
+  primaryTaskIds?: number[];
   followUp?: {
     taskIds?: unknown;
     reasonId?: unknown;
@@ -358,11 +363,14 @@ export async function recordTelemarketingCall(
     );
 
     // Every task of the card is linked (the call shows on each task page). The
-    // call's subject: the follow-up tasks, else the item's own task.
+    // call's subject: the follow-up tasks, else the booked tasks (D8), else the
+    // item's own task.
     const primary = new Set<number>(
       followUpIds.length > 0
         ? followUpIds
-        : input.item.open_task_id != null ? [Number(input.item.open_task_id)] : [],
+        : input.primaryTaskIds && input.primaryTaskIds.length > 0
+          ? input.primaryTaskIds
+          : input.item.open_task_id != null ? [Number(input.item.open_task_id)] : [],
     );
     for (const task of cardTasks) {
       await db.query(

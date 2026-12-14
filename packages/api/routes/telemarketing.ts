@@ -2332,6 +2332,14 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
     });
   }
 
+  // DEC-034 D8: a booking records its call with the visit, in one transaction.
+  if (normaliseOutcomeCode(String(log.outcome ?? '')) === 'booked_marketing_appointment') {
+    return res.status(409).json({
+      error: 'تُسجّل نتيجة «حجز موعد» مع الحجز نفسه عبر مسار حجز الزيارة',
+      code: 'USE_BOOKING_ROUTE',
+    });
+  }
+
   // Scope check: if taskListId provided, verify access to the parent task list
   if (log.taskListId) {
     const taskList = await verifyTaskListAccess(req, res, log.taskListId);
@@ -2447,71 +2455,14 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
   }
 });
 
-/**
- * @swagger
- * /api/telemarketing/appointments:
- *   post:
- *     tags: [Telemarketing]
- *     summary: Book an appointment
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               taskListId:
- *                 type: string
- *               taskListItemId:
- *                 type: string
- *               entityType:
- *                 type: string
- *               entityId:
- *                 type: integer
- *               teamKey:
- *                 type: string
- *               date:
- *                 type: string
- *               timeSlot:
- *                 type: string
- *               technicianNotes:
- *                 type: string
- *               requestedDeviceModelId:
- *                 type: integer
- *               requestedDeviceName:
- *                 type: string
- *               selectedOpenTasks:
- *                 type: array
- *                 items:
- *                   type: object
- *     responses:
- *       200:
- *         description: Success
- *       400:
- *         description: Bad Request
- *       401:
- *         description: Unauthorized
- *       409:
- *         description: Conflict
- *       500:
- *         description: Internal Server Error
- */
 // ============================================================================
 // POST /telemarketing/book-visit — DEC-003 D2 canonical booking endpoint
 // ============================================================================
-// Replaces /telemarketing/appointments. Writes directly to field_visits +
-// visit_tasks via the shared visitBooking service. The legacy /appointments
-// endpoint below stays operational until Phase 8 to avoid breaking clients
-// that haven't migrated yet (PR4: dual-state during transition).
+// Writes field_visits + visit_tasks via the shared visitBooking service.
+// DEC-034 D8: a booking from a call list records its own call (both call
+// tables, task links, booked tasks as the call's subject) and the water source
+// in the same transaction; /call-logs refuses the booking outcome. A legacy
+// body that still carries callLogId (call saved beforehand) only links it.
 router.post('/book-visit', requirePermission('telemarketing.appointments.book'), async (req, res) => {
   try {
     const body = req.body ?? {};
@@ -2663,9 +2614,10 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         suppliedSnapshot: body.customerSnapshot,
       });
 
-      const bookingCallLogId = body.callLogId == null || body.callLogId === ''
+      const legacyCallLogId = body.callLogId == null || body.callLogId === ''
         ? null
         : String(body.callLogId);
+      const bookingCallLogId = legacyCallLogId;
       if (bookingCallLogId != null && bookingCallLogId.length > 100) {
         return res.status(400).json({
           error: 'معرف سجل الاتصال غير صالح',
@@ -2692,6 +2644,49 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         }
       }
 
+      // The call is recorded by the booking itself unless an older client saved
+      // it beforehand (legacy callLogId), and only from a call-list item.
+      const call = body.call && typeof body.call === 'object' ? body.call : {};
+      if (taskListItem && legacyCallLogId == null) {
+        if (!authorize(req.authContext!, { permission: 'telemarketing.calls.create', branchId }).allowed) {
+          return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل المكالمات', code: 'CALL_PERMISSION_REQUIRED' });
+        }
+      }
+      const callerRole: string | null =
+        (req.authContext as any)?.callerRole ??
+        (req.authContext?.grants?.[0] as any)?.role ??
+        (req as any).user?.role ??
+        null;
+      const recordBookingCall = taskListItem && legacyCallLogId == null
+        ? async (db: import('pg').PoolClient) => {
+            const recorded = await recordTelemarketingCall(db, {
+              taskListId: String(body.taskListId),
+              item: {
+                id: String(taskListItem.id),
+                entity_type: String(taskListItem.entity_type),
+                entity_id: Number(taskListItem.entity_id),
+                open_task_id: taskListItem.open_task_id == null ? null : Number(taskListItem.open_task_id),
+                contact_target_id: contactTargetId,
+              },
+              teamKey: String(body.teamKey ?? ''),
+              branchId,
+              userId: performedByUserId as number,
+              callerRole,
+              outcome: 'booked_marketing_appointment',
+              contactId: call.contactId,
+              contactLabel: call.contactLabel,
+              contactNumber: call.contactNumber,
+              notes: body.telemarketerNotes ?? body.notes ?? '',
+              communicationChannel: call.communicationChannel,
+              answeredBy,
+              status: call.status,
+              callDate: call.callDate,
+              primaryTaskIds: selectedTaskIds,
+            });
+            return String(recorded.callLog.id);
+          }
+        : null;
+
       const result = await bookVisit({
         branchId,
         clientId,
@@ -2709,6 +2704,9 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         answeredBy: answeredBy as 'customer' | 'spouse' | 'child' | 'other' | null,
         fieldInstructions: body.fieldInstructions ?? null,
         bookingCallLogId,
+        // DEC-034 D8: a call-list booking records its call inside the booking.
+        recordCall: recordBookingCall,
+        clientWaterSource: typeof body.waterSource === 'string' ? body.waterSource : null,
         // Contact-target close + list-item booking run inside bookVisit's
         // transaction (atomic with the visit; branch-filtered).
         contactTargetClosure: {
@@ -2730,20 +2728,12 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
     if (err instanceof BookingError) {
       return res.status(err.statusCode).json({ error: err.message });
     }
+    if (err instanceof CallOutcomeError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     console.error('[book-visit] failed', err);
     return res.status(500).json({ error: err?.message ?? 'فشل حجز الزيارة' });
   }
-});
-
-// ─── Legacy POST /telemarketing/appointments — retired 2026-06-10 (Phase 1.3)
-// Plan: docs/archive/plans/2026-06-10-telemarketing-appointments-migration.md
-// Replaced by /telemarketing/book-visit (DEC-003 D2). All writes to the legacy
-// telemarketing_appointments table now go away. The original handler (~335
-// lines) is preserved in git history one commit prior to this paragraph.
-router.post('/appointments', requirePermission('telemarketing.appointments.book'), async (_req, res) => {
-  res.status(410).json({
-    error: 'هذا المسار مُعطَّل — استخدم POST /api/telemarketing/book-visit بدلاً عنه (DEC-003 D2)',
-  });
 });
 
 /**

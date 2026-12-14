@@ -61,6 +61,15 @@ export interface BookVisitInput {
   fieldInstructions?: string | null;
   bookingCallLogId?: string | null;
   /**
+   * DEC-034 D8: records the booking call inside this transaction, once every
+   * booking check has passed and right before the visit is created; returns
+   * the call id, stored on field_visits.booking_call_log_id. A failed booking
+   * therefore leaves no «booked» call behind.
+   */
+  recordCall?: ((db: PoolClient) => Promise<string>) | null;
+  /** DEC-034 D3/D8: the water source entered with the booking, saved on the client. */
+  clientWaterSource?: string | null;
+  /**
    * Telemarketing booking from a call list: close the contact target and mark
    * the list item booked in the SAME transaction that creates the visit, so a
    * failure can never leave a visit without a closed target or vice versa.
@@ -69,6 +78,8 @@ export interface BookVisitInput {
     contactTargetId: number | null;
     taskListId: string | null;
     taskListItemId: string | null;
+    /** Several items of the list (direct booking picks one per task). */
+    taskListItemIds?: string[] | null;
   } | null;
 }
 
@@ -438,6 +449,10 @@ export async function bookVisit(input: BookVisitInput): Promise<BookVisitResult>
     const visitFamily = input.selectedTasks.every(
       (selected) => taskById.get(selected.openTaskId)?.task_family === 'marketing',
     ) ? 'marketing' : 'service';
+    const bookingCallLogId = input.recordCall
+      ? await input.recordCall(db)
+      : input.bookingCallLogId ?? null;
+
     const { rows: visitRows } = await db.query<{ id: number }>(
       `INSERT INTO field_visits (
          visit_type, visit_family, branch_id, client_id, status,
@@ -482,7 +497,7 @@ export async function bookVisit(input: BookVisitInput): Promise<BookVisitResult>
         input.telemarketerNotes ?? null,
         input.answeredBy ?? null,
         input.fieldInstructions ?? null,
-        input.bookingCallLogId ?? null,
+        bookingCallLogId,
         input.performedByUserId,
       ],
     );
@@ -562,18 +577,30 @@ export async function bookVisit(input: BookVisitInput): Promise<BookVisitResult>
         [fieldVisitId, closure.contactTargetId, input.branchId],
       );
     }
-    if (closure?.taskListId && closure.taskListItemId) {
-      // Legacy compatibility for the telemarketer workspace.
+    const closureItemIds = Array.from(new Set([
+      ...(closure?.taskListItemId ? [closure.taskListItemId] : []),
+      ...(closure?.taskListItemIds ?? []),
+    ].map(String).filter(Boolean)));
+    if (closure?.taskListId && closureItemIds.length > 0) {
+      // Legacy compatibility for the telemarketer workspace. Only this client's
+      // items of the list are touched.
       await db.query(
         `UPDATE telemarketing_task_list_items
             SET status = 'booked',
                 call_outcome = 'booked_marketing_appointment'
           WHERE task_list_id = $1
-            AND id = $2`,
-        [closure.taskListId, closure.taskListItemId],
+            AND id = ANY($2::text[])
+            AND entity_type = 'client'
+            AND entity_id = $3`,
+        [closure.taskListId, closureItemIds, input.clientId],
       );
       // Booking closes the contact target: all of its items are booked with it.
-      await syncContactTargetSiblingItems(db, closure.taskListId, closure.taskListItemId);
+      await syncContactTargetSiblingItems(db, closure.taskListId, closureItemIds);
+    }
+
+    const waterSource = typeof input.clientWaterSource === 'string' ? input.clientWaterSource.trim() : '';
+    if (waterSource) {
+      await db.query(`UPDATE clients SET water_source = $1 WHERE id = $2`, [waterSource, input.clientId]);
     }
 
     await db.query('COMMIT');
