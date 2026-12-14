@@ -796,8 +796,8 @@ function sortRows(
 ): PlanningContactRow[] {
   const direction = sortDir === 'desc' ? -1 : 1;
 
-  // Station sort follows the work scope's own order (route start → end, in the
-  // assignment's direction, then extra zones), not the station name. Stations
+  // Station sort follows the order the planner saved (station_order, DEC-035
+  // D1 — the telemarketer list uses the same), not the station name. Stations
   // outside the scope (committed rows whose station left it, or no location)
   // stay last in both directions; ties keep the client-name order.
   if (sortBy === 'station') {
@@ -1030,7 +1030,7 @@ async function buildDashboard(params: {
     filteredRows.push(row);
   }
 
-  const sortedRows = sortRows(filteredRows, sortBy, sortDir, scope.zoneIds);
+  const sortedRows = sortRows(filteredRows, sortBy, sortDir, scope.stationOrder);
   const queryFingerprint = hashValue({
     branchId,
     date,

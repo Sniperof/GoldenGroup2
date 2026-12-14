@@ -16,6 +16,7 @@ import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTask
 import type { OpenTask, OpenTaskType, OpenTaskReason } from '@golden-crm/shared';
 import { useTelemarketingStore } from '../hooks/useTelemarketingStore';
 import TeamAgendaPanel, { getAppointmentDisplayKey } from '../components/telemarketing/TeamAgendaPanel';
+import { buildStationFilterOptions } from '../components/telemarketing/stationFilterOptions';
 import AppointmentsWorkspacePanel from '../components/telemarketing/AppointmentsWorkspacePanel';
 import OutcomeRecorderModal, { SaveExtras } from '../components/telemarketing/OutcomeRecorderModal';
 import MessageReplyOutcomeModal from '../components/customers/MessageReplyOutcomeModal';
@@ -622,13 +623,11 @@ export default function TelemarketerWorkspace() {
         cardData.forEach(d => { if (d.referrerName) s.add(d.referrerName); });
         return Array.from(s).sort((a, b) => a.localeCompare(b, 'ar')).map(v => ({ value: v, label: v }));
     }, [cardData]);
-    const stationOptions = useMemo<FilterOption[]>(() => {
-        const m = new Map<string, string>();
-        cardData.forEach(d => { if (d.stationId != null) m.set(String(d.stationId), d.routeStationLabel || String(d.stationId)); });
-        return Array.from(m.entries())
-            .sort((a, b) => a[1].localeCompare(b[1], 'ar'))
-            .map(([value, label], i) => ({ value, label: `محطة ${i + 1} — ${label}` }));
-    }, [cardData]);
+    // DEC-035 D3: route order, numbered over this list's stations, outside last.
+    const stationOptions = useMemo<FilterOption[]>(() => buildStationFilterOptions(
+        Array.from(cardData.values(), d => ({ stationId: d.stationId, label: d.routeStationLabel })),
+        activeTaskList?.stationOrder,
+    ), [cardData, activeTaskList?.stationOrder]);
     const outcomeOptions = useMemo<FilterOption[]>(() => {
         const s = new Set<string>();
         cardData.forEach(d => { if (d.lastOutcome) s.add(d.lastOutcome); });
