@@ -149,6 +149,8 @@ export default function CostsForm({
   const [decisionReasonId, setDecisionReasonId] = useState(initialData?.decisionReasonId ? String(initialData.decisionReasonId) : '');
   const [followUpPriority, setFollowUpPriority] = useState(normalizeFollowUpPriority(initialData?.followUpPriority));
   const [followUpExpectedDate, setFollowUpExpectedDate] = useState(initialData?.followUpExpectedDate ?? '');
+  const [operationRestored, setOperationRestored] = useState(false);
+  useEffect(() => setOperationRestored(false), [installedDeviceId, finalDecision]);
   const [closingNotes, setClosingNotes]         = useState(initialData?.closingNotes ?? '');
   const [coverPeriodic, setCoverPeriodic]       = useState(false);
   const directRetrievalRecorded = directWorkshopRetrieval != null;
@@ -282,6 +284,7 @@ export default function CostsForm({
     }
     await api.emergencyResult.saveCosts(taskId, {
       finalDecision,
+      operationRestored: operationRestored && finalDecision === 'resolved',
       closingNotes:        closingNotes.trim() || null,
       partsCost:           partsCostTotal,
       transportFee:        transport,
@@ -468,6 +471,12 @@ export default function CostsForm({
         )}
 
         {/* ══ needs_followup — hidden on new path (no cascade per V-R007) ══ */}
+        {!isPeriodic && installedDeviceId && finalDecision === 'resolved' && (!isNewPath || derivedOutcome?.outcome === 'fully_resolved') && (
+          <label className="flex items-center gap-2 rounded-xl border p-3">
+            <input type="checkbox" checked={operationRestored} onChange={e => setOperationRestored(e.target.checked)} />
+            اختبرت الجهاز وأؤكد عودته للعمل بعد الإصلاح
+          </label>
+        )}
         {!isPeriodic && installedDeviceId && finalDecision === 'unresolved' && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 space-y-3">
             <label className={`flex items-start gap-3 ${directRetrievalRecorded || readOnly ? '' : 'cursor-pointer'}`}>

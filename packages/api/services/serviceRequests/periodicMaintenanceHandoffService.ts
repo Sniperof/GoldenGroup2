@@ -1,3 +1,6 @@
+import { canDecideMaintenance, type MaintenanceSubject } from './maintenanceDecision.js';
+import { maintenanceAddress } from './branchResolutionService.js';
+import type { AuthContext } from '@golden-crm/shared';
 import type { PoolClient } from 'pg';
 import { createPeriodicMaintenanceTaskFromServiceRequest } from '../periodicMaintenanceTasks.js';
 import { acquireTx, appendAudit, commitTx, rollbackTx } from './_shared.js';
@@ -5,18 +8,19 @@ import { acquireTx, appendAudit, commitTx, rollbackTx } from './_shared.js';
 export async function handoffPeriodicMaintenanceRequest(input: {
   serviceRequestId: number;
   operatorUserId: number;
+  authContext: AuthContext;
   deviceLocationDecision?: 'registered_location_confirmed' | null;
 }, db?: PoolClient) {
   const tx = await acquireTx(db);
   try {
-    const { rows } = await tx.client.query<{
+    const { rows } = await tx.client.query<MaintenanceSubject & {
       id: number; request_type: string; status: string; beneficiary_client_id: number | null;
       installed_device_id: number | null; reviewed_by_user_id: number | null;
       linked_open_task_id: number | null; service_address: Record<string, unknown> | null;
       periodic_maintenance_reason_id: number | null;
       periodic_maintenance_reason_snapshot: Record<string, unknown> | null;
     }>(
-      `SELECT id, request_type, status, beneficiary_client_id, installed_device_id,
+      `SELECT id, request_type, status, branch_id, escalated_at, beneficiary_client_id, installed_device_id,
               reviewed_by_user_id, linked_open_task_id, service_address,
               periodic_maintenance_reason_id, periodic_maintenance_reason_snapshot
          FROM service_requests
@@ -81,22 +85,14 @@ export async function handoffPeriodicMaintenanceRequest(input: {
       return { ok: false as const, code: 'installed_device_branch_required' };
     }
 
-    const reportedGeoUnitId = Number(request.service_address?.geo_unit_id ?? 0) || null;
-    const reportedAddressText = String(
-      request.service_address?.detailed_address
-      ?? request.service_address?.address_text
-      ?? '',
-    ).trim() || null;
+    if (!canDecideMaintenance(input.authContext, request, device.branch_id)) {
+      await rollbackTx(tx);
+      return { ok: false as const, code: 'forbidden' };
+    }
+    const { geoId: reportedGeoUnitId, detail: reportedAddressText } = maintenanceAddress(request.service_address);
     const registeredAddressText = device.installation_address_text?.trim() || null;
-    const locationDiffers = (
-      reportedGeoUnitId != null
-      && device.installation_geo_unit_id != null
-      && reportedGeoUnitId !== Number(device.installation_geo_unit_id)
-    ) || (
-      reportedAddressText != null
-      && registeredAddressText != null
-      && reportedAddressText !== registeredAddressText
-    );
+    const locationDiffers = !reportedGeoUnitId || !reportedAddressText ||
+      reportedGeoUnitId !== Number(device.installation_geo_unit_id) || reportedAddressText !== registeredAddressText;
     if (locationDiffers && input.deviceLocationDecision !== 'registered_location_confirmed') {
       await rollbackTx(tx);
       return {

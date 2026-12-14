@@ -286,18 +286,18 @@ export default function ServiceRequestDetailPage() {
   // V1.0 promote pre-conditions (maintenance-v1.md §١٢)
   const activeProblems = data.problems.filter((p) => p.deletedAt == null);
   const promoteMissing: string[] = [];
-  if (isEmergencyMaintenance && req.status !== 'in_review') promoteMissing.push('تولّي الطلب');
+  if (isEmergencyMaintenance && (req.status !== 'in_review' || !req.reviewedByUserId)) promoteMissing.push('تولّي الطلب');
   if (!req.beneficiaryClientId) promoteMissing.push('ربط زبون');
   if (!req.installedDeviceId) promoteMissing.push('ربط جهاز من أجهزة المستفيد');
   if (activeProblems.length === 0) promoteMissing.push('عطل واحد على الأقل في اللائحة');
   const canDoPromote = !isWaterCheck && !isDeviceRequest && !isPeriodicMaintenance && !isGoldenWarranty && !isNameNomination && !isAgentLicense && promoteMissing.length === 0;
   const periodicHandoffMissing: string[] = [];
   if (isPeriodicMaintenance && !req.linkedOpenTaskId) {
-    if (req.status !== 'in_review') periodicHandoffMissing.push('تولّي الطلب');
+    if (req.status !== 'in_review' || !req.reviewedByUserId) periodicHandoffMissing.push('تولّي الطلب');
     if (!req.beneficiaryClientId) periodicHandoffMissing.push('ربط المستفيد بزبون');
     if (!req.installedDeviceId) periodicHandoffMissing.push('تثبيت الجهاز المقصود');
     if (!req.periodicMaintenanceReasonId) periodicHandoffMissing.push('سبب طلب الصيانة الدورية');
-    if (!req.branchId) periodicHandoffMissing.push('تحديد فرع الجهاز');
+    if (req.incompleteDevice) periodicHandoffMissing.push('استكمال بيانات الجهاز');
   }
   const canDoPeriodicHandoff = isPeriodicMaintenance
     && !req.linkedOpenTaskId
@@ -1163,10 +1163,10 @@ export default function ServiceRequestDetailPage() {
               {!isNameNomination && !isAgentLicense && <Button
                 size="sm"
                 icon={ClipboardCheck}
-                disabled={busy || !hasBeneficiaryClient
+                disabled={busy || !hasBeneficiaryClient || (isEmergencyMaintenance && promoteMissing.length > 0)
                   || (isPeriodicMaintenance && (!req.installedDeviceId || !req.activePeriodicMaintenanceTask))}
                 onClick={() => setActionModal('resolveAtIntake')}
-                title={hasBeneficiaryClient ? 'حل الطلب عند الاستلام' : 'اربط المستفيد بسجل زبون أولاً'}
+                title={isEmergencyMaintenance && promoteMissing.length ? promoteMissing.join(' + ') : hasBeneficiaryClient ? 'حل الطلب عند الاستلام' : 'اربط المستفيد بسجل زبون أولاً'}
               >
                 حُلَّ في الاستلام
               </Button>}
@@ -1330,6 +1330,37 @@ export default function ServiceRequestDetailPage() {
                 : req.deviceLocationDecision}
             />
           </div>
+          {/* V1.0 §١٢ — promote readiness checklist (visible in in_review only). */}
+          {!isWaterCheck && !isDeviceRequest && !isPeriodicMaintenance && !isGoldenWarranty && req.status === 'in_review' && !canDoPromote && (
+            <div className="bg-yellow-50 border border-yellow-200 rounded p-3 text-sm">
+              <div className="font-semibold text-yellow-900 mb-1">إجراءات استكمال متطلبات التسليم</div>
+              <div className="mt-2 flex gap-2 flex-wrap">
+                {!req.beneficiaryClientId && (
+                  <Button variant="gold" size="sm" onClick={() => setTab('linkage')}>
+                    اذهب إلى الربط ←
+                  </Button>
+                )}
+                {activeProblems.length === 0 && (
+                  <Button variant="gold" size="sm" onClick={() => setTab('problems')}>
+                    إضافة عطل ←
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-100 rounded-2xl p-4 shadow-sm">
+            <h3 className="mb-2 flex items-center gap-1.5 font-bold text-slate-800">
+              <ClipboardCheck className="h-4 w-4 text-slate-400" />
+              شكوى الزبون
+            </h3>
+            <p className={`whitespace-pre-wrap text-sm ${req.problemDescription ? 'text-slate-700' : 'text-slate-400'}`}>
+              {req.problemDescription || 'لم يرفق مقدم الطلب وصفاً للمشكلة.'}
+            </p>
+          </div>
+
+        </div>
+      )}
           {(isEmergencyMaintenance || isPeriodicMaintenance) && canLink && canReview &&
             !!req.beneficiaryClientId && !req.installedDeviceId && (
             <section className="space-y-3 rounded-xl border border-sky-200 bg-sky-50 p-4">
@@ -1379,37 +1410,20 @@ export default function ServiceRequestDetailPage() {
               )}
             </section>
           )}
-          {/* V1.0 §١٢ — promote readiness checklist (visible in in_review only). */}
-          {!isWaterCheck && !isDeviceRequest && !isPeriodicMaintenance && !isGoldenWarranty && req.status === 'in_review' && !canDoPromote && (
-            <div className="bg-yellow-50 border border-yellow-200 rounded p-3 text-sm">
-              <div className="font-semibold text-yellow-900 mb-1">إجراءات استكمال متطلبات التسليم</div>
-              <div className="mt-2 flex gap-2 flex-wrap">
-                {!req.beneficiaryClientId && (
-                  <Button variant="gold" size="sm" onClick={() => setTab('linkage')}>
-                    اذهب إلى الربط ←
-                  </Button>
-                )}
-                {activeProblems.length === 0 && (
-                  <Button variant="gold" size="sm" onClick={() => setTab('problems')}>
-                    إضافة عطل ←
-                  </Button>
-                )}
-              </div>
+          {isEmergencyMaintenance && canLink && req.hasActiveEmergency && (
+            <p role="status" className="rounded bg-amber-50 p-3">توجد طارئة نشطة للجهاز. راجع البلاغ لدمجه مع المهمة القائمة.</p>
+          )}
+          {(isEmergencyMaintenance || isPeriodicMaintenance) && canLink && req.incompleteDevice && (
+            <div className="rounded border border-amber-300 p-3">
+              استكمل بيانات الجهاز قبل إنشاء المهمة الميدانية.
+              {canReview && hasPermission('installed_devices.update_service_data') && <>
+                <Button size="sm" onClick={() => setRegisterDevice(true)}>استكمال بيانات الجهاز</Button>
+                {registerDevice && <ExternalDeviceRegistration complete={req.incompleteDevice}
+                  customerId={Number(req.beneficiaryClientId)} request={req} devices={[]}
+                  onClose={() => setRegisterDevice(false)} onSaved={() => { setRegisterDevice(false); void reload(); }} />}
+              </>}
             </div>
           )}
-
-          <div className="bg-white border border-slate-100 rounded-2xl p-4 shadow-sm">
-            <h3 className="mb-2 flex items-center gap-1.5 font-bold text-slate-800">
-              <ClipboardCheck className="h-4 w-4 text-slate-400" />
-              شكوى الزبون
-            </h3>
-            <p className={`whitespace-pre-wrap text-sm ${req.problemDescription ? 'text-slate-700' : 'text-slate-400'}`}>
-              {req.problemDescription || 'لم يرفق مقدم الطلب وصفاً للمشكلة.'}
-            </p>
-          </div>
-
-        </div>
-      )}
           {overviewHandoff && (
             <RequestHandoffReadiness
               request={req}
@@ -1731,7 +1745,6 @@ export default function ServiceRequestDetailPage() {
           serviceRequestId={requestId}
           existingOpenTaskId={collision.existingOpenTaskId}
           installedDeviceId={collision.installedDeviceId}
-          canSplit={hasPermission('service_requests.override_active_emergency')}
           onClose={() => setCollision(null)}
           onResolved={async () => {
             setCollision(null);

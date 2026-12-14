@@ -93,22 +93,12 @@ export async function submitMobilePeriodicMaintenance(
     location: mapLocation(body),
   });
 
-  let beneficiaryBranchId: number | null = null;
-  if (people.parties.beneficiaryClientId != null) {
-    const { rows } = await db.query<{ branch_id: number | null }>(
-      'SELECT branch_id FROM clients WHERE id = $1 AND deleted_at IS NULL',
-      [people.parties.beneficiaryClientId],
-    );
-    beneficiaryBranchId = rows[0]?.branch_id == null ? null : Number(rows[0].branch_id);
-  }
   const geoBranch = await resolveBranchForServiceGeoUnit(deepestGeoUnitId, db);
-  const branchId = reportedDevice.branchId ?? beneficiaryBranchId ?? geoBranch.branchId;
-  const branchResolutionStatus = branchId == null ? geoBranch.status : 'resolved';
+  const branchId = reportedDevice.installedDeviceId != null ? reportedDevice.branchId : geoBranch.branchId;
+  const branchResolutionStatus = reportedDevice.installedDeviceId == null ? geoBranch.status : branchId ? 'resolved' : 'no_coverage';
   const branchResolutionReason = reportedDevice.branchId != null
     ? 'registered_device_branch'
-    : beneficiaryBranchId != null
-      ? 'beneficiary_client_branch'
-      : geoBranch.reason;
+    : reportedDevice.installedDeviceId ? 'device_branch_missing' : geoBranch.reason;
 
   if (reportedDevice.installedDeviceId != null) {
     await db.query('SELECT pg_advisory_xact_lock($1::int, $2::int)', [7314, reportedDevice.installedDeviceId]);
@@ -130,6 +120,7 @@ export async function submitMobilePeriodicMaintenance(
         status: rows[0].status,
         reviewRequired: rows[0].review_required_flag,
         activeRequestExists: true,
+        message: 'يوجد طلب دورية نشط للجهاز. أعدنا مرجع الطلب السابق.',
       };
     }
   }

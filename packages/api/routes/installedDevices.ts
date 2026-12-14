@@ -8,7 +8,7 @@ import { listDeviceLifecycle } from '../services/deviceLifecycleTimeline.js';
 import { loadDeviceOverview } from '../services/deviceOverview.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
-import { authorize } from '../services/authorizationService.js';
+import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
 import { taskCreatePermissionKey } from '@golden-crm/shared';
 import { assertGeoUnitInScope, listAllGeoUnits, resolveGeoScopeForBranch } from '../services/geoScopeService.js';
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
@@ -296,21 +296,22 @@ router.get('/paged', requirePermission('installed_devices.view', 'clients.device
 });
 
 // Aggregate only locations that can be used in the operator's service branches.
-router.get('/external/options', requirePermission('installed_devices.create_external'), async (req, res) => {
+router.get('/external/options', requirePermission('installed_devices.create_external', 'installed_devices.update_service_data'), async (req, res) => {
   const ctx = req.authContext!;
   const customerId = Number(req.query.customerId);
   if (!Number.isSafeInteger(customerId) || customerId < 1) return res.sendStatus(400);
   const { rows: [customer] } = await pool.query(
     'SELECT branch_id FROM clients WHERE id=$1 AND deleted_at IS NULL', [customerId],
   );
+  const permission = req.query.complete === '1' ? 'installed_devices.update_service_data' : 'installed_devices.create_external';
   const registrationBranch = Number(customer?.branch_id);
   if (!registrationBranch || !authorize(ctx, {
-    permission: 'installed_devices.create_external', branchId: registrationBranch, assignedUserId: null,
+    permission, branchId: registrationBranch, assignedUserId: null,
   }).allowed) return res.status(403).json({ error: 'فرع الزبون غير متاح للتسجيل' });
 
   const { rows } = await pool.query("SELECT id, name FROM branches WHERE status='active' ORDER BY name");
   const branches = rows.filter(({ id }) =>
-    authorize(ctx, { permission: 'installed_devices.create_external', branchId: id, assignedUserId: null }).allowed
+    authorize(ctx, { permission, branchId: id, assignedUserId: null }).allowed
     && ['geo_units.lookup', 'geo.view'].some(permission => authorize(ctx, { permission, branchId: id }).allowed)
   ).map(({ id, name }) => ({
     id, name, canAddAgreement: authorize(ctx, { permission: 'contracts.edit', branchId: id, assignedUserId: null }).allowed,
@@ -332,7 +333,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     );
     const requestedStatus = String(req.body.status ?? req.body.deviceStatus ?? '').trim();
     const externalDeviceNotes = String(req.body.externalDeviceNotes ?? '').trim() || null;
-    const installationAddressText = String(req.body.installationAddressText ?? '').trim() || null;
+    const installationAddressText = String(req.body.installationAddressText ?? req.body.installation_address_text ?? '').trim() || null;
     const installationGeoUnitId = Number(req.body.installationGeoUnitId ?? req.body.installation_geo_unit_id);
     const installationLatRaw = req.body.installationLat ?? req.body.installation_lat;
     const installationLngRaw = req.body.installationLng ?? req.body.installation_lng;
@@ -386,8 +387,9 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     const key = req.body.submissionKey == null ? null : String(req.body.submissionKey).trim().toLowerCase();
     if (key === '' || (requestId && !key)) return res.status(400).json({ error: 'معرّف الحفظ مطلوب' });
     checkRegistrationScope(authContext, registrationBranch, branchId, wantsServiceAgreement);
-    if (wantsServiceAgreement && serviceAgreement.startDate && serviceAgreement.endDate &&
-        serviceAgreement.startDate > serviceAgreement.endDate) {
+    const start = serviceAgreement?.startDate ?? serviceAgreement?.start_date;
+    const end = serviceAgreement?.endDate ?? serviceAgreement?.end_date;
+    if (wantsServiceAgreement && start && end && start > end) {
       return res.status(400).json({ error: 'تاريخ انتهاء الاتفاق يسبق بدايته' });
     }
     const agreementDate = wantsServiceAgreement
@@ -668,6 +670,65 @@ router.get('/:id/activity', requirePermission('installed_devices.activity_log.vi
     console.error('[installed-devices] GET /:id/activity error:', err);
     res.status(500).json({ error: 'تعذّر تحميل سجل التغييرات' });
   }
+});
+
+// Complete missing installation facts only. Moving an existing installation
+// or changing a known model must still use its own lifecycle action.
+router.post('/:id/complete-service-data', requirePermission('installed_devices.update_service_data'), async (req, res, next) => {
+  const ctx = req.authContext!;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const { rows: [device] } = await db.query(
+      `SELECT d.customer_id, d.branch_id, d.device_model_id, d.installation_address_text,
+              d.installation_geo_unit_id, c.branch_id AS registration_branch, g.level
+       FROM installed_devices d JOIN clients c ON c.id=d.customer_id AND c.deleted_at IS NULL
+       LEFT JOIN geo_units g ON g.id=d.installation_geo_unit_id
+       WHERE d.id=$1 FOR UPDATE OF d`, [req.params.id]);
+    if (!device || Number(req.body.customerId) !== device.customer_id) throw new RegistrationError(409,'device_changed','تغيّر الجهاز أو المستفيد.');
+    const branchId = Number(req.body.serviceBranchId);
+    const geoId = Number(req.body.installationGeoUnitId);
+    const modelId = Number(req.body.deviceModelId);
+    const address = String(req.body.installationAddressText ?? '').trim();
+    if (![branchId, geoId, modelId].every(v => Number.isSafeInteger(v) && v>0) || !address)
+      throw new RegistrationError(400,'incomplete','استكمل بيانات الجهاز.');
+    if ((!device.branch_id && resolveListAccessScope(ctx,'installed_devices.update_service_data').scope !== 'GLOBAL') ||
+      ![device.registration_branch, device.branch_id ?? branchId, branchId].every(id => id &&
+        authorize(ctx,{ permission:'installed_devices.update_service_data',branchId:id,assignedUserId:null }).allowed))
+      throw new RegistrationError(403,'forbidden','لا تملك صلاحية الاستكمال ضمن الفرع.');
+    const knownGeo = isInstallationGeoLevel(device.level);
+    if ((device.branch_id && device.branch_id !== branchId) || (device.device_model_id && device.device_model_id !== modelId)
+      || (knownGeo && device.installation_geo_unit_id !== geoId)
+      || (device.installation_address_text?.trim() && device.installation_address_text.trim() !== address))
+      throw new RegistrationError(409,'device_changed','لا يمكن استبدال بيانات مسجلة عبر الاستكمال.');
+    if (device.branch_id && device.device_model_id && knownGeo && device.installation_address_text?.trim())
+      throw new RegistrationError(409,'already_complete','البيانات مكتملة بالفعل.');
+    if (!['geo_units.lookup','geo.view'].some(permission => authorize(ctx,{permission,branchId,assignedUserId:null}).allowed) ||
+        !(await assertGeoUnitInScope(ctx,geoId,'geo_units.lookup',branchId)).allowed ||
+        !(await assertDeviceModelInScope(ctx,modelId,branchId)).allowed)
+      throw new RegistrationError(403,'forbidden','الموقع أو الطراز خارج نطاقك.');
+    const valid = await db.query(
+      `SELECT COALESCE(dm.name_ar, dm.name) AS name FROM device_models dm
+       JOIN branches b ON b.id=$1 AND b.status='active'
+       JOIN geo_units g ON g.id=$2 AND g.level IN (3,4) AND g.status='active'
+       WHERE dm.id=$3 AND dm.deleted_at IS NULL AND EXISTS (SELECT 1 FROM departments dep
+        WHERE dep.branch_id=b.id AND dm.id IN (SELECT jsonb_array_elements_text(dep.device_model_ids)::int))`,
+      [branchId,geoId,modelId]);
+    if (!valid.rowCount) throw new RegistrationError(400,'invalid_service_data','راجع الفرع والطراز وموقع التركيب.');
+    await labelDeviceChange(db, 'device_edit', 'استكمال بيانات الخدمة الناقصة قبل الصيانة');
+    await db.query(
+      `UPDATE installed_devices SET branch_id=$2, installation_geo_unit_id=$3,
+         installation_address_text=CASE WHEN NULLIF(trim(installation_address_text),'') IS NULL THEN $4 ELSE installation_address_text END,
+         device_model_name=CASE WHEN device_model_id IS NULL THEN $5 ELSE device_model_name END,
+         device_model_id=$6, updated_at=NOW() WHERE id=$1`,
+      [req.params.id,branchId,geoId,address,valid.rows[0].name,modelId]);
+    await db.query('COMMIT');
+    res.json({ id: Number(req.params.id) });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof RegistrationError) return res.status(error.status).json({error:error.message,code:error.code});
+    next(error);
+  } finally { db.release(); }
 });
 
 // PATCH /api/installed-devices/:id/details — edits from the device page

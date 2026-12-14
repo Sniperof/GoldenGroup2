@@ -20,6 +20,7 @@ type RegistrationOptions = Awaited<ReturnType<typeof api.installedDevices.extern
 interface RegistrationProps {
   customerId: number;
   devices: { id: number; deviceModelId?: number | null; serialNumber?: string | null }[];
+  complete?: { id: number; branchId?: number; modelId?: number; address?: string; geoId?: number };
   request?: {
     id: number;
     serviceAddress?: Record<string, any> | null;
@@ -32,7 +33,7 @@ interface RegistrationProps {
   onSaved: () => void;
 }
 
-export default function ExternalDeviceRegistration({ customerId, devices, request, onClose, onSaved }: RegistrationProps) {
+export default function ExternalDeviceRegistration({ customerId, devices, complete, request, onClose, onSaved }: RegistrationProps) {
   const snapshot = request?.reportedDeviceSnapshot ?? {};
   const initialAddress = request?.serviceAddress ?? {};
   const reportedName = request?.externalDeviceName || snapshot.deviceName || snapshot.modelName;
@@ -43,12 +44,17 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
   const [covering, setCovering] = useState<number[]>([]);
   const [checkingCoverage, setCheckingCoverage] = useState(false);
   const [coverageFailed, setCoverageFailed] = useState(false);
-  const [deviceModelId, onDeviceModelChange] = useState(String(request?.reportedDeviceModelId ?? snapshot.modelId ?? ''));
+  const [deviceModelId, onDeviceModelChange] = useState(String(complete?.modelId ?? request?.reportedDeviceModelId ?? snapshot.modelId ?? ''));
   const [externalSerial, onSerialChange] = useState(String(request?.externalDeviceSerial ?? snapshot.serialNumber ?? ''));
   const [status, onStatusChange] = useState('');
   const [geoSelection, setGeo] = useState<GeoSelection>({ govId: '', regionId: '', subId: '', neighborhoodId: '' });
-  const [address, onAddressChange] = useState(String(initialAddress.detailed_address ?? initialAddress.detailedAddress ?? initialAddress.address_text ?? initialAddress.text ?? ''));
-  const [mapPosition, onMapPositionChange] = useState<[number, number] | null>(null);
+  const [address, onAddressChange] = useState(String(complete?.address?.trim() || (initialAddress.detailed_address ?? initialAddress.detailedAddress ?? initialAddress.address_text ?? initialAddress.text ?? '')));
+  const [mapPosition, onMapPositionChange] = useState<[number, number] | null>(() => {
+    const pos = initialAddress.mapLocation ?? initialAddress.location;
+    if (pos?.lat == null || pos?.lng == null) return null;
+    const lat = Number(pos.lat), lng = Number(pos.lng);
+    return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat || lng) ? [lat, lng] : null;
+  });
   const [showMapPicker, setShowMap] = useState(false);
   const [notes, onNotesChange] = useState('');
   const [createServiceAgreement, onCreateServiceAgreementChange] = useState(false);
@@ -60,17 +66,17 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
   const geoId = Number(deepestGeoId(geoSelection));
   const geoUnits = options?.geoUnits ?? [];
   const registrationBranch = options?.registrationBranch;
-  const branchId = branchChoice ?? registrationBranch;
-  const branches = (options?.branches ?? []).filter(b => b.id === registrationBranch || covering.includes(b.id));
+  const branchId = complete?.branchId ?? branchChoice ?? registrationBranch;
+  const branches = (options?.branches ?? []).filter(b => b.id === complete?.branchId || b.id === registrationBranch || covering.includes(b.id));
   const branch = branches.find(b => b.id === branchId);
   const canCreateServiceAgreement = !!branch?.canAddAgreement;
   const loadingOptions = !options || loadingModels || checkingCoverage;
   const matching = externalSerial.trim() || !deviceModelId ? [] : devices.filter(d => Number(d.deviceModelId) === Number(deviceModelId));
   const canSaveModel = deviceModels.some(m => Number(m.id) === Number(deviceModelId));
-  const seedGeoId = Number(initialAddress.geo_unit_id ?? initialAddress.geoUnitId ?? initialAddress.neighborhoodId ?? initialAddress.subdistrictId ?? initialAddress.regionId ?? initialAddress.governorateId);
+  const seedGeoId = Number(complete?.geoId ?? initialAddress.geo_unit_id ?? initialAddress.geoUnitId ?? initialAddress.neighborhoodId ?? initialAddress.subdistrictId ?? initialAddress.regionId ?? initialAddress.governorateId);
   useEffect(() => {
     let live = true;
-    api.installedDevices.externalOptions(customerId).then(result => {
+    api.installedDevices.externalOptions(customerId, !!complete).then(result => {
       if (!live) return;
       setOptions(result);
       const unit = result.geoUnits.find(u => u.id === seedGeoId);
@@ -78,7 +84,7 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
       if (!result.branches.length) setError('لا توجد فروع متاحة للتسجيل ضمن صلاحياتك.');
     }).catch(e => { if (live) setError(e.message || 'تعذر تحميل بيانات التسجيل.'); });
     return () => { live = false; };
-  }, [customerId, seedGeoId]);
+  }, [customerId, seedGeoId, complete]);
 
   useEffect(() => {
     if (!branchId) return;
@@ -120,13 +126,17 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
       return setError('اختر عنوان التركيب حتى الناحية أو الحي.');
     if (!address.trim()) return setError('العنوان التفصيلي للتركيب مطلوب.');
     if (!canSaveModel) return setError('اختر طرازاً معتمداً في فرع الخدمة.');
-    if (!status) return setError('حدّد حالة الجهاز الحالية.');
+    if (!complete && !status) return setError('حدّد حالة الجهاز الحالية.');
     if (createServiceAgreement && !canCreateServiceAgreement) return setError('ألغِ الاتفاق أو اختر فرعاً يتيح إنشاءه.');
     savingRef.current = true;
     setSaving(true);
     setError('');
     try {
-      await api.installedDevices.createExternal({
+      if (complete) await api.installedDevices.completeServiceData(complete.id, {
+        customerId, serviceBranchId: branch.id, deviceModelId: Number(deviceModelId),
+        installationGeoUnitId: geoId, installationAddressText: address.trim(),
+      });
+      else await api.installedDevices.createExternal({
         customerId, serviceBranchId: branch.id, submissionKey, serviceRequestId: request?.id,
         deviceModelId: Number(deviceModelId), serialNumber: externalSerial.trim() || null, status,
         installationGeoUnitId: geoId, installationAddressText: address.trim(),
@@ -147,13 +157,13 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
       isOpen
       onClose={() => { if (!savingRef.current) onClose(); }}
       size="xl"
-      title={request ? "تسجيل جهاز خارجي وربطه بالطلب" : "إضافة جهاز خارجي"}
+      title={complete ? "استكمال بيانات الجهاز" : request ? "تسجيل جهاز خارجي وربطه بالطلب" : "إضافة جهاز خارجي"}
       footer={
         <div className="w-full flex gap-3">
           <button type="button" onClick={onClose} disabled={saving} className="flex-1 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">الغاء</button>
           <button type="button" onClick={onSave} disabled={saving || loadingOptions} className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {request ? "حفظ وربط بالطلب" : "حفظ"}
+            {complete ? "حفظ النواقص" : request ? "حفظ وربط بالطلب" : "حفظ"}
           </button>
         </div>
       }
@@ -169,7 +179,7 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
             required
             minSelectableLevel={3}
             placeholder="ابحث عن الناحية أو الحي..."
-            disabled={!options}
+            disabled={!options || !!complete?.geoId}
           />
           <label className="block space-y-1.5">
             <span className="text-sm font-bold text-slate-700">فرع الخدمة</span>
@@ -177,7 +187,7 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
               ariaLabel="فرع الخدمة"
               value={branch ? String(branch.id) : ''}
               onChange={value => { setBranchChoice(Number(value)); setError(''); }}
-              disabled={!geoId || checkingCoverage || !branches.some(b => b.id !== registrationBranch)}
+              disabled={!!complete?.branchId || !geoId || checkingCoverage || !branches.some(b => b.id !== registrationBranch)}
               placeholder="اختر فرع الخدمة"
               options={branches.map(b => ({ value: String(b.id), label: b.name + (b.id === registrationBranch ? ' (فرع التسجيل)' : '') }))}
             />
@@ -189,13 +199,14 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
             <Select
               value={deviceModelId}
               onChange={onDeviceModelChange}
-              disabled={loadingOptions}
+              disabled={loadingOptions || !!complete?.modelId}
               placeholder={loadingOptions ? 'جاري تحميل اجهزة الفرع...' : 'اختر جهازا من اجهزة الفرع'}
               ariaLabel="جهاز الفرع"
               className="w-full"
               options={[{ value: '', label: loadingOptions ? 'جاري تحميل اجهزة الفرع...' : 'اختر جهازا من اجهزة الفرع' }, ...deviceModels.map(device => ({ value: String(device.id), label: device.nameAr || device.name || device.nameEn || `#${device.id}` }))]}
             />
           </label>
+          {!complete && <>
           <label className="block space-y-1.5">
             <span className="text-sm font-bold text-slate-700">الرقم التسلسلي (اختياري)</span>
             <input value={externalSerial} onChange={e => onSerialChange(e.target.value)} placeholder="يمكن استكماله لاحقاً" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-sky-500" dir="ltr" />
@@ -215,10 +226,12 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
               options={[{ value: '', label: 'اختر حالة الجهاز' }, ...EXTERNAL_DEVICE_STATUS_OPTIONS]}
             />
           </label>
+          </>}
           <label className="block space-y-1.5">
             <span className="text-sm font-bold text-slate-700">العنوان التفصيلي</span>
-            <input value={address} onChange={e => onAddressChange(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-sky-500" />
+            <input disabled={!!complete?.address?.trim()} value={address} onChange={e => onAddressChange(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-sky-500" />
           </label>
+          {!complete && <>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
@@ -276,6 +289,7 @@ export default function ExternalDeviceRegistration({ customerId, devices, reques
               )}
             </div>
           )}
+        </>}
         </fieldset>
     </Modal>
   );

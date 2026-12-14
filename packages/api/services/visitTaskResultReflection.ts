@@ -65,6 +65,7 @@ import {
   cancelOpenPeriodicMaintenanceForDisconnection,
   cancelUpcomingPeriodicMaintenanceForTransfer,
   generateFirstPeriodicMaintenanceTask,
+  recordIncompletePeriodicSource,
   PeriodicMaintenanceTransferError,
   type PeriodicMaintenanceGenerationResult,
 } from './periodicMaintenanceTasks.js';
@@ -3976,6 +3977,7 @@ type FirstPeriodicMaintenanceGenerator = (
 export async function activateDeviceAndBootstrapPeriodicMaintenance(
   db: Pick<PoolClient, 'query'>,
   input: {
+    activationTaskId?: number;
     installedDeviceId: number;
     contractId: number | null;
     performedByUserId: number;
@@ -4010,6 +4012,9 @@ export async function activateDeviceAndBootstrapPeriodicMaintenance(
     input.installedDeviceId,
     input.performedByUserId,
   );
+  if (input.activationTaskId) {
+    await recordIncompletePeriodicSource(db, input.activationTaskId, input.installedDeviceId, input.performedByUserId, generation.skippedReason);
+  }
   if ([
     'device_not_found',
     'device_not_active',
@@ -4144,6 +4149,7 @@ export async function applyCustomerSelfActivationResult(
     const visitTaskResultId = Number(result.id);
 
     const periodic = await activateDeviceAndBootstrapPeriodicMaintenance(db, {
+      activationTaskId: context.openTaskId,
       installedDeviceId: Number(task.device_id),
       contractId: task.contract_id != null ? Number(task.contract_id) : null,
       performedByUserId,
@@ -4293,6 +4299,7 @@ export async function applyDeviceActivationResult(
 
     const firstPeriodicMaintenanceTask = shape.decision === 'activated_successfully'
       ? await activateDeviceAndBootstrapPeriodicMaintenance(db, {
+        activationTaskId: Number(vt.open_task_id),
         installedDeviceId: Number(vt.device_id),
         contractId: vt.contract_id != null ? Number(vt.contract_id) : null,
         performedByUserId,

@@ -379,16 +379,8 @@ export async function submitMobileEmergencyMaintenance(
   });
   const indicators = await resolveSafetyIndicators(body, db);
   const media = await normalizeAttachments(body, identity, db);
-  let beneficiaryBranchId: number | null = null;
-  if (people.parties.beneficiaryClientId != null) {
-    const { rows } = await db.query<{ branch_id: number | null }>(
-      'SELECT branch_id FROM clients WHERE id = $1 AND deleted_at IS NULL',
-      [people.parties.beneficiaryClientId],
-    );
-    beneficiaryBranchId = rows[0]?.branch_id == null ? null : Number(rows[0].branch_id);
-  }
   const geoBranch = await resolveBranchForServiceGeoUnit(deepestGeoUnitId, db);
-  const branchId = reportedDevice.branchId ?? beneficiaryBranchId ?? geoBranch.branchId;
+  const branchId = reportedDevice.installedDeviceId != null ? reportedDevice.branchId : geoBranch.branchId;
 
   await assertRequesterDailyQuota({ db, requestType: 'emergency_maintenance', identity });
   await assertRequesterIpQuota({ db, requestType: 'emergency_maintenance', identity });
@@ -440,10 +432,10 @@ export async function submitMobileEmergencyMaintenance(
     serviceAddress,
     priority: null,
     branchId,
-    branchResolutionStatus: branchId == null ? geoBranch.status : 'resolved',
+    branchResolutionStatus: reportedDevice.installedDeviceId == null ? geoBranch.status : branchId ? 'resolved' : 'no_coverage',
     branchResolutionReason: reportedDevice.branchId != null
       ? 'registered_device_branch'
-      : beneficiaryBranchId != null ? 'beneficiary_client_branch' : geoBranch.reason,
+      : reportedDevice.installedDeviceId ? 'device_branch_missing' : geoBranch.reason,
     branchResolutionGeoUnitId: deepestGeoUnitId,
     actorUserId: null,
     actorRole: 'customer',

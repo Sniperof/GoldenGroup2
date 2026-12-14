@@ -22,16 +22,13 @@ test('telemarketing gateway requires both call and service-request capabilities'
   assert.match(section, /await client\.query\('COMMIT'\)/);
 });
 
-test('handoff is scoped to the target task branch and exceptional split permission', () => {
-  const start = routeSource.indexOf("router.post('/:id/promote'");
-  const section = routeSource.slice(start, start + 6_000);
-  assert.match(section, /permission: 'open_tasks\.edit'/);
-  assert.doesNotMatch(section, /permission: 'installed_devices\.create_external'/);
-  assert.match(section, /d.branch_id AS target_branch_id/);
-  assert.doesNotMatch(promoteSource, /INSERT INTO installed_devices/);
-  assert.match(promoteSource, /Number\(branchId\) !== input.authorizedBranchId/);
-  assert.match(section, /permission: 'service_requests\.override_active_emergency'/);
-  assert.match(section, /split_reason_required/);
+test('handoff uses locked subjects and does not permit a split', () => {
+  const section = routeSource.slice(routeSource.indexOf("router.post('/:id/promote'"), routeSource.indexOf("router.post('/:id/handoff-water-check'"));
+  assert.doesNotMatch(section, /permission: 'installed_devices\.create_external'|open_tasks\.edit|override_active_emergency/);
+  assert.match(section, /emergency_split_disabled/);
+  assert.doesNotMatch(promoteSource, /INSERT INTO installed_devices|splitAuthorized/);
+  assert.match(promoteSource, /canDecideMaintenance/);
+  assert.match(promoteSource, /merge_wait/);
 });
 
 test('emergency handoff enforces beneficiary device ownership, problems, transfer, and location decision', () => {

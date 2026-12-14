@@ -1,35 +1,12 @@
-// ============================================================
-// serviceRequests/promoteService.ts
-// ============================================================
-// Constitution source:
-//   §SR-R004     promote prerequisites (beneficiary + installed_device_id +
-//                open_task within same tx + linked_open_task_id stored)
-//   §SR-AUTH-02  promote requires beneficiary link + installed_device_id
-//   Device registration is completed before handoff. The linked device owns the service branch.
-//   §EM-UNIQ-01  partial unique on open_tasks(device_id) for active emergency
-//   §EM-UNIQ-02  promote enforces merge OR split decision
-//   §EM-UNIQ-03  merge: existing open_task gets `additional_report_attached`
-//                event; new open_task is NOT created
-//   §EM-UNIQ-04  split: needs override reason + audit-admin permission
-//                (enforced at endpoint layer; here we require a flag)
-//   §P-MAINT-10  open_task_emergency_payload (1:1 UNIQUE FK)
-//
-// This service handles two flows:
-//   1. promote(requestId, options)        — fresh promotion (may detect collision)
-//   2. mergeIntoExistingTask(requestId,…) — explicit merge into an existing
-//                                            emergency task (EM-UNIQ-03 path)
-//
-// Both flows transition the service_request through transitionStatus to
-// `promoted` with triage_outcome = 'needs_field_intervention'.
-// ============================================================
-
+import { canDecideMaintenance, type MaintenanceSubject } from './maintenanceDecision.js';
+import { maintenanceAddress } from './branchResolutionService.js';
+import type { AuthContext } from '@golden-crm/shared';
 import type { PoolClient } from 'pg';
 import {
   acquireTx,
   commitTx,
   rollbackTx,
   appendAudit,
-  type ActorRole,
   type ServiceResult,
 } from './_shared.js';
 import { persistOpenTaskSnapshots } from '../../routes/openTasks.js';
@@ -37,13 +14,10 @@ import { persistOpenTaskSnapshots } from '../../routes/openTasks.js';
 export interface PromoteInput {
   serviceRequestId: number;
   operatorUserId: number;
-  /** When true, bypasses EM-UNIQ-01 collision (caller asserts split was
-   *  authorized by audit admin with an override reason). EM-UNIQ-04. */
-  splitAuthorized?: boolean;
-  splitReason?: string | null;
-  splitNote?: string | null;
+  authContext: AuthContext;
+  existingOpenTaskId?: number;
+  mergeNote?: string | null;
   deviceLocationDecision?: 'registered_location_confirmed' | null;
-  authorizedBranchId: number;
 }
 
 export interface PromoteOutput {
@@ -54,14 +28,14 @@ export interface PromoteOutput {
 }
 
 export interface PromoteCollision {
-  code: 'merge_or_split_required';
+  code: 'merge_required';
   existingOpenTaskId: number;
   installedDeviceId: number;
 }
 
 export type PromoteResult =
-  | ServiceResult<PromoteOutput>
-  | { ok: false; code: 'merge_or_split_required'; existingOpenTaskId: number; installedDeviceId: number };
+  | ServiceResult<PromoteOutput | { mergedIntoOpenTaskId: number }>
+  | { ok: false; code: 'merge_required'; existingOpenTaskId: number; installedDeviceId: number };
 
 export async function promote(
   input: PromoteInput,
@@ -70,7 +44,7 @@ export async function promote(
   const tx = await acquireTx(db);
   try {
     // 1. Load + lock the service request.
-    const { rows } = await tx.client.query<{
+    const { rows } = await tx.client.query<MaintenanceSubject & {
       id: number;
       status: string;
       channel: string;
@@ -84,7 +58,7 @@ export async function promote(
       priority: string | null;
       device_location_decision: string | null;
     }>(
-      `SELECT id, status, channel, beneficiary_client_id, beneficiary_candidate_id,
+      `SELECT id, status, channel, request_type, escalated_at, reviewed_by_user_id, branch_id, beneficiary_client_id, beneficiary_candidate_id,
               contract_id, installed_device_id,
               problem_description, requested_action_type_id,
               service_address, priority, device_location_decision
@@ -99,6 +73,10 @@ export async function promote(
     }
     const sr = rows[0];
 
+    if (sr.request_type !== 'emergency_maintenance' || sr.escalated_at || !sr.reviewed_by_user_id) {
+      await rollbackTx(tx);
+      return { ok: false, code: 'forbidden' };
+    }
     if (sr.status !== 'in_review') {
       await rollbackTx(tx);
       return {
@@ -136,12 +114,16 @@ export async function promote(
 
     const { rows: deviceRows } = await tx.client.query<{
       id: number;
-      customer_id: number | null;
+      customer_id: number | null; status: string; contract_id: number | null; ready: boolean;
       branch_id: number | null;
       installation_geo_unit_id: number | null;
       installation_address_text: string | null;
     }>(
-      `SELECT id, customer_id, branch_id, installation_geo_unit_id, installation_address_text
+      `SELECT id, customer_id, branch_id, status, contract_id, installation_geo_unit_id, installation_address_text,
+              device_model_id IS NOT NULL AND NULLIF(trim(installation_address_text),'') IS NOT NULL
+              AND EXISTS (SELECT 1 FROM geo_units WHERE id=installation_geo_unit_id AND level IN (3,4) AND status='active')
+              AND NOT EXISTS (SELECT 1 FROM device_possession_log h WHERE h.device_id=installed_devices.id
+                AND h.end_at IS NULL AND (h.holder_type <> 'customer' OR h.holder_id IS DISTINCT FROM installed_devices.customer_id)) AS ready
          FROM installed_devices
         WHERE id = $1
         FOR UPDATE`,
@@ -161,36 +143,26 @@ export async function promote(
       };
     }
 
-    const { rows: problemRows } = await tx.client.query<{ count: string }>(
-      `SELECT COUNT(*)::text AS count
-         FROM service_request_problems
-        WHERE service_request_id = $1 AND deleted_at IS NULL`,
-      [sr.id],
-    );
-    if (Number(problemRows[0]?.count ?? 0) === 0) {
+    const branchId = device.branch_id;
+    if (!branchId || !canDecideMaintenance(input.authContext, sr, branchId, input.existingOpenTaskId != null)) {
       await rollbackTx(tx);
-      return {
-        ok: false,
-        code: 'structured_problem_required',
-        message: 'Add at least one structured problem before creating the maintenance task.',
-      };
+      return { ok: false, code: 'forbidden' };
     }
-
-    const reportedGeoUnitId = Number(sr.service_address?.['geo_unit_id'] ?? 0) || null;
-    const reportedAddressText = String(
-      sr.service_address?.['detailed_address']
-      ?? sr.service_address?.['address_text']
-      ?? '',
-    ).trim() || null;
-    const locationDiffers = (
-      reportedGeoUnitId != null
-      && device.installation_geo_unit_id != null
-      && reportedGeoUnitId !== device.installation_geo_unit_id
-    ) || (
-      reportedAddressText != null
-      && device.installation_address_text != null
-      && reportedAddressText !== device.installation_address_text.trim()
-    );
+    if (!device.ready || !['active', 'faulty', 'installed'].includes(device.status)) {
+      await rollbackTx(tx);
+      return { ok: false, code: 'device_not_ready', message: 'راجع حالة الجهاز وحيازته واستكمل فرعه وطرازه وعنوانه حتى الناحية.' };
+    }
+    const { rows: problems } = await tx.client.query(
+      `SELECT id, installed_device_id, problem_type_id, open_task_id FROM service_request_problems
+        WHERE service_request_id=$1 AND deleted_at IS NULL AND status NOT IN ('cancelled','resolved','resolved_at_intake')
+        ORDER BY id FOR UPDATE`, [sr.id]);
+    if (!problems.length || problems.some(p => p.installed_device_id !== installedDeviceId || p.open_task_id != null)) {
+      await rollbackTx(tx);
+      return { ok: false, code: 'structured_problem_required', message: 'راجع الأعطال النشطة واربطها بالجهاز المحدد.' };
+    }
+    const { geoId: reportedGeoUnitId, detail: reportedAddressText } = maintenanceAddress(sr.service_address);
+    const locationDiffers = !reportedGeoUnitId || !reportedAddressText ||
+      reportedGeoUnitId !== device.installation_geo_unit_id || reportedAddressText !== device.installation_address_text?.trim();
     if (locationDiffers && input.deviceLocationDecision !== 'registered_location_confirmed') {
       await rollbackTx(tx);
       return {
@@ -238,30 +210,34 @@ export async function promote(
       ],
     );
 
-    const branchId = device.branch_id;
-    if (!branchId || Number(branchId) !== input.authorizedBranchId) {
+    const { rows: [existing] } = await tx.client.query(
+      `SELECT id, client_id, branch_id, status FROM open_tasks WHERE task_type='emergency_maintenance'
+       AND device_id=$1 AND status NOT IN ('completed','closed','cancelled') FOR UPDATE`, [installedDeviceId]);
+    if (input.existingOpenTaskId != null && (!existing || Number(existing.id) !== input.existingOpenTaskId)) {
       await rollbackTx(tx);
-      return { ok: false, code: 'device_branch_changed' };
+      return { ok: false, code: 'existing_task_not_active', message: 'تغيّرت المهمة. راجع البلاغ مجدداً.' };
     }
-
-    // 5. EM-UNIQ-01 — check for an active emergency on this device.
-    if (!input.splitAuthorized) {
-      const { rows: existingRows } = await tx.client.query<{ id: number }>(
-        `SELECT id FROM open_tasks
-          WHERE task_type = 'emergency_maintenance'
-            AND device_id = $1
-            AND status NOT IN ('completed', 'closed', 'cancelled')
-          LIMIT 1`,
-        [installedDeviceId],
-      );
-      if (existingRows.length > 0) {
+    if (existing && (existing.client_id !== clientId || existing.branch_id !== branchId)) {
+      await rollbackTx(tx);
+      return { ok: false, code: 'task_subject_changed', message: 'فرع المهمة أو المستفيد لا يطابق الجهاز.' };
+    }
+    if (existing && !input.existingOpenTaskId) {
+      await rollbackTx(tx);
+      return { ok: false, code: 'merge_required', existingOpenTaskId: existing.id, installedDeviceId };
+    }
+    if (existing) {
+      // NOWAIT avoids reversing the visit-start lock order. A busy attempt must be retried.
+      const attempts = await tx.client.query(
+        `SELECT vt.id, fv.status, EXISTS (SELECT 1 FROM visit_task_results vr
+            WHERE vr.visit_task_id=vt.id AND vr.reverted_at IS NULL) AS saved
+         FROM visit_tasks vt JOIN field_visits fv ON fv.id=vt.field_visit_id
+         WHERE vt.source_open_task_id=$1 AND vt.status <> 'cancelled' AND fv.status <> 'cancelled'
+         ORDER BY vt.id FOR UPDATE OF vt, fv NOWAIT`, [existing.id]);
+      const pending = attempts.rows.filter(a => !a.saved);
+      if (!['open','needs_follow_up','assigned','in_scheduling','scheduled','waiting_execution'].includes(existing.status)
+          || pending.length > 1 || pending.some(a => a.status !== 'scheduled')) {
         await rollbackTx(tx);
-        return {
-          ok: false,
-          code: 'merge_or_split_required',
-          existingOpenTaskId: existingRows[0].id,
-          installedDeviceId,
-        };
+        return { ok: false, code: 'merge_wait', message: 'انتظر حفظ نتيجة المحاولة الحالية ثم راجع البلاغ.' };
       }
     }
 
@@ -277,79 +253,129 @@ export async function promote(
     const openTaskPriority = sr.priority ? priorityMap[sr.priority] ?? null : null;
     // maintenance.md §٧ — emergency task due_date defaults to NOW + 48h
     // (2 days from promotion). Stored as DATE.
-    const { rows: taskRows } = await tx.client.query<{ id: number }>(
-      `INSERT INTO open_tasks (
-         client_id, branch_id, contract_id,
-         task_type, task_family, reason,
-         status, source, creation_origin,
-         priority, notes, created_by,
-         device_id,
-         source_service_request_id,
-         due_date
-       ) VALUES (
-         $1, $2, $3,
-         'emergency_maintenance', 'emergency', 'service_request',
-         'open', 'service_request', 'emergency_request',
-         $4, $5, $6,
-         $7,
-         $8,
-         (CURRENT_DATE + INTERVAL '2 days')::date
-       )
-       RETURNING id`,
-      [
+    let newOpenTaskId: number;
+    if (!existing) {
+      const { rows: taskRows } = await tx.client.query<{ id: number }>(
+        `INSERT INTO open_tasks (
+           client_id, branch_id, contract_id,
+           task_type, task_family, reason,
+           status, source, creation_origin,
+           priority, notes, created_by,
+           device_id,
+           source_service_request_id,
+           due_date
+         ) VALUES (
+           $1, $2, $3,
+           'emergency_maintenance', 'emergency', 'service_request',
+           'open', 'service_request', 'emergency_request',
+           $4, $5, $6,
+           $7,
+           $8,
+           (CURRENT_DATE + INTERVAL '2 days')::date
+         )
+         RETURNING id`,
+        [
+          clientId,
+          branchId,
+          device.contract_id,
+          openTaskPriority,
+          sr.problem_description,
+          input.operatorUserId,
+          installedDeviceId,
+          sr.id,
+        ],
+      );
+      newOpenTaskId = taskRows[0].id;
+
+      // 7. Snapshots (reuse existing helper).
+      await persistOpenTaskSnapshots(
+        tx.client,
+        newOpenTaskId,
         clientId,
-        branchId,
-        sr.contract_id,
-        openTaskPriority,
-        sr.problem_description,
-        input.operatorUserId,
-        installedDeviceId,
-        sr.id,
-      ],
-    );
-    const newOpenTaskId = taskRows[0].id;
+        device.contract_id ?? null,
+        installedDeviceId ?? null,
+      );
 
-    // 7. Snapshots (reuse existing helper).
-    await persistOpenTaskSnapshots(
-      tx.client,
-      newOpenTaskId,
-      clientId,
-      sr.contract_id ?? null,
-      installedDeviceId ?? null,
-    );
+      // 8. INSERT open_task_emergency_payload (P-MAINT-10).
+      await tx.client.query(
+        `INSERT INTO open_task_emergency_payload
+           (open_task_id, source_service_request_id,
+            reported_problem_snapshot, reported_action_type_id)
+         VALUES ($1, $2, $3, $4)`,
+        [newOpenTaskId, sr.id, sr.problem_description, sr.requested_action_type_id],
+      );
 
-    // 8. INSERT open_task_emergency_payload (P-MAINT-10).
-    await tx.client.query(
-      `INSERT INTO open_task_emergency_payload
-         (open_task_id, source_service_request_id,
-          reported_problem_snapshot, reported_action_type_id)
-       VALUES ($1, $2, $3, $4)`,
-      [newOpenTaskId, sr.id, sr.problem_description, sr.requested_action_type_id],
-    );
+    } else {
+      newOpenTaskId = existing.id;
+    }
 
-    // 9. Move problems to the new task (open_task_id transfer, no copy).
-    await tx.client.query(
-      `UPDATE service_request_problems
-          SET open_task_id = $2, updated_at = NOW()
-        WHERE service_request_id = $1
-          AND deleted_at IS NULL
-          AND open_task_id IS NULL`,
-      [sr.id, newOpenTaskId],
-    );
+    // Preserve each report. Only one execution row per active structured type.
+    const active = await tx.client.query(
+      `SELECT id, problem_type_id FROM service_request_problems WHERE open_task_id=$1
+        AND installed_device_id=$2 AND deleted_at IS NULL AND status NOT IN ('cancelled','resolved','resolved_at_intake')
+        ORDER BY id FOR UPDATE`, [newOpenTaskId, installedDeviceId]);
+    const targets = new Map(active.rows.map(row => [row.problem_type_id, row.id]));
+    const references = [];
+    for (const problem of problems) {
+      const match = targets.get(problem.problem_type_id);
+      if (match != null) {
+        references.push({ report: problem.id, execution: match });
+      } else {
+        await tx.client.query('UPDATE service_request_problems SET open_task_id=$2, updated_at=NOW() WHERE id=$1',
+          [problem.id, newOpenTaskId]);
+        targets.set(problem.problem_type_id, problem.id);
+      }
+    }
 
     // 10. Mark the service request promoted.
     await tx.client.query(
       `UPDATE service_requests
           SET status = 'promoted',
               triage_outcome = 'needs_field_intervention',
-              linked_open_task_id = $2,
+              linked_open_task_id = $2, branch_id=$3, branch_resolution_status='resolved', branch_resolution_reason='installed_device_branch',
               closed_at = NOW(),
               updated_at = NOW()
         WHERE id = $1`,
-      [sr.id, newOpenTaskId],
+      [sr.id, newOpenTaskId, branchId],
     );
 
-    // 11. Audit events.
+    if (existing) {
+      // Record an attached-report event on the EXISTING open_task's activity log
+      // (task_activity_log uses event_type CHECK so we go through 'note_added').
+      await tx.client.query(
+        `INSERT INTO task_activity_log
+           (task_id, event_type, performed_by, role, new_value, reason)
+         VALUES ($1, 'note_added', $2, 'operator', $3, $4)`,
+        [
+          newOpenTaskId,
+          input.operatorUserId,
+          sr.problem_description,
+          `additional_report_attached from service_request #${sr.id}`,
+        ],
+      );
+
+      // Audit on the service_request.
+      await appendAudit(tx.client, {
+        serviceRequestId: sr.id,
+        eventType: 'status_changed',
+        actorUserId: input.operatorUserId,
+        actorRole: 'operator',
+        payload: { from: 'in_review', to: 'promoted', via: 'merge' },
+      });
+      await appendAudit(tx.client, {
+        serviceRequestId: sr.id,
+        eventType: 'merged_into_existing_task',
+        actorUserId: input.operatorUserId,
+        actorRole: 'operator',
+        payload: {
+          merged_into_open_task_id: newOpenTaskId,
+          references, previous_branch_id: sr.branch_id, branch_id: branchId, note: input.mergeNote ?? null,
+        },
+      });
+      await commitTx(tx);
+      return { ok: true, data: { mergedIntoOpenTaskId: newOpenTaskId } };
+    }
+
     await appendAudit(tx.client, {
       serviceRequestId: sr.id,
       eventType: 'status_changed',
@@ -367,9 +393,7 @@ export async function promote(
         branch_id: branchId,
         installed_device_id: installedDeviceId,
         external_device_created: externalDeviceCreated,
-        split_authorized: !!input.splitAuthorized,
-        split_reason: input.splitAuthorized ? input.splitReason ?? null : undefined,
-        split_note: input.splitAuthorized ? input.splitNote ?? null : undefined,
+        references, previous_branch_id: sr.branch_id,
         device_location_decision: 'registered_location_confirmed',
       },
     });
@@ -386,156 +410,9 @@ export async function promote(
     };
   } catch (err) {
     await rollbackTx(tx);
-    throw err;
-  } finally {
-    tx.release();
-  }
-}
-
-// ============================================================
-// EM-UNIQ-03 — merge into existing emergency task
-// ============================================================
-
-export interface MergeInput {
-  serviceRequestId: number;
-  existingOpenTaskId: number;
-  operatorUserId: number;
-  mergeNote?: string | null;
-}
-
-export async function mergeIntoExistingTask(
-  input: MergeInput,
-  db?: PoolClient,
-): Promise<ServiceResult<{ mergedIntoOpenTaskId: number }>> {
-  const tx = await acquireTx(db);
-  try {
-    // Validate request is in_review.
-    const { rows: srRows } = await tx.client.query<{
-      id: number;
-      status: string;
-      problem_description: string;
-      beneficiary_client_id: number | null;
-      installed_device_id: number | null;
-    }>(
-      `SELECT id, status, problem_description, beneficiary_client_id, installed_device_id
-         FROM service_requests
-        WHERE id = $1
-        FOR UPDATE`,
-      [input.serviceRequestId],
-    );
-    if (srRows.length === 0) {
-      await rollbackTx(tx);
-      return { ok: false, code: 'not_found' };
+    if ((err as { code?: string }).code === '55P03') {
+      return { ok: false, code: 'merge_wait', message: 'المحاولة قيد التحديث. أعد المراجعة بعد الحفظ.' };
     }
-    const sr = srRows[0];
-    if (sr.status !== 'in_review') {
-      await rollbackTx(tx);
-      return { ok: false, code: 'invalid_status_for_merge', details: { status: sr.status } };
-    }
-    if (sr.beneficiary_client_id == null) {
-      await rollbackTx(tx);
-      return { ok: false, code: 'beneficiary_client_required' };
-    }
-    if (sr.installed_device_id == null) {
-      await rollbackTx(tx);
-      return { ok: false, code: 'installed_device_id_required' };
-    }
-
-    // Validate existing task is active emergency for same client.
-    const { rows: otRows } = await tx.client.query<{
-      id: number;
-      task_type: string;
-      status: string;
-      client_id: number;
-      device_id: number | null;
-    }>(
-      `SELECT id, task_type, status, client_id, device_id
-         FROM open_tasks
-        WHERE id = $1
-        FOR UPDATE`,
-      [input.existingOpenTaskId],
-    );
-    if (otRows.length === 0) {
-      await rollbackTx(tx);
-      return { ok: false, code: 'existing_open_task_not_found' };
-    }
-    const ot = otRows[0];
-    if (ot.task_type !== 'emergency_maintenance') {
-      await rollbackTx(tx);
-      return { ok: false, code: 'existing_task_not_emergency' };
-    }
-    if (['completed', 'closed', 'cancelled'].includes(ot.status)) {
-      await rollbackTx(tx);
-      return { ok: false, code: 'existing_task_not_active', details: { status: ot.status } };
-    }
-    if (ot.client_id !== sr.beneficiary_client_id) {
-      await rollbackTx(tx);
-      return { ok: false, code: 'beneficiary_mismatch' };
-    }
-    if (ot.device_id !== sr.installed_device_id) {
-      await rollbackTx(tx);
-      return { ok: false, code: 'installed_device_mismatch' };
-    }
-
-    // Move problems to the existing task.
-    await tx.client.query(
-      `UPDATE service_request_problems
-          SET open_task_id = $2, updated_at = NOW()
-        WHERE service_request_id = $1
-          AND deleted_at IS NULL
-          AND open_task_id IS NULL`,
-      [sr.id, input.existingOpenTaskId],
-    );
-
-    // Mark request promoted (linked to existing task — EM-UNIQ-05).
-    await tx.client.query(
-      `UPDATE service_requests
-          SET status = 'promoted',
-              triage_outcome = 'needs_field_intervention',
-              linked_open_task_id = $2,
-              closed_at = NOW(),
-              updated_at = NOW()
-        WHERE id = $1`,
-      [sr.id, input.existingOpenTaskId],
-    );
-
-    // Record an attached-report event on the EXISTING open_task's activity log
-    // (task_activity_log uses event_type CHECK so we go through 'note_added').
-    await tx.client.query(
-      `INSERT INTO task_activity_log
-         (task_id, event_type, performed_by, role, new_value, reason)
-       VALUES ($1, 'note_added', $2, 'operator', $3, $4)`,
-      [
-        input.existingOpenTaskId,
-        input.operatorUserId,
-        sr.problem_description,
-        `additional_report_attached from service_request #${sr.id}`,
-      ],
-    );
-
-    // Audit on the service_request.
-    await appendAudit(tx.client, {
-      serviceRequestId: sr.id,
-      eventType: 'status_changed',
-      actorUserId: input.operatorUserId,
-      actorRole: 'operator',
-      payload: { from: 'in_review', to: 'promoted', via: 'merge' },
-    });
-    await appendAudit(tx.client, {
-      serviceRequestId: sr.id,
-      eventType: 'merged_into_existing_task',
-      actorUserId: input.operatorUserId,
-      actorRole: 'operator',
-      payload: {
-        merged_into_open_task_id: input.existingOpenTaskId,
-        note: input.mergeNote ?? null,
-      },
-    });
-
-    await commitTx(tx);
-    return { ok: true, data: { mergedIntoOpenTaskId: input.existingOpenTaskId } };
-  } catch (err) {
-    await rollbackTx(tx);
     throw err;
   } finally {
     tx.release();

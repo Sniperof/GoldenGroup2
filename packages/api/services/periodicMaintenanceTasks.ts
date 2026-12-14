@@ -429,6 +429,7 @@ function activeServiceAgreementJoin(alias = 'd') {
                  sa.end_date
             FROM service_agreements sa
            WHERE sa.installed_device_id = ${alias}.id
+             AND sa.customer_id = ${alias}.customer_id AND sa.branch_id = ${alias}.branch_id
              AND sa.status = 'active'
              AND (sa.start_date IS NULL OR sa.start_date <= CURRENT_DATE)
              AND (sa.end_date IS NULL OR sa.end_date >= CURRENT_DATE)
@@ -448,7 +449,10 @@ function resolvePeriodicPlanSource(row: any, defaultIntervalMonths: number): {
     return { ok: false, skippedReason: 'missing_customer_or_branch', intervalDays: null, contractId: null, serviceAgreementId: null };
   }
 
-  const contractId = row.contractId == null ? null : Number(row.contractId);
+  if (row.fieldReady === false) {
+    return { ok: false, skippedReason: 'device_fields_incomplete', intervalDays: null, contractId: null, serviceAgreementId: null };
+  }
+  const contractId = row.deviceSource === 'external' || row.contractId == null ? null : Number(row.contractId);
   if (Number.isInteger(contractId) && contractId > 0) {
     return {
       ok: true,
@@ -484,6 +488,19 @@ function resolvePeriodicPlanSource(row: any, defaultIntervalMonths: number): {
   return { ok: false, skippedReason: 'missing_active_service_agreement', intervalDays: null, contractId: null, serviceAgreementId: null };
 }
 
+// A skipped automatic cycle stays visible against its source. Retrying
+// generation uses the original activation / visit date, never today's date as a new anchor.
+export async function recordIncompletePeriodicSource(db: Queryable, taskId: number, deviceId: number,
+  userId: number | null, reason: string | null) {
+  if (reason !== 'device_fields_incomplete' && reason !== 'missing_customer_or_branch') return;
+  await db.query(
+    `INSERT INTO task_activity_log(task_id,event_type,performed_by,new_value,reason)
+     SELECT $1,'note_added',$2,$3,$4 WHERE NOT EXISTS (
+       SELECT 1 FROM task_activity_log WHERE task_id=$1 AND event_type='note_added' AND new_value=$3
+     )`, [taskId, userId, 'periodic_pending_device_' + deviceId,
+      'تعذر توليد الدورية للجهاز ' + deviceId + '. استكمل بياناته وراجع الاستحقاق من المهمة الأصلية.']);
+}
+
 export async function generateFirstPeriodicMaintenanceTask(
   db: Queryable,
   installedDeviceId: number,
@@ -505,6 +522,9 @@ export async function generateFirstPeriodicMaintenanceTask(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",
@@ -703,9 +723,9 @@ export async function generateNextPeriodicMaintenanceTask(
 
   const { rows } = await db.query(
     `SELECT ot.id,
-            ot.client_id AS "clientId",
-            ot.branch_id AS "branchId",
-            ot.contract_id AS "contractId",
+            d.customer_id AS "clientId",
+            d.branch_id AS "branchId",
+            d.contract_id AS "contractId",
             ot.device_id AS "installedDeviceId",
             ot.task_type AS "taskType",
             otp.interval_days_snapshot AS "intervalDaysSnapshot",
@@ -713,6 +733,9 @@ export async function generateNextPeriodicMaintenanceTask(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",
@@ -721,7 +744,7 @@ export async function generateNextPeriodicMaintenanceTask(
        FROM open_tasks ot
        LEFT JOIN open_task_periodic_payload otp ON otp.open_task_id = ot.id
        LEFT JOIN installed_devices d ON d.id = ot.device_id
-       LEFT JOIN contracts c ON c.id = ot.contract_id
+       LEFT JOIN contracts c ON c.id = d.contract_id
        ${activeServiceAgreementJoin('d')}
       WHERE ot.id = $1
       LIMIT 1`,
@@ -742,6 +765,7 @@ export async function generateNextPeriodicMaintenanceTask(
   }
   const plan = resolvePeriodicPlanSource(task, settings.defaultIntervalMonths);
   if (!plan.ok) {
+    await recordIncompletePeriodicSource(db, completedPeriodicTaskId, Number(task.installedDeviceId), createdByUserId, plan.skippedReason);
     return { createdTaskId: null, skippedReason: plan.skippedReason, dueDate: null, intervalDays: null };
   }
 
@@ -860,6 +884,9 @@ export async function createManualPeriodicMaintenanceTask(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",
@@ -985,6 +1012,9 @@ export async function createPeriodicMaintenanceTaskFromServiceRequest(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",

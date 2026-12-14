@@ -1,3 +1,4 @@
+import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -1954,6 +1955,14 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
   try {
     await pgClient.query('BEGIN');
 
+    if (taskType === 'emergency_maintenance' || taskType === 'periodic_maintenance') {
+      const locked = await lockMaintenanceDevice(pgClient, Number(clientId), deviceIdFromContract, contractId || null,
+        taskType === 'periodic_maintenance');
+      if (!locked || Number(locked.branch_id) !== Number(branchId)) {
+        await pgClient.query('ROLLBACK');
+        return res.status(409).json({ error: 'راجع حالة الجهاز وفرعه وطرازه وموقعه وأساس الخدمة قبل إنشاء المهمة.' });
+      }
+    }
     const lockedGoldenWarrantyCards = taskType === 'golden_warranty_card_delivery'
       ? await lockEligibleGoldenWarrantyCards(pgClient, goldenWarrantyIds, clientId, branchId)
       : [];
@@ -2234,6 +2243,9 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
         code: 'GOLDEN_WARRANTY_CARD_TASK_ACTIVE',
         error: 'توجد مهمة تسليم نشطة أو مكتملة لإحدى الكفالات المحددة',
       });
+    }
+    if (err?.constraint === 'open_tasks_unique_active_emergency_per_device') {
+      return res.status(409).json({ error: 'توجد مهمة طارئة نشطة للجهاز.' });
     }
     if (err?.code === '23505' && String(err?.constraint ?? '').includes('idx_open_tasks_unique_active')) {
       return res.status(409).json({ error: 'لا يمكن إنشاء مهمة ثانية من نفس النوع لهذا الزبون قبل إغلاق المهمة النشطة' });

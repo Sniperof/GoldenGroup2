@@ -80,8 +80,9 @@ test('maintenance: an edit undoes what the previous decision created before the 
   assert.match(before, /previousFollowUpId != null && finalDecision !== 'needs_followup'[\s\S]*cancelUntouchedCreatedTask\([\s\S]*SET follow_up_task_id = NULL/);
   // Another open periodic on the device is named, not a database error.
   assert.match(before, /على الجهاز صيانة دورية مفتوحة أخرى/);
-  // needs_followup saved again reuses its follow-up instead of creating another.
-  assert.match(costs.slice(statusAt), /if \(finalDecision === 'needs_followup' && previousFollowUpId != null\) \{\s*[\s\S]*?followUpTaskId = previousFollowUpId;\s*\} else if \(finalDecision === 'needs_followup' && meta\.contractId && !isNewPath\)/);
+  // A legacy link survives a re-save, but a follow-up cannot create a second emergency.
+  assert.match(costs.slice(statusAt), /if \(finalDecision === 'needs_followup'\) \{\s*followUpTaskId = previousFollowUpId;/);
+  assert.doesNotMatch(costs.slice(statusAt), /INSERT INTO open_tasks/);
 
   // Cancelled only while untouched; planned or in a visit, the edit is refused.
   const helper = between(emergencyRoute, 'async function cancelUntouchedCreatedTask', '/**');

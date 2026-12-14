@@ -1,3 +1,6 @@
+import { maintenanceAddress, resolveBranchForServiceGeoUnit } from './branchResolutionService.js';
+import type { AuthContext } from '@golden-crm/shared';
+import { authorize, resolveListAccessScope } from '../authorizationService.js';
 // ============================================================
 // serviceRequests/createService.ts
 // ============================================================
@@ -147,7 +150,7 @@ function validateMandatory(
   // is rejected by V1.0 anyway via the modal; this branch keeps the API
   // robust for future channels that may still send the address explicitly.
   const addr = input.serviceAddress ?? {};
-  const hasAddr = !!(addr['governorate'] && addr['detailed_address']);
+  const hasAddr = !!((addr.governorate || addr.governorateId) && maintenanceAddress(addr).detail);
   if (
     !hasAddr
     && !input.installedDeviceId
@@ -170,6 +173,7 @@ const MAX_REF_RETRIES = 3;
 export async function createServiceRequest(
   input: CreateServiceRequestInput,
   db?: PoolClient,
+  operator?: AuthContext,
 ): Promise<ServiceResult<CreatedServiceRequest>> {
   const validation = validateMandatory(input);
   if (validation.ok !== true) {
@@ -183,6 +187,37 @@ export async function createServiceRequest(
 
   const tx = await acquireTx(db);
   try {
+    const type = input.requestType ?? 'emergency_maintenance';
+    if (type === 'emergency_maintenance' || type === 'periodic_maintenance') {
+      const { geoId } = maintenanceAddress(input.serviceAddress);
+      if (input.installedDeviceId != null) {
+        const { rows: [device] } = await tx.client.query(
+          'SELECT customer_id, contract_id, branch_id, device_source FROM installed_devices WHERE id=$1 FOR SHARE',
+          [input.installedDeviceId]);
+        if (!device || (input.beneficiaryClientId != null && Number(input.beneficiaryClientId) !== device.customer_id)) {
+          await rollbackTx(tx);
+          return { ok: false, code: 'installed_device_beneficiary_mismatch' };
+        }
+        input = { ...input, branchId: device.branch_id, contractId: device.contract_id,
+          deviceSource: device.device_source === 'external' ? 'external_device' : 'company_device',
+          branchResolutionStatus: device.branch_id ? 'resolved' : 'no_coverage',
+          branchResolutionReason: device.branch_id ? 'installed_device_branch' : 'device_branch_missing',
+          branchResolutionGeoUnitId: geoId };
+      } else {
+        const coverage = await resolveBranchForServiceGeoUnit(geoId, tx.client);
+        input = { ...input, branchId: coverage.branchId, branchResolutionStatus: coverage.status,
+          branchResolutionReason: coverage.reason, branchResolutionGeoUnitId: geoId,
+          deviceSource: 'external_device', contractId: null };
+      }
+      if (operator) {
+        const permission = type === 'periodic_maintenance' ? 'periodic_maintenance.create' : 'service_requests.create';
+        if ((input.branchId == null && resolveListAccessScope(operator, permission).scope !== 'GLOBAL')
+          || !authorize(operator, { permission, branchId: input.branchId, assignedUserId: null }).allowed) {
+          await rollbackTx(tx);
+          return { ok: false, code: 'service_request_subject_forbidden' };
+        }
+      }
+    }
     let attempts = 0;
     let inserted: { id: number; ref: string } | null = null;
     let lastErr: unknown = null;

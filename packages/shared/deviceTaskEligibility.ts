@@ -104,7 +104,7 @@ export function evaluateDeviceTaskEligibility(input: DeviceTaskEligibilityInput)
         ? allowed('الجهاز في الورشة وجاهز للإرجاع')
         : denied('MAINTENANCE_RETRIEVAL_REQUIRED', 'الإرجاع يحتاج سحب صيانة ناجحا سابقا');
     case 'emergency_maintenance':
-      return ['active', 'installed', 'faulty', 'out_of_service'].includes(status)
+      return ['active', 'installed', 'faulty'].includes(status)
         ? allowed('يمكن فتح صيانة طارئة لهذا الجهاز')
         : denied('INVALID_DEVICE_STATUS', 'الصيانة الطارئة تحتاج جهازا ضمن مسار خدمة فعلي');
     case 'periodic_maintenance':

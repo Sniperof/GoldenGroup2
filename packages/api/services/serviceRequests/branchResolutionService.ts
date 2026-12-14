@@ -123,3 +123,12 @@ export async function resolveBranchForServiceGeoUnit(
     candidates: rows,
   };
 }
+
+export function maintenanceAddress(address?: Record<string, unknown> | null) {
+  const geoId = [address?.geo_unit_id, address?.geoUnitId, address?.neighborhoodId,
+    address?.subdistrictId, address?.regionId, address?.governorateId, address?.governorate]
+    .map(Number).find(n => Number.isSafeInteger(n) && n > 0) ?? null;
+  const detail = [address?.detailed_address, address?.detailedAddress, address?.address_text, address?.text]
+    .find(v => typeof v === 'string' && v.trim());
+  return { geoId, detail: String(detail ?? '').trim() };
+}

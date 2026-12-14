@@ -209,7 +209,7 @@ received           ────→  in_review                  (Operator فَت�
 
 #### دلالة `promoted` بدقة دستورية
 
-`promoted` تعني **حصراً** "أُنشئ `open_task` من نوع `emergency_maintenance` ومُرتبط بـ `linked_open_task_id`". **لا تعني** أن زيارة جُدوِلت — مسار `open_task` بعد ذلك (`open` → `scheduled` → `in_execution` → `completed`) خارج نطاق هذا الكيان كلياً. هذا تصحيح صريح لـ`Maintenance Visit Scheduled` في الوثيقة المرجعية: المرحلة الثانية بعد الطلب هي **مهمة الصيانة لا الزيارة**.
+`promoted` تعني أن الطلب ارتبط بمهمة جديدة أو قائمة عبر `linked_open_task_id`. **لا تعني** أن زيارة جُدوِلت — مسار `open_task` بعد ذلك (`open` → `scheduled` → `in_execution` → `completed`) خارج نطاق هذا الكيان كلياً. هذا تصحيح صريح لـ`Maintenance Visit Scheduled` في الوثيقة المرجعية: المرحلة الثانية بعد الطلب هي **مهمة الصيانة لا الزيارة**.
 
 #### المبرّرات
 
@@ -232,8 +232,8 @@ received           ────→  in_review                  (Operator فَت�
 | **SR-R001** | `received` تنتقل فقط إلى `in_review` (claim بواسطة Operator) أو `cancelled` (admin-initiated فقط، لا قناة عميل) |
 | **SR-R002** | `in_review` تنتقل إلى أي من الأربع terminal (`resolved_at_intake` / `rejected` / `promoted` / `cancelled`) أو إلى `awaiting_customer_info` |
 | **SR-R003** | `awaiting_customer_info` تعود فقط إلى `in_review` (الزبون ردّ) أو تنتقل إلى `cancelled`. **لا قفز مباشر إلى terminal آخر** — يجب المرور بـ `in_review` للتثبت |
-| **SR-R004** | الانتقال إلى `promoted` يستلزم: (١) ربط الـ request بـ client أو candidate (`beneficiary_client_id` أو `beneficiary_candidate_id` غير NULL)، (٢) توفير `installed_device_id` — موجود لـ `company_device`، أو يُنشأ ضمن transaction لـ `external_device` (راجع ٠.١٣)، (٣) إنشاء صف في `open_tasks` ضمن نفس transaction، (٤) حفظ `linked_open_task_id` على الـ request |
-| **SR-R005** | الانتقال إلى `resolved_at_intake` يستلزم: (١) أن يكون الطلب **مُتولّىً** — أي في `in_review` مع مُراجِعٍ مُسنَد (`reviewed_by_user_id` غير NULL) — **بصرف النظر عن قناة الدخول**؛ القصد أن يكون قد فُرِز بشرياً فعلاً لا أن تكون قناته triager-present فحسب. (٢) ربط المستفيد بسجل زبون (`beneficiary_client_id` غير NULL)، (٣) تسجيل `triage_notes` غير فارغة، (٤) `triage_outcome` يحدّد سبب الحلّ |
+| **SR-R004** | يتطلب التحويل ربط المستفيد والجهاز قبل الحسم. يُحفظ رقم المهمة الجديدة أو المطابقة في المعاملة نفسها |
+| **SR-R005** | حل الطارئة عند الاستلام يتطلب التولّي والمستفيد والجهاز وعطلاً منظماً مطابقاً وملاحظات وسبب الحل. لا مهمة جديدة |
 | **SR-R006** | كل حالة terminal تُلزم `triage_outcome` غير NULL — يُحدّد المخرج التفصيلي ضمن نوع الحالة |
 | **SR-R007** | `rejected` تستلزم أن يكون الطلب مُتولّىً أولاً (`in_review` مع `reviewed_by_user_id` غير NULL)، وأن يكون المستفيد مربوطاً بسجل زبون (`beneficiary_client_id` غير NULL)، وصلاحية `service_requests.reject` (Request Audit Admin حصراً) — راجع ٠.١٦. المدقّق هو صاحب قرار الرفض ولا يستبدل المالك التشغيلي المسجّل على الطلب. طلب إنشاء الحساب مستثنى من شرط الربط لأن الربط فيه هو أثر الاعتماد والتفعيل نفسه |
 | **SR-R008** | بيانات الزبون المُدخَلة (الاسم، الهاتف، الوصف، المرفقات) **immutable بعد `received`** — لا تعديل من admin أبداً. التصحيحات تُسجَّل كـ internal notes منفصلة (راجع ٠.١٨) |
@@ -445,7 +445,7 @@ service_requests
 - `(duplicate_flag) WHERE duplicate_flag = TRUE AND status NOT IN (terminal)` — لائحة الـ duplicates للمراجعة
 - `(review_required_flag) WHERE review_required_flag = TRUE` — لائحة المُصعَّدة لـ Audit Admin
 - `public_ref_number UNIQUE` — البحث الخارجي
-- `(installed_device_id) WHERE status NOT IN (terminal)` — منع طلبات متوازية لنفس الجهاز (P-MAINT-03)
+- يجوز تعدد بلاغات الطارئة للجهاز نفسه.
 - `(archived_at IS NULL)` — استبعاد المُؤرشف افتراضياً
 - `(branch_id, status)` — index ثانوي للتقارير فقط (كم طلباً ربطته بفرع X؟) — لا للـ access
 
@@ -580,43 +580,15 @@ SELECT 'SR-' || to_char(NOW(), 'YYYYMMDD') || '-' ||
 
 **قاعدة هامة:** Beneficiary هو من تُربط بياناته للسجل الرسمي (`beneficiary_client_id`/`beneficiary_candidate_id`) لأن المهمة الناتجة تُسجَّل عليه — لا على Requester.
 
-### ٠.١٣ مصدر الجهاز (Device Source)
+### ٠.١٣ مصدر الجهاز وربط الصيانة
 
-| القيمة | المعنى | `installed_device_id` |
-|---|---|---|
-| `company_device` | جهاز اشتراه الزبون من الشركة، مسجَّل في `installed_devices` ومرتبط بـ `contracts` | إلزامي بعد الربط |
-| `external_device` | جهاز من خارج الشركة — معترَف به دستورياً في **`contracts/01b §2`** و **DEC-CT-02** كسيناريو خدمة قائم | يُنشأ ضمن خطوة promote (راجع أدناه) |
+تحديث 14 كانون الأول 2026 وفق [القرارات المعتمدة](../../../engineering/design/2026-12-14-external-devices-repair-plan.md). تبقى لقطة البلاغ محفوظة. اختيار طراز من الكتالوج لا يثبت بيعاً. يحدد سجل الجهاز المرتبط مصدره، ويحتاج تسجيل الخارجي إلى صلاحية مستقلة. لا يتطلب اختيار جهاز موجود صلاحية إنشائه.
 
-**قواعد:**
-- `device_source` يُحدَّد لحظة الإرسال (Dropdown أو snapshot من شاشة "أجهزتي").
-- لـ OP من شاشة "أجهزتي" ⇒ `device_source = 'company_device'` تلقائياً.
+يقبل المركز البلاغ قبل التسجيل. يؤخذ فرع الطلب من الجهاز المسجل، أو من تغطية العنوان عند غياب الجهاز. يبقى الغموض أو غياب التغطية للمركز. لا يعتمد فرع الزبون لتوجيه البلاغ. يراجع المخول اختلاف الموقع أو نقص بياناته قبل التنفيذ ويؤكد موقع الجهاز أو ينتظر النقل.
 
-#### حسم `external_device` في promote (مرجع: contracts/01b §2 + DEC-CT-02)
+تتطلب المهمة الطارئة جهازاً فعالاً أو معطلاً أو مركباً. لا يلزم اتفاق للطارئة. يلزم للدورية الخارجية جهاز فعال واتفاق ساري. لا يغير انتهاء الاتفاق حالة الجهاز. يسمح الحسم المركزي للنوع بإنشاء المهمة في فرع الجهاز ولا يمنح إدارة المهام اليدوية.
 
-`external_device` **يُقبَل ويُرَقَّى** بـ خطوة promote موسَّعة:
-
-1. الـ Operator يربط الـ `beneficiary_client_id` (إلزامي).
-2. **يُنشئ `installed_device` خفيفاً** من بيانات الطلب ضمن نفس transaction:
-   ```
-   installed_devices(
-     customer_id     = beneficiary_client_id,
-     contract_id     = NULL,                          -- لا بيع، لا عقد
-     device_model_id = NULL أو يدوي من الـ Operator,
-     device_model_name = service_request.external_device_name,
-     serial_number   = service_request.external_device_serial,  -- اختياري
-     status          = operator_selected_status,       -- delivered / installed / active / faulty حسب واقع الجهاز
-     installation_geo_unit_id = service_address.geo_unit_id,
-     branch_id       = clients.branch_id,
-     warranty_*      = NULL                            -- لا كفالة شركة
-   )
-   ```
-3. الـ `open_task` يُنشأ بـ `installed_device_id = installed_device.id`.
-
-**ملاحظة V1.0:** لا نُلزم بـ `service_agreement` لطارئة لمرة واحدة — الـ `installed_device` يكفي. إن أراد الزبون لاحقاً خدمة متكرّرة، يُنشَأ `service_agreement` منفصل يربط بنفس `installed_device` (خارج نطاق هذا الإصدار).
-
-**القاعدة الجديدة الناتجة:** SR-AUTH-02 تُوسَّع — promote يستلزم:
-- ربط beneficiary (مرحلة linking)
-- و **توفير `installed_device_id`** — إمّا موجود (company_device) أو يُنشأ في نفس transaction (external_device)
+بعد نجاح الإصلاح وتأكيد الفني عودة التشغيل يتحول المعطّل فقط إلى فعّال مع توثيق المحاولة. لا تغيير لتاريخ التشغيل أو الكفالة. يبقى المركّب بانتظار التشغيل وتبقى للسحب إلى الورشة نتيجته المستقلة.
 
 ### ٠.١٤ Service Address vs Registered Address
 
@@ -1139,33 +1111,16 @@ derived_outcome = function(لائحة الأعطال على open_task):
 
 ### المحور 8 — التفرّد
 
-#### الطارئة — "زبون واحد، جهاز واحد، طلب واحد" (مُحسَمة 2026-06-03)
-
-**الفلسفة:** كل جهاز يَحمل مهمة طارئة واحدة نشطة في أي لحظة. البلاغ الثاني على نفس الجهاز يَنضمّ افتراضياً للمهمة القائمة، لا يَفتح مهمة جديدة.
-
-**القاعدة التقنية:** فهرس جزئي فريد على `(installed_device_id) WHERE status NOT IN ('completed','closed','cancelled') AND task_type = 'emergency_maintenance'`.
-
-#### سيناريو البلاغ الثاني (مرجع P-MAINT-03)
-
-أحمد بلَّغ يوم الإثنين عن عطل في الفلتر. لديه الآن `open_task` نشط + `service_request` بحالة `promoted`. يَتصل يوم الثلاثاء.
-
-عندما يَستلم الموظف الـ `service_request` الجديد ويَربطه بـ أحمد + جهازه، النظام يَكتشف أن جهازه عليه مهمة نشطة قبل أن يَضغط `promote`. تظهر له شاشة قرار بـ **خيارَين فقط**:
-
-| الخيار | متى يَستخدمه | الأثر |
-|---|---|---|
-| **(أ) إضافة للمهمة القائمة** (الافتراضي) | العطل نفسه، تَطوّر، أو عطل مرتبط على نفس الجهاز يَستطيع الفني نفسه إصلاحه | الـ service_request الجديد يَنتقل لـ `promoted` لكن `linked_open_task_id` يُشير لنفس المهمة القائمة. الـ open_task يَستلم event `additional_report_attached` بـ snapshot من تفاصيل الـ request الثاني (المشكلة، الوقت). لا open_task جديد، لا زيارة إضافية. |
-| **(ب) فتح طلب منفصل** (استثناء) | العطل مختلف جوهرياً ويَحتاج فنّياً من تخصّص آخر، أو فترة زمنية مختلفة، أو معدّات مختلفة | يَكسر القاعدة. يَستلزم: سبب صريح من قائمة `emergency_uniqueness_override_reasons` + موافقة Audit Admin قبل الـ promote. |
-
-#### القواعد الحاكمة
+#### الطارئة — مهمة نشطة واحدة للجهاز
 
 | الرمز | القاعدة |
 |---|---|
-| **EM-UNIQ-01** | فهرس جزئي فريد على `open_tasks` يَمنع وجود مهمتَين طارئَتَين نشطَتَين لنفس `installed_device_id` |
-| **EM-UNIQ-02** | عند الـ promote لـ `service_request` لجهاز عليه مهمة نشطة، النظام **يَفرض** اختيار أحد المسارَين أعلاه. لا promote صامت |
-| **EM-UNIQ-03** | المسار (أ) — الـ merge — يَنقل الـ service_request لـ `promoted` لكن `linked_open_task_id` يُشير للمهمة القائمة. الـ open_task لا تَنشأ. event `additional_report_attached` يُسجَّل على المهمة القائمة + audit log على الـ service_request يُسجَّل `merged_into_existing_task` |
-| **EM-UNIQ-04** | المسار (ب) — الـ split — يُفعِّل `review_required_flag` على الـ service_request ويَتطلّب: (١) سبب من قائمة `emergency_uniqueness_override_reasons` (جديدة، تُنشأ من `/system-lists`) (٢) موافقة `Audit Admin` صريحة عبر `service_requests.reject` (نفس الصلاحية، لأنّ الكسر له خطورة الرفض) |
-| **EM-UNIQ-05** | بعد الـ merge، الزبون يَستطيع متابعة كل بلاغاته بـ ref الـ service_request الأخير الذي قدّمه. النظام يَعرض كل الـ requests المرتبطة بنفس open_task كـ "بلاغات متابعة" في تفاصيل المهمة |
-| **EM-UNIQ-06** | الـ merge متاح فقط في حالات `service_request.in_review` للـ Operator. لا merge آلي. الـ Operator يَختار بعد فهم السياق |
+| EM-UNIQ-01 | يحتفظ كل بلاغ بمرجعه وتفاصيله ويمنع الفهرس 249 تعدد المهام الطارئة النشطة للجهاز الواحد |
+| EM-UNIQ-02 | يعرض النظام المهمة المطابقة للمراجعة دون تحويل أو دمج تلقائي |
+| EM-UNIQ-03 | الدمج يربط الطلب بالمهمة القائمة ويضيف الأعطال الجديدة فقط. يسجل التدقيق إحالة العطل المكرر إلى سطر التنفيذ القائم |
+| EM-UNIQ-04 | أُلغي استثناء الفصل. لا يفتح اختلاف العطل مهمة ثانية |
+| EM-UNIQ-05 | يقبل الدمج أثناء التخطيط وقبل بدء الزيارة ويحفظ الإسناد والموعد. ينتظر أثناء المحاولة حتى حفظ نتيجة غير متراجع عنها. يمكن الدمج عند المتابعة إذا لم تبدأ محاولة جديدة |
+| EM-UNIQ-06 | عند تعارض الحالات أو انتهاء المهمة يبقى البلاغ للمراجعة ولا يعدل المركز قائمة الفني أثناء عمله |
 
 #### الدورية
 
@@ -1518,7 +1473,7 @@ Body بـ discriminator على `task_type`. خدمة موحَّدة (`visitTaskR
 - [ ] `POST /service-requests/:id/change-linkage` — تغيير الربط (٠.١٧.ب — SR-CAND-01).
 - [ ] `POST /service-requests/:id/merge` — دمج مع `open_task` قائم بدل promote جديد (المحور 8 — EM-UNIQ-03). يَستلزم اكتشاف مسبق لمهمة نشطة على نفس الجهاز.
 - [ ] فهرس جزئي فريد على `open_tasks.installed_device_id` لـ emergency النشطة (EM-UNIQ-01).
-- [ ] فئة `emergency_uniqueness_override_reasons` تُنشأ من `/system-lists` (EM-UNIQ-04).
+
 - [ ] View محسوب لـ Candidate orphan (SR-CAND-02) في شاشة candidates management.
 - [ ] `GET /service-requests` (مع فلاتر شاملة).
 - [ ] `GET /service-requests/:id` (مع audit_log embedded).
@@ -1539,7 +1494,7 @@ Body بـ discriminator على `task_type`. خدمة موحَّدة (`visitTaskR
 |---|---|---|
 | **P-MAINT-01** | بنية جدول الدورية | هل `installed_devices.warranty_visits` كافٍ لتوليد cron الدورية، أم نحتاج جدول `device_periodic_schedule` لكل (جهاز، قطعة، تاريخ استحقاق)؟ |
 | **P-MAINT-02** | مدّة التأجيل بعد تبديل قطعة Periodic | **مُحسَمة (2026-06-04):** ينحلّ تلقائياً بتبنّي الإطار الثلاثي. تبديل قطعة Periodic ⇒ التاريخ يُسجَّل ⇒ الدورية القادمة تُحسَب من جديد. لا تنبيه خاص ولا منطق مختلف بحسب سياق التبديل. راجع "الإطار التنفيذي الجوهري". |
-| **P-MAINT-03** | البلاغ الثاني على نفس الجهاز | **مُحسَمة (2026-06-03):** فلسفة "زبون واحد، جهاز واحد، طلب واحد". خياران للموظف عند اكتشاف مهمة قائمة: (أ) دمج (افتراضي، 90% الحالات) (ب) فتح منفصل (استثناء بسبب صريح + موافقة Audit Admin). راجع المحور 8 و EM-UNIQ-01..06. |
+| **P-MAINT-03** | البلاغ الثاني | تعدد البلاغات مع مهمة طارئة نشطة واحدة للجهاز وفق EM-UNIQ |
 | **P-MAINT-04** | cascade emergency داخل دورية | **مُحسَمة (2026-06-04):** **لا cascade**. البند يَنضمّ كـ "تشخيص مكتشَف" في لائحة (ب) داخل نفس الزيارة، لا open_task جديد. التصنيف المالي للقطع المُستخدَمة يَتبع الطبقة 3 (تصنيف القطعة + الكفالات). راجع "الإطار التنفيذي الجوهري". |
 | **P-MAINT-05** | توقيت توليد periodic القادمة | عند إكمال السابقة (eager) أم cron يومي (lazy)؟ |
 | **P-MAINT-06** | تعامل الكفالة الذهبية | **مُحسَمة جزئياً (2026-06-04):** على مستوى التغطية، الكفالة الذهبية تَلتقط القطع غير-`Periodic` فقط (القطع المكتشَفة في لائحة ب). لا تَدخل في الدوريّات المخطَّطة. التساؤلات المتبقّية حول "زيارات دورية إضافية أم تمديد فترة" تَنطبق فقط على دورية cron-generated، ضمن P-MAINT-05 و P-MAINT-09 (مُؤجَّلَتان لـ V2). |
@@ -1555,7 +1510,7 @@ Body بـ discriminator على `task_type`. خدمة موحَّدة (`visitTaskR
 |---|---|---|
 | **P-MAINT-SR-05** | طلب من زبون غير معروف | **مُحسَمة (2026-06-03):** `beneficiary_client_id`/`beneficiary_candidate_id` NULLABLE عند الإرسال. الـ Operator يربط أثناء `in_review` عبر Suggested Records List (Fuzzy Matching). يستطيع إنشاء Candidate جديد لو لا تطابق. الربط إلزامي قبل `promoted` (SR-R004). |
 | **P-MAINT-SR-08** | branch_id resolution | **مُحسَمة (2026-06-03):** صفحة الطلبات `GLOBAL` بالكامل. كل صلاحيات معالجة الـ service_requests (`view/review/reject/promote/archive`) محصورة بـ `GLOBAL` scope. الـ `branch_id` على الطلب tracking-only، لا access-control. عند `promote`، `open_tasks.branch_id` يُحسَب من `beneficiary_client.branch_id` (SR-AUTH-06). راجع ٠.٨ و ٠.١٦. |
-| **P-MAINT-SR-12** | `external_device` — يُرَقَّى أم يُرفَض؟ | **مُحسَمة (2026-06-03):** **يُقبَل ويُرَقَّى** بناءً على `contracts/01b §2` و `DEC-CT-02`. خطوة promote موسَّعة تُنشئ `installed_device` خفيفاً (`contract_id = NULL`) من بيانات `external_device_*` ضمن نفس transaction. `service_agreement` غير مطلوب لطارئة لمرة واحدة. راجع ٠.١٣. |
+| **P-MAINT-SR-12** | الجهاز الخارجي | يسجل أو يربط قبل التحويل وفق ٠.١٣ |
 | **P-MAINT-SR-03** | إعادة الفتح بعد terminal | **مُحسَمة (2026-06-03):** مسموحة بمسارات مختلفة. `rejected` تعود بـ صلاحية Audit Admin، `resolved_at_intake` و `cancelled` بـ صلاحية Operator، `promoted` لا تعود (open_task هو الكيان). إعادة الفتح تنقل إلى `in_review` (لا `received`). `reopen_count > 2` يُفعِّل `review_required_flag` آلياً. راجع ٠.٤.ب و SR-REOPEN-01..05. |
 | **P-MAINT-SR-02** | claim الطلب | **مُحسَمة (2026-06-03):** Non-exclusive claim مع soft ownership. أي Operator يستطيع التولّي بلا قفل DB، `reviewed_by_user_id` يُحدَّث، event `claim_transferred` يُسجَّل، الـ Operator السابق يَستلِم notification. Audit Admin لا يَستبدِل الـ owner عند تدخّله. راجع ٠.٤.أ و SR-CLAIM-01..07. |
 | **P-MAINT-SR-06** | duplicate detection — مفاتيح المطابقة | **مُحسَمة (2026-06-03):** Fuzzy matching بـ 3 محاور موزونة: phone 0.50، device 0.25، problem (pg_trgm) 0.25. عتبة 0.75 لإطلاق `duplicate_flag` آلياً. نافذة 72h. استبعاد الطلبات الـ terminal. قابلية ضبط الأوزان والعتبة من `system_settings`. راجع ٠.١٥.أ. |

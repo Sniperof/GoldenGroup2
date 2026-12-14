@@ -1907,11 +1907,12 @@ export const api = {
     deliverySuspensionHistory: (id: number) => request<any[]>(`/installed-devices/${id}/delivery-suspension-history`),
     suspendDelivery: (id: number, notes: string) => request<any>(`/installed-devices/${id}/suspend-delivery`, { method: 'POST', body: JSON.stringify({ notes }) }),
     resumeDelivery: (id: number, notes: string) => request<any>(`/installed-devices/${id}/resume-delivery`, { method: 'POST', body: JSON.stringify({ notes }) }),
-    externalOptions: (customerId: number) => request<{
+    externalOptions: (customerId: number, complete = false) => request<{
       registrationBranch: number;
       branches: { id: number; name: string; canAddAgreement: boolean }[];
       geoUnits: any[];
-    }>(`/installed-devices/external/options?customerId=${customerId}`),
+    }>(`/installed-devices/external/options?customerId=${customerId}&complete=${complete ? 1 : 0}`),
+    completeServiceData: (id: number, data: unknown) => request('/installed-devices/'+id+'/complete-service-data',{method:'POST', body:JSON.stringify(data)}),
     createExternal: (data: any) => request<any>('/installed-devices/external', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/installed-devices/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     createPeriodicMaintenance: (id: number, data: any) =>
@@ -3068,7 +3069,7 @@ export const api = {
         body: JSON.stringify(body),
       }),
     /**
-     * Promote returns 409 with { error:'merge_or_split_required',
+     * Promote returns 409 with { error:'merge_required',
      * existingOpenTaskId, installedDeviceId } on EM-UNIQ-01 collision.
      * Callers should catch and route to the MergeOrSplit modal.
      */
@@ -3083,7 +3084,7 @@ export const api = {
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 409 && data?.error === 'merge_or_split_required') {
+      if (res.status === 409 && data?.error === 'merge_required') {
         return { collision: data as { existingOpenTaskId: number; installedDeviceId: number } };
       }
       if (!res.ok) {
@@ -3096,10 +3097,10 @@ export const api = {
       }
       return { ok: data };
     },
-    merge: (id: number, existingOpenTaskId: number, note?: string | null) =>
+    merge: (id: number, existingOpenTaskId: number, note?: string | null, confirmed = false) =>
       request<any>(`/service-requests/${id}/merge`, {
         method: 'POST',
-        body: JSON.stringify({ existingOpenTaskId, note: note ?? null }),
+        body: JSON.stringify({ existingOpenTaskId, note: note ?? null, deviceLocationDecision: confirmed ? 'registered_location_confirmed' : null }),
       }),
     handoffWaterCheck: (
       id: number,

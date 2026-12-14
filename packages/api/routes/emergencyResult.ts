@@ -1,3 +1,4 @@
+import { confirmRestoredOperation } from '../services/maintenanceDevice.js';
 /**
  * Emergency Maintenance Result — 4-phase system
  *
@@ -1461,6 +1462,11 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      const lockedTask = await db.query('SELECT device_id, em_costs_id FROM open_tasks WHERE id=$1 FOR UPDATE', [taskId]);
+      if (!lockedTask.rows[0] || lockedTask.rows[0].device_id !== meta.installedDeviceId ||
+          lockedTask.rows[0].em_costs_id !== meta.costsId) {
+        throw new ResultValidationError('تغيّرت المهمة. حدّث الصفحة قبل إعادة الحفظ.', 409);
+      }
       await ensureMaintenanceSnapshot(db, attemptOf(req));
       if (
         (meta.taskType === 'emergency_maintenance' || meta.taskType === 'periodic_maintenance')
@@ -1666,63 +1672,13 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
       let followUpTaskId: number | null = null;
       const problemServiceRequestId = meta.problemServiceRequestId ?? meta.sourceServiceRequestId ?? null;
       const isNewPath = problemServiceRequestId != null;
-      // A re-save keeps the follow-up this result already created (it used to
-      // create one more each time). Not yet in a visit: it follows the new
-      // priority / date, or is cancelled when the result no longer needs it.
-      // Already in a visit: kept as it is, and dropping it is refused.
-      const priority = normalizeFollowUpPriority(followUpPriority);
-      const { rows: [prior] } = await db.query(
-        `SELECT ot.id,
-                EXISTS (SELECT 1 FROM visit_tasks vt WHERE vt.source_open_task_id = ot.id) AS in_visit
-           FROM emergency_result_costs c
-           JOIN open_tasks ot ON ot.id = c.follow_up_task_id
-          WHERE c.id = $1 AND ot.status NOT IN ('cancelled', 'completed', 'closed')`,
-        [costsId],
-      );
-      if (finalDecision === 'needs_followup' && meta.contractId && !isNewPath) {
-        if (prior) {
-          followUpTaskId = Number(prior.id);
-          if (!prior.in_visit) {
-            await db.query(
-              `UPDATE open_tasks
-                  SET priority = $2, expected_date = $3::date,
-                      notes = COALESCE($4, notes), updated_at = NOW()
-                WHERE id = $1`,
-              [followUpTaskId, priority, followUpExpectedDate ?? null, closingNotes?.trim() || null],
-            );
-          }
-        } else {
-          const { rows: newTaskRows } = await db.query(
-            `INSERT INTO open_tasks
-               (client_id, branch_id, contract_id, task_type, task_family, reason,
-                status, priority, expected_date, source, notes, created_by)
-             SELECT client_id, branch_id, $1, 'emergency_maintenance', 'emergency',
-                    'service_request', 'needs_follow_up', $2, $3::date, 'emergency_follow_up', $4, $5
-               FROM open_tasks WHERE id = $6
-             RETURNING id`,
-            [meta.contractId, priority, followUpExpectedDate ?? null, closingNotes?.trim() || null, recordedBy, taskId],
-          );
-          followUpTaskId = newTaskRows[0]?.id ?? null;
-        }
-        if (followUpTaskId) {
-          await db.query(
-            'UPDATE emergency_result_costs SET follow_up_task_id = $1, follow_up_priority = $2, follow_up_expected_date = $3 WHERE id = $4',
-            [followUpTaskId, priority, followUpExpectedDate ?? null, costsId],
-          );
-        }
-      } else if (prior) {
-        if (prior.in_visit) {
-          throw new ResultValidationError(`مهمة المتابعة #${prior.id} دخلت زيارة — لا يمكن تغيير القرار إلى قرار لا يحتاج متابعة`);
-        }
+      // A follow-up stays on the same task. Preserve a historical link, but
+      // never spawn a second emergency (including one without a device).
+      if (finalDecision === 'needs_followup') {
+        followUpTaskId = previousFollowUpId;
         await db.query(
-          `UPDATE open_tasks
-              SET status = 'cancelled', cancellation_reason = $2, updated_at = NOW()
-            WHERE id = $1`,
-          [Number(prior.id), `عُدّلت نتيجة الصيانة #${taskId} ولم تعد تحتاج متابعة`],
-        );
-        await db.query(
-          'UPDATE emergency_result_costs SET follow_up_task_id = NULL, follow_up_priority = NULL, follow_up_expected_date = NULL WHERE id = $1',
-          [costsId],
+          'UPDATE emergency_result_costs SET follow_up_priority=$1, follow_up_expected_date=$2 WHERE id=$3',
+          [normalizeFollowUpPriority(followUpPriority), followUpExpectedDate ?? null, costsId],
         );
       }
 
@@ -1761,6 +1717,12 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
       } | null = null;
       if (isNewPath) {
         derivedOutcome = await computeDerivedOutcome(taskId, db);
+      }
+
+      if (req.body.operationRestored === true && finalDecision === 'resolved' && !directWorkshopRetrievalResult
+          && visitTaskId && recordedBy && meta.installedDeviceId && meta.taskType === 'emergency_maintenance'
+          && (!isNewPath || derivedOutcome?.outcome === 'fully_resolved')) {
+        await confirmRestoredOperation(db, taskId, visitTaskId, meta.installedDeviceId, recordedBy);
       }
 
       // D2: the attempt journal, with what this save created that the task state does not show.
