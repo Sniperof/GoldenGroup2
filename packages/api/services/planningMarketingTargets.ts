@@ -8,7 +8,7 @@ import {
   buildPlanningTaskAvailablePredicate,
   buildRefusalDeferralClearPredicate,
 } from './planningContactTargetScope.js';
-import type { CustomerOwnership } from '@golden-crm/shared';
+import { normalizeStationOrder, type CustomerOwnership } from '@golden-crm/shared';
 import {
   buildClientLifecycleStatusSql,
   buildCustomerOwnershipSelectColumns,
@@ -349,6 +349,33 @@ export async function resolveTeamZoneIds(
   const routes = normalizeRoutes(rows[0].routes);
   const extraZones = normalizeExtraZones(rows[0].extraZones);
   return buildZoneIds(routes, extraZones, db);
+}
+
+/**
+ * DEC-035 D1: the team's stations for a day in the order the planner saved
+ * (route_assignments.station_order), cleaned against the day's actual stations
+ * by the planner screen's own rule (normalizeStationOrder). Every reader that
+ * orders by station reads from here; resolveTeamZoneIds stays the station SET
+ * (eligibility, booking) and is unchanged. [] when the day has no assignment.
+ */
+export async function resolveTeamStationOrder(
+  date: string,
+  teamKey: string,
+  db: Queryable = pool,
+): Promise<number[]> {
+  const { rows } = await db.query(
+    'SELECT routes, extra_zones AS "extraZones", station_order AS "stationOrder" FROM route_assignments WHERE key = $1',
+    [`${date}_${teamKey}`],
+  );
+  if (!rows[0]) return [];
+  const zoneIds = await buildZoneIds(normalizeRoutes(rows[0].routes), normalizeExtraZones(rows[0].extraZones), db);
+  return normalizeStationOrder(normalizeSavedStationOrder(rows[0].stationOrder), zoneIds);
+}
+
+/** station_order as saved (jsonb array of ids); anything else counts as no order. */
+function normalizeSavedStationOrder(value: unknown): number[] {
+  const parsed = typeof value === 'string' ? (() => { try { return JSON.parse(value); } catch { return null; } })() : value;
+  return Array.isArray(parsed) ? parsed.map(Number).filter(id => Number.isInteger(id) && id > 0) : [];
 }
 
 /**
@@ -997,6 +1024,8 @@ export type WorkScopeResponse = {
   date: string;
   branchId: number;
   zoneIds: number[];
+  /** DEC-035 D1: zoneIds in the planner's saved order — sort by station with this. */
+  stationOrder: number[];
   tasks: WorkScopeTask[];
   /** Legacy buckets kept for older callers; byFamily is the type-agnostic count (task_family → n). */
   counts: { marketing: number; emergency: number; service: number; other: number; total: number; byFamily: Record<string, number> };
@@ -1053,6 +1082,7 @@ export async function getPlanningWorkScope(params: {
     date,
     branchId,
     zoneIds: [],
+    stationOrder: [],
     tasks: [],
     counts: { marketing: 0, emergency: 0, service: 0, other: 0, total: 0, byFamily: {} },
     supervisorHrUserId: null,
@@ -1070,17 +1100,19 @@ export async function getPlanningWorkScope(params: {
   // Get zone IDs from route assignment
   const assignmentKey = `${date}_${teamKey}`;
   const { rows: assignmentRows } = await db.query(
-    'SELECT routes, extra_zones AS "extraZones" FROM route_assignments WHERE key = $1',
+    'SELECT routes, extra_zones AS "extraZones", station_order AS "stationOrder" FROM route_assignments WHERE key = $1',
     [assignmentKey],
   );
 
   let zoneIds: number[] = [];
+  let stationOrder: number[] = [];
   if (assignmentRows[0]) {
     zoneIds = await buildZoneIds(
       normalizeRoutes(assignmentRows[0].routes),
       normalizeExtraZones(assignmentRows[0].extraZones),
       db,
     );
+    stationOrder = normalizeStationOrder(normalizeSavedStationOrder(assignmentRows[0].stationOrder), zoneIds);
   }
 
   // Look up the work_scope record if it exists
@@ -1454,6 +1486,7 @@ export async function getPlanningWorkScope(params: {
     date,
     branchId,
     zoneIds,
+    stationOrder,
     tasks,
     counts,
     supervisorHrUserId,

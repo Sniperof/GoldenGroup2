@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { requirePermission } from '../middleware/permission.js';
-import { getPlanningMarketingTargets, getAssignedLeadsForTeam, resolveTeamZoneIds } from '../services/planningMarketingTargets.js';
+import { getPlanningMarketingTargets, getAssignedLeadsForTeam, resolveTeamStationOrder, resolveTeamZoneIds } from '../services/planningMarketingTargets.js';
 import { persistOpenTaskSnapshots } from './openTasks.js';
 import {
   CURRENT_LOCATION_GEO_SQL,
@@ -702,12 +702,12 @@ const mapTaskListRows = (rows: any[]) => {
   return Array.from(taskLists.values());
 };
 
-// The workspace queue sorts by «ترتيب نطاق العمل»: the team's stations in route
-// order (start → end, in the assignment's direction, then extra zones) — the
-// same zone list the planning work scope uses. [] when the day has no route.
+// The workspace queue sorts by «ترتيب نطاق العمل»: the team's stations in the
+// order the planner saved (station_order, DEC-035 D1) — the same order contact
+// preparation sorts by. [] when the day has no route.
 const withStationOrder = (taskLists: any[]) => Promise.all(taskLists.map(async list => ({
   ...list,
-  stationOrder: await resolveTeamZoneIds(String(list.date).slice(0, 10), list.teamKey),
+  stationOrder: await resolveTeamStationOrder(String(list.date).slice(0, 10), list.teamKey),
 })));
 
 // Client-address decision 1 (2026-12-10): each item carries where the team goes
