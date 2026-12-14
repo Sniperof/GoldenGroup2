@@ -1550,6 +1550,9 @@ export default function ContractForm() {
         totalPaidSyp, grandTotal, hasDownPayment, installmentsConfirmed,
         totalInstallmentSyp, saleType, oldContractNumber,
         persistedInstallmentsConfirmed, usdRate, usdRateLoading, usdLinkEnabled,
+        // The warranty gate above reads both; without them a new pick stayed
+        // blocked until some unrelated field happened to change.
+        warrantyMonths, deviceWarrantyPeriods,
     ]);
     const isValid = validationIssues.length === 0;
 

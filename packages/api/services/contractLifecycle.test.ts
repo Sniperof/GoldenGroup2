@@ -9,8 +9,10 @@ test('contract create/edit cannot activate a contract from client input', () => 
   assert.equal(deriveContractWriteStatus(null), 'draft');
 });
 
-test('contract create/edit preserves only explicit terminal states', () => {
-  assert.equal(deriveContractWriteStatus('cancelled'), 'cancelled');
-  assert.equal(deriveContractWriteStatus('completed'), 'completed');
-  assert.equal(deriveContractWriteStatus('discarded'), 'discarded');
+test('contract create/edit cannot reach a terminal state from client input', () => {
+  // discarded = /reject (contracts.close), cancelled = /cancel on an active
+  // contract, completed = financial settlement. None is a plain write.
+  assert.equal(deriveContractWriteStatus('cancelled'), 'draft');
+  assert.equal(deriveContractWriteStatus('completed'), 'draft');
+  assert.equal(deriveContractWriteStatus('discarded'), 'draft');
 });

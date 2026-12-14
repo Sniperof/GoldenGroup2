@@ -203,6 +203,38 @@ test('freezes source provenance and visit identity on visit-bound drafts', () =>
   }
 });
 
+test('accepts an unchanged offer link when pg returns the BIGINT offer id as a string', () => {
+  // source_task_offer_id is BIGINT; node-pg reads it as "15", while the form
+  // echoes it back as "15" or 15. Neither may look like a provenance change.
+  const existing = {
+    customerId: 48,
+    customerName: 'سامية خليفة',
+    sourceVisit: 'field_visit:38',
+    sourceVisitId: 38,
+    sourceOpenTaskId: 301,
+    sourceTaskOfferId: '15',
+    saleReferenceNumber: 'S260910105442OYNO',
+    saleOwnerId: 11,
+  };
+  for (const offerId of ['15', 15]) {
+    const bound = bindContractInputToExistingProvenance({
+      customerId: 48,
+      customerName: 'سامية خليفة',
+      sourceVisit: 'field_visit:38',
+      sourceOpenTaskId: 301,
+      sourceTaskOfferId: offerId,
+      saleReferenceNumber: 'S260910105442OYNO',
+      saleOwnerId: 11,
+    }, existing);
+    assert.equal(bound.sourceTaskOfferId, 15);
+  }
+  assert.throws(
+    () => bindContractInputToExistingProvenance({ sourceTaskOfferId: 16 }, existing),
+    (error: unknown) => error instanceof ContractCreationContextError
+      && error.code === 'CONTRACT_PROVENANCE_IMMUTABLE',
+  );
+});
+
 test('preserves missing legacy provenance without freezing unrelated manual draft fields', () => {
   const existing = {
     customerId: 901,
