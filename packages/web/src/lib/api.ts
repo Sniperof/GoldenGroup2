@@ -285,6 +285,8 @@ export interface PagedCandidatesParams {
   referralSheetId?: number;
   referralEntityId?: number;     // the referring entity (client id when referralType = Client)
   geoUnitId?: number;
+  /** Geo cascade subtree (CSV of geo-unit ids): the deepest selected level and everything under it. */
+  geoIds?: string;
   dateFrom?: string;             // YYYY-MM-DD
   dateTo?: string;               // YYYY-MM-DD (inclusive)
 }
