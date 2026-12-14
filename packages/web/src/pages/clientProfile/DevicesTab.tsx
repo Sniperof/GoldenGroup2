@@ -6,8 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, Cpu, ExternalLink, Plus, Save, MapPin } from '../../components/ui/icons';
-import Modal from '../../components/ui/Modal';
+import { Loader2, Cpu, ExternalLink, Plus } from '../../components/ui/icons';
 
 import { api } from '../../lib/api';
 import SmartTable, { type ColumnDef } from '../../components/SmartTable';
@@ -15,16 +14,8 @@ import { DeviceStatusBadge } from '../../components/devices/DeviceStatusBadge';
 import { WarrantyStatusBadge } from '../../components/devices/WarrantyStatusBadge';
 import { PossessionHolderChip } from '../../components/devices/PossessionHolderChip';
 import { PeriodicCommitmentCell } from '../../components/devices/PeriodicCommitmentBadge';
-import GeoSmartSearch, { type GeoSelection, deepestGeoId, isInstallationGeoSelected } from '../../components/GeoSmartSearch';
-import MapPicker from '../../components/MapPicker';
-import Select from '../../components/ui/Select';
-import Checkbox from '../../components/ui/Checkbox';
+import ExternalDeviceRegistration from '../../components/devices/ExternalDeviceRegistration';
 import { usePermissions } from '../../hooks/usePermissions';
-import ServiceAgreementForm, {
-  emptyServiceAgreementDraft,
-  serviceAgreementPayloadFromDraft,
-  type ServiceAgreementDraft,
-} from '../../components/devices/ServiceAgreementForm';
 import type { DevicePossessionEntry } from '@golden-crm/shared';
 
 interface Props {
@@ -46,196 +37,9 @@ const FILTERS: Filter[] = [
   { key: 'out_of_service', label: 'خارج الخدمة', test: s => s === 'out_of_service' },
 ];
 
-const EXTERNAL_DEVICE_STATUS_OPTIONS = [
-  { value: 'delivered', label: 'موجود وغير مركب' },
-  { value: 'installed', label: 'مركب وغير مشغل' },
-  { value: 'active', label: 'مركب ومشغل' },
-  { value: 'faulty', label: 'معطل/بحاجة صيانة' },
-];
-
 function fmt(d?: string | null) {
   if (!d) return '—';
   try { return new Date(d).toLocaleDateString('ar-SY'); } catch { return d; }
-}
-
-function ExternalDeviceModalV2({
-  deviceModelId,
-  deviceModels,
-  geoUnits,
-  geoSelection,
-  address,
-  mapPosition,
-  showMapPicker,
-  serial,
-  status,
-  notes,
-  createServiceAgreement,
-  serviceAgreement,
-  canCreateServiceAgreement,
-  error,
-  saving,
-  loadingOptions,
-  onDeviceModelChange,
-  onGeoSelectionChange,
-  onAddressChange,
-  onMapPositionChange,
-  onToggleMapPicker,
-  onSerialChange,
-  onStatusChange,
-  onNotesChange,
-  onCreateServiceAgreementChange,
-  onServiceAgreementChange,
-  onClose,
-  onSave,
-}: {
-  deviceModelId: string;
-  deviceModels: any[];
-  geoUnits: any[];
-  geoSelection: GeoSelection;
-  address: string;
-  mapPosition: [number, number] | null;
-  showMapPicker: boolean;
-  serial: string;
-  status: string;
-  notes: string;
-  createServiceAgreement: boolean;
-  serviceAgreement: ServiceAgreementDraft;
-  canCreateServiceAgreement: boolean;
-  error: string;
-  saving: boolean;
-  loadingOptions: boolean;
-  onDeviceModelChange: (value: string) => void;
-  onGeoSelectionChange: (value: GeoSelection) => void;
-  onAddressChange: (value: string) => void;
-  onMapPositionChange: (value: [number, number] | null) => void;
-  onToggleMapPicker: () => void;
-  onSerialChange: (value: string) => void;
-  onStatusChange: (value: string) => void;
-  onNotesChange: (value: string) => void;
-  onCreateServiceAgreementChange: (value: boolean) => void;
-  onServiceAgreementChange: (value: ServiceAgreementDraft) => void;
-  onClose: () => void;
-  onSave: () => void;
-}) {
-  return (
-    <Modal
-      isOpen
-      onClose={onClose}
-      size="xl"
-      title="اضافة جهاز خارجي"
-      footer={
-        <div className="w-full flex gap-3">
-          <button type="button" onClick={onClose} className="flex-1 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">الغاء</button>
-          <button type="button" onClick={onSave} disabled={saving || loadingOptions} className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60">
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            حفظ
-          </button>
-        </div>
-      }
-    >
-        <div className="space-y-4 px-5 py-5">
-          {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
-          <label className="block space-y-1.5">
-            <span className="text-sm font-bold text-slate-700">الجهاز</span>
-            <Select
-              value={deviceModelId}
-              onChange={onDeviceModelChange}
-              disabled={loadingOptions}
-              placeholder={loadingOptions ? 'جاري تحميل اجهزة الفرع...' : 'اختر جهازا من اجهزة الفرع'}
-              ariaLabel="جهاز الفرع"
-              className="w-full"
-              options={[{ value: '', label: loadingOptions ? 'جاري تحميل اجهزة الفرع...' : 'اختر جهازا من اجهزة الفرع' }, ...deviceModels.map(device => ({ value: String(device.id), label: device.nameAr || device.name || device.nameEn || `#${device.id}` }))]}
-            />
-          </label>
-          <label className="block space-y-1.5">
-            <span className="text-sm font-bold text-slate-700">الرقم التسلسلي (اختياري)</span>
-            <input value={serial} onChange={e => onSerialChange(e.target.value)} placeholder="يمكن استكماله لاحقاً" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-sky-500" dir="ltr" />
-          </label>
-          <label className="block space-y-1.5">
-            <span className="text-sm font-bold text-slate-700">حالة الجهاز الحالية</span>
-            <Select
-              value={status}
-              onChange={onStatusChange}
-              placeholder="اختر حالة الجهاز"
-              ariaLabel="حالة الجهاز الخارجي"
-              className="w-full"
-              options={[{ value: '', label: 'اختر حالة الجهاز' }, ...EXTERNAL_DEVICE_STATUS_OPTIONS]}
-            />
-          </label>
-          <GeoSmartSearch
-            geoUnits={geoUnits}
-            value={geoSelection}
-            onChange={onGeoSelectionChange}
-            label="عنوان التركيب"
-            required
-            minSelectableLevel={3}
-            placeholder="ابحث عن الحي..."
-            disabled={loadingOptions}
-          />
-          <label className="block space-y-1.5">
-            <span className="text-sm font-bold text-slate-700">العنوان التفصيلي</span>
-            <input value={address} onChange={e => onAddressChange(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-sky-500" />
-          </label>
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-                <MapPin className="h-3.5 w-3.5" />
-                <span>تحديد الموقع GPS</span>
-              </label>
-              <div className="flex items-center gap-3">
-                {mapPosition && (
-                  <span className="font-mono text-xs text-slate-400" dir="ltr">
-                    {mapPosition[0].toFixed(5)}, {mapPosition[1].toFixed(5)}
-                  </span>
-                )}
-                <button type="button" onClick={onToggleMapPicker} className="text-xs font-semibold text-sky-600 hover:text-sky-500">
-                  {showMapPicker ? 'اخفاء الخريطة' : 'اظهار الخريطة'}
-                </button>
-              </div>
-            </div>
-            {showMapPicker ? (
-              <MapPicker
-                position={mapPosition}
-                onLocationSelect={(lat, lng) => {
-                  if (lat === 0 && lng === 0) onMapPositionChange(null);
-                  else onMapPositionChange([lat, lng]);
-                }}
-              />
-            ) : (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-500">
-                الخريطة اختيارية، ويمكن فتحها لتثبيت موقع الجهاز بدقة.
-              </div>
-            )}
-          </div>
-          <label className="block space-y-1.5">
-            <span className="text-sm font-bold text-slate-700">ملاحظات</span>
-            <textarea value={notes} onChange={e => onNotesChange(e.target.value)} rows={3} className="w-full resize-none rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-sky-500" />
-          </label>
-
-          {canCreateServiceAgreement && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <Checkbox
-                checked={createServiceAgreement}
-                disabled={saving || loadingOptions}
-                onCheckedChange={onCreateServiceAgreementChange}
-                className="text-sm font-bold text-slate-700"
-              >
-                <span>إنشاء اتفاق خدمة لهذا الجهاز</span>
-              </Checkbox>
-              {createServiceAgreement && (
-                <div className="mt-4">
-                  <ServiceAgreementForm
-                    value={serviceAgreement}
-                    onChange={onServiceAgreementChange}
-                    disabled={saving || loadingOptions}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-    </Modal>
-  );
 }
 
 interface DeviceRow {
@@ -247,29 +51,13 @@ interface DeviceRow {
 export function DevicesTab({ client }: Props) {
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
-  const canCreateServiceAgreement = hasPermission('contracts.edit');
+  const canRegister = hasPermission('installed_devices.create_external');
   const canViewPossession = hasPermission('installed_devices.possession.view');
   const canViewPeriodicTracking = hasPermission('installed_devices.periodic_tracking.view');
   const [rows, setRows] = useState<DeviceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeFilter, setActiveFilter] = useState<string>('all');
   const [externalModalOpen, setExternalModalOpen] = useState(false);
-  const [externalDeviceModelId, setExternalDeviceModelId] = useState('');
-  const [externalSerial, setExternalSerial] = useState('');
-  const [externalStatus, setExternalStatus] = useState('');
-  const [externalGeoSelection, setExternalGeoSelection] = useState<GeoSelection>({ govId: '', regionId: '', subId: '', neighborhoodId: '' });
-  const [externalAddress, setExternalAddress] = useState('');
-  const [externalMapPosition, setExternalMapPosition] = useState<[number, number] | null>(null);
-  const [showExternalMapPicker, setShowExternalMapPicker] = useState(false);
-  const [externalNotes, setExternalNotes] = useState('');
-  const [createExternalServiceAgreement, setCreateExternalServiceAgreement] = useState(false);
-  const [externalServiceAgreement, setExternalServiceAgreement] = useState<ServiceAgreementDraft>(() => emptyServiceAgreementDraft());
-  const [savingExternal, setSavingExternal] = useState(false);
-  const [externalError, setExternalError] = useState('');
-  const [externalDeviceModels, setExternalDeviceModels] = useState<any[]>([]);
-  const [externalGeoUnits, setExternalGeoUnits] = useState<any[]>([]);
-  const [externalOptionsLoading, setExternalOptionsLoading] = useState(false);
-
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
@@ -304,94 +92,15 @@ export function DevicesTab({ client }: Props) {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
-  useEffect(() => {
-    if (!externalModalOpen || !client.branchId) return;
-    let cancelled = false;
-    setExternalOptionsLoading(true);
-    Promise.all([
-      api.deviceModels.list({ branchId: client.branchId, includeInactive: true }),
-      api.geoUnits.list(client.branchId),
-    ])
-      .then(([deviceModels, geoUnits]) => {
-        if (cancelled) return;
-        setExternalDeviceModels(deviceModels);
-        setExternalGeoUnits(geoUnits);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error('[DevicesTab] external options failed:', err);
-        setExternalDeviceModels([]);
-        setExternalGeoUnits([]);
-        setExternalError('تعذر تحميل اجهزة الفرع او العناوين المتاحة.');
-      })
-      .finally(() => {
-        if (!cancelled) setExternalOptionsLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [externalModalOpen, client.branchId]);
-
-  const resetExternalForm = () => {
-    setExternalDeviceModelId('');
-    setExternalSerial('');
-    setExternalStatus('');
-    setExternalGeoSelection({ govId: '', regionId: '', subId: '', neighborhoodId: '' });
-    setExternalAddress('');
-    setExternalMapPosition(null);
-    setShowExternalMapPicker(false);
-    setExternalNotes('');
-    setCreateExternalServiceAgreement(false);
-    setExternalServiceAgreement(emptyServiceAgreementDraft());
-    setExternalError('');
-  };
-
-  const saveExternalDevice = async () => {
-    const branchId = client.branchId ?? null;
-    if (!branchId) {
-      setExternalError('لا يمكن إضافة جهاز خارجي قبل تحديد فرع الزبون.');
-      return;
-    }
-    if (!externalDeviceModelId) {
-      setExternalError('اسم الجهاز الخارجي مطلوب.');
-      return;
-    }
-    if (!externalStatus) {
-      setExternalError('حالة الجهاز الحالية مطلوبة.');
-      return;
-    }
-    if (!externalGeoSelection.neighborhoodId) {
-      setExternalError('عنوان التركيب يجب ان يكون على مستوى الحي.');
-      return;
-    }
-    if (!externalAddress.trim()) {
-      setExternalError('العنوان التفصيلي للتركيب مطلوب.');
-      return;
-    }
-    setSavingExternal(true);
-    setExternalError('');
-    try {
-      await api.installedDevices.createExternal({
-        customerId: client.id,
-        deviceModelId: Number(externalDeviceModelId),
-        serialNumber: externalSerial.trim() || null,
-        status: externalStatus,
-        installationGeoUnitId: Number(deepestGeoId(externalGeoSelection)),
-        installationAddressText: externalAddress.trim(),
-        installationLat: externalMapPosition?.[0] ?? null,
-        installationLng: externalMapPosition?.[1] ?? null,
-        externalDeviceNotes: externalNotes.trim() || null,
-        serviceAgreement: createExternalServiceAgreement
-          ? serviceAgreementPayloadFromDraft(externalServiceAgreement)
-          : null,
-      });
-      setExternalModalOpen(false);
-      resetExternalForm();
-      await fetchData();
-    } catch (err: any) {
-      setExternalError(err?.message || 'تعذر إضافة الجهاز الخارجي.');
-    } finally {
-      setSavingExternal(false);
-    }
-  };
+  const registration = externalModalOpen && canRegister && (
+    <ExternalDeviceRegistration
+      key={client.id}
+      customerId={client.id}
+      devices={rows.map(row => row.device)}
+      onClose={() => setExternalModalOpen(false)}
+      onSaved={() => { setExternalModalOpen(false); void fetchData(); }}
+    />
+  );
 
   const filtered = useMemo(() => {
     const f = FILTERS.find(x => x.key === activeFilter) ?? FILTERS[0];
@@ -415,46 +124,15 @@ export function DevicesTab({ client }: Props) {
         <p className="text-xs text-slate-400 font-bold max-w-md">
           لم يقم هذا الزبون بشراء أي جهاز بعد، أو لم تُسلَّم الأجهزة الخاصة به.
         </p>
-        <button
+        {canRegister && (<button
           type="button"
-          onClick={() => { resetExternalForm(); setExternalModalOpen(true); }}
+          onClick={() => { setExternalModalOpen(true); }}
           className="mt-6 inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-500"
         >
           <Plus className="h-4 w-4" />
           إضافة جهاز خارجي
-        </button>
-        {externalModalOpen && (
-          <ExternalDeviceModalV2
-            deviceModelId={externalDeviceModelId}
-            deviceModels={externalDeviceModels}
-            geoUnits={externalGeoUnits}
-            geoSelection={externalGeoSelection}
-            address={externalAddress}
-            mapPosition={externalMapPosition}
-            showMapPicker={showExternalMapPicker}
-            serial={externalSerial}
-            status={externalStatus}
-            notes={externalNotes}
-            createServiceAgreement={createExternalServiceAgreement}
-            serviceAgreement={externalServiceAgreement}
-            canCreateServiceAgreement={canCreateServiceAgreement}
-            error={externalError}
-            saving={savingExternal}
-            loadingOptions={externalOptionsLoading}
-            onDeviceModelChange={setExternalDeviceModelId}
-            onGeoSelectionChange={setExternalGeoSelection}
-            onAddressChange={setExternalAddress}
-            onMapPositionChange={setExternalMapPosition}
-            onToggleMapPicker={() => setShowExternalMapPicker(prev => !prev)}
-            onSerialChange={setExternalSerial}
-            onStatusChange={setExternalStatus}
-            onNotesChange={setExternalNotes}
-            onCreateServiceAgreementChange={setCreateExternalServiceAgreement}
-            onServiceAgreementChange={setExternalServiceAgreement}
-            onClose={() => setExternalModalOpen(false)}
-            onSave={saveExternalDevice}
-          />
-        )}
+        </button>)}
+        {registration}
       </div>
     );
   }
@@ -509,14 +187,14 @@ export function DevicesTab({ client }: Props) {
   return (
     <div className="space-y-4 max-w-7xl">
       <div className="flex items-center justify-end gap-1 flex-wrap">
-        <button
+        {canRegister && (<button
           type="button"
-          onClick={() => { resetExternalForm(); setExternalModalOpen(true); }}
+          onClick={() => { setExternalModalOpen(true); }}
           className="ml-2 inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-500"
         >
           <Plus className="h-3.5 w-3.5" />
           جهاز خارجي
-        </button>
+        </button>)}
         {FILTERS.map(f => (
           <button
             key={f.key}
@@ -544,38 +222,7 @@ export function DevicesTab({ client }: Props) {
         emptyIcon={Cpu}
         emptyMessage="لا أجهزة تطابق الفلتر الحالي."
       />
-      {externalModalOpen && (
-        <ExternalDeviceModalV2
-          deviceModelId={externalDeviceModelId}
-          deviceModels={externalDeviceModels}
-          geoUnits={externalGeoUnits}
-          geoSelection={externalGeoSelection}
-          address={externalAddress}
-          mapPosition={externalMapPosition}
-          showMapPicker={showExternalMapPicker}
-          serial={externalSerial}
-          status={externalStatus}
-          notes={externalNotes}
-          createServiceAgreement={createExternalServiceAgreement}
-          serviceAgreement={externalServiceAgreement}
-          canCreateServiceAgreement={canCreateServiceAgreement}
-          error={externalError}
-          saving={savingExternal}
-          loadingOptions={externalOptionsLoading}
-          onDeviceModelChange={setExternalDeviceModelId}
-          onGeoSelectionChange={setExternalGeoSelection}
-          onAddressChange={setExternalAddress}
-          onMapPositionChange={setExternalMapPosition}
-          onToggleMapPicker={() => setShowExternalMapPicker(prev => !prev)}
-          onSerialChange={setExternalSerial}
-          onStatusChange={setExternalStatus}
-          onNotesChange={setExternalNotes}
-          onCreateServiceAgreementChange={setCreateExternalServiceAgreement}
-          onServiceAgreementChange={setExternalServiceAgreement}
-          onClose={() => setExternalModalOpen(false)}
-          onSave={saveExternalDevice}
-        />
-      )}
+      {registration}
     </div>
   );
 }

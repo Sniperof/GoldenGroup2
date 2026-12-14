@@ -46,6 +46,7 @@ interface RequestRow {
 }
 
 interface DeviceRow {
+  device_source: string;
   customer_id: number | null;
   contract_id: number | null;
   branch_id: number | null;
@@ -252,7 +253,7 @@ export async function linkBeneficiary(
     );
     if (deviceToValidate != null) {
       const deviceResult = await tx.client.query<DeviceRow>(
-        `SELECT customer_id, contract_id, branch_id, serial_number
+        `SELECT customer_id, contract_id, branch_id, serial_number, device_source
            FROM installed_devices
           WHERE id = $1
           FOR UPDATE`,
@@ -292,7 +293,8 @@ export async function linkBeneficiary(
         selectedDevice.contract_id == null ? null : Number(selectedDevice.contract_id)
       );
 
-      if (request.request_type === 'periodic_maintenance' || request.request_type === 'golden_warranty') {
+      if (['emergency_maintenance', 'periodic_maintenance', 'golden_warranty'].includes(request.request_type)) {
+        if (!linkedDeviceBranchId) return await fail('device_branch_required');
         const targetAccess = authorize(input.authContext, {
           permission,
           branchId: linkedDeviceBranchId,
@@ -330,23 +332,29 @@ export async function linkBeneficiary(
           SET beneficiary_client_id = $2,
               beneficiary_candidate_id = $3,
               requester_client_id = CASE
-                WHEN submission_type = 'apply' AND $2::bigint IS NOT NULL THEN $2
+                WHEN submission_type = 'apply' AND $2::integer IS NOT NULL THEN $2
                 ELSE requester_client_id
+              END,
+              device_source = CASE
+                WHEN request_type IN ('emergency_maintenance','periodic_maintenance') AND $4::integer IS NOT NULL
+                  THEN $8::varchar
+                ELSE device_source
               END,
               installed_device_id = $4,
               contract_id = $5,
               branch_id = CASE
-                WHEN request_type IN ('periodic_maintenance', 'golden_warranty') AND $4::bigint IS NOT NULL THEN $7
-                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::bigint IS NOT NULL THEN $6
+                WHEN request_type IN ('emergency_maintenance', 'periodic_maintenance', 'golden_warranty') AND $4::integer IS NOT NULL THEN $7
+                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::integer IS NOT NULL THEN $6
                 ELSE branch_id
               END,
               branch_resolution_status = CASE
-                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::bigint IS NOT NULL THEN 'resolved'
+                WHEN request_type = 'emergency_maintenance' AND $4::integer IS NOT NULL THEN 'resolved'
+                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::integer IS NOT NULL THEN 'resolved'
                 ELSE branch_resolution_status
               END,
               branch_resolution_reason = CASE
-                WHEN request_type IN ('periodic_maintenance', 'golden_warranty') AND $4::bigint IS NOT NULL THEN 'installed_device_branch'
-                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::bigint IS NOT NULL THEN 'beneficiary_client_branch'
+                WHEN request_type IN ('emergency_maintenance', 'periodic_maintenance', 'golden_warranty') AND $4::integer IS NOT NULL THEN 'installed_device_branch'
+                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::integer IS NOT NULL THEN 'beneficiary_client_branch'
                 ELSE branch_resolution_reason
               END,
               updated_at = NOW()
@@ -359,6 +367,7 @@ export async function linkBeneficiary(
         effectiveContractId,
         linkedClientBranchId,
         linkedDeviceBranchId,
+        selectedDevice?.device_source === 'external' ? 'external_device' : 'company_device',
       ],
     );
 
@@ -372,12 +381,14 @@ export async function linkBeneficiary(
       payload: eventType === 'linkage_changed'
         ? {
             old_target: {
+              branch_id: request.branch_id,
               beneficiary_client_id: request.beneficiary_client_id,
               beneficiary_candidate_id: request.beneficiary_candidate_id,
               installed_device_id: request.installed_device_id,
               contract_id: request.contract_id,
             },
             new_target: {
+              branch_id: linkedDeviceBranchId ?? linkedClientBranchId ?? request.branch_id,
               beneficiary_client_id: effectiveClientId,
               beneficiary_candidate_id: effectiveCandidateId,
               installed_device_id: effectiveDeviceId,

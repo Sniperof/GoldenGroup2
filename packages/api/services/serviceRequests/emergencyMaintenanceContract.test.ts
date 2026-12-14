@@ -26,7 +26,10 @@ test('handoff is scoped to the target task branch and exceptional split permissi
   const start = routeSource.indexOf("router.post('/:id/promote'");
   const section = routeSource.slice(start, start + 6_000);
   assert.match(section, /permission: 'open_tasks\.edit'/);
-  assert.match(section, /permission: 'installed_devices\.create_external'/);
+  assert.doesNotMatch(section, /permission: 'installed_devices\.create_external'/);
+  assert.match(section, /d.branch_id AS target_branch_id/);
+  assert.doesNotMatch(promoteSource, /INSERT INTO installed_devices/);
+  assert.match(promoteSource, /Number\(branchId\) !== input.authorizedBranchId/);
   assert.match(section, /permission: 'service_requests\.override_active_emergency'/);
   assert.match(section, /split_reason_required/);
 });

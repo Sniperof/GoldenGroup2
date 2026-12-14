@@ -5,8 +5,7 @@
 //   §SR-R004     promote prerequisites (beneficiary + installed_device_id +
 //                open_task within same tx + linked_open_task_id stored)
 //   §SR-AUTH-02  promote requires beneficiary link + installed_device_id
-//   §SR-AUTH-06  open_tasks.branch_id computed from beneficiary client
-//   §٠.١٣        external_device path: synthesize a lightweight installed_device
+//   Device registration is completed before handoff. The linked device owns the service branch.
 //   §EM-UNIQ-01  partial unique on open_tasks(device_id) for active emergency
 //   §EM-UNIQ-02  promote enforces merge OR split decision
 //   §EM-UNIQ-03  merge: existing open_task gets `additional_report_attached`
@@ -34,13 +33,6 @@ import {
   type ServiceResult,
 } from './_shared.js';
 import { persistOpenTaskSnapshots } from '../../routes/openTasks.js';
-import { labelDeviceChange } from '../deviceActivityContext.js';
-import {
-  DEVICE_SERIAL_CONFLICT_CODE,
-  DEVICE_SERIAL_CONFLICT_MESSAGE,
-  assertDeviceSerialAvailable,
-  isDeviceSerialUniqueViolation,
-} from '../deviceSerialIntegrity.js';
 
 export interface PromoteInput {
   serviceRequestId: number;
@@ -51,8 +43,7 @@ export interface PromoteInput {
   splitReason?: string | null;
   splitNote?: string | null;
   deviceLocationDecision?: 'registered_location_confirmed' | null;
-  /** For external_device: optional model id when admin can map it. */
-  externalDeviceModelId?: number | null;
+  authorizedBranchId: number;
 }
 
 export interface PromoteOutput {
@@ -86,22 +77,17 @@ export async function promote(
       beneficiary_client_id: number | null;
       beneficiary_candidate_id: number | null;
       contract_id: number | null;
-      device_source: 'company_device' | 'external_device' | null;
       installed_device_id: number | null;
-      external_device_name: string | null;
-      external_device_serial: string | null;
       problem_description: string;
       requested_action_type_id: number | null;
       service_address: Record<string, unknown> | null;
       priority: string | null;
       device_location_decision: string | null;
-      reported_device_model_id: number | null;
     }>(
       `SELECT id, status, channel, beneficiary_client_id, beneficiary_candidate_id,
-              contract_id, device_source, installed_device_id,
-              external_device_name, external_device_serial,
+              contract_id, installed_device_id,
               problem_description, requested_action_type_id,
-              service_address, priority, device_location_decision, reported_device_model_id
+              service_address, priority, device_location_decision
          FROM service_requests
         WHERE id = $1
         FOR UPDATE`,
@@ -136,46 +122,15 @@ export async function promote(
     }
     const clientId = sr.beneficiary_client_id;
 
-    // 3. Resolve installed_device_id — company path or external.
-    let installedDeviceId: number | null = sr.installed_device_id;
-    let externalDeviceCreated = false;
-
-    if (sr.device_source === 'external_device') {
-      const externalModelId = input.externalDeviceModelId ?? sr.reported_device_model_id;
-      if (externalModelId == null) {
-        await rollbackTx(tx);
-        return {
-          ok: false,
-          code: 'external_device_model_link_required',
-          message: 'Add the unique model in Device Management, then link that model before promotion.',
-        };
-      }
-      const created = await createLightweightInstalledDevice(
-        tx.client,
-        clientId,
-        sr.external_device_name,
-        sr.external_device_serial,
-        sr.service_address,
-        externalModelId,
-      );
-      if (created.ok !== true) {
-        await rollbackTx(tx);
-        return created as ServiceResult<PromoteOutput>;
-      }
-      installedDeviceId = created.data.id;
-      externalDeviceCreated = true;
-      // Persist back on the request so subsequent reads see the link.
-      await tx.client.query(
-        `UPDATE service_requests SET installed_device_id = $2 WHERE id = $1`,
-        [sr.id, installedDeviceId],
-      );
-    }
+    // Never synthesize a second device at handoff, even for legacy external requests.
+    const installedDeviceId = sr.installed_device_id;
+    const externalDeviceCreated = false;
     if (installedDeviceId == null) {
       await rollbackTx(tx);
       return {
         ok: false,
         code: 'installed_device_id_required',
-        message: 'SR-AUTH-02: company_device path requires installed_device_id linkage',
+        message: 'SR-AUTH-02: link an installed device before handoff',
       };
     }
 
@@ -283,19 +238,10 @@ export async function promote(
       ],
     );
 
-    // 4. SR-AUTH-06 — compute branch from client.
-    const { rows: branchRows } = await tx.client.query<{ branch_id: number | null }>(
-      `SELECT branch_id FROM clients WHERE id = $1`,
-      [clientId],
-    );
-    const branchId = branchRows[0]?.branch_id ?? null;
-    if (branchId == null) {
+    const branchId = device.branch_id;
+    if (!branchId || Number(branchId) !== input.authorizedBranchId) {
       await rollbackTx(tx);
-      return {
-        ok: false,
-        code: 'client_branch_required',
-        message: 'SR-AUTH-06: beneficiary client must have a branch_id',
-      };
+      return { ok: false, code: 'device_branch_changed' };
     }
 
     // 5. EM-UNIQ-01 — check for an active emergency on this device.
@@ -593,88 +539,5 @@ export async function mergeIntoExistingTask(
     throw err;
   } finally {
     tx.release();
-  }
-}
-
-// ============================================================
-// helpers
-// ============================================================
-
-async function createLightweightInstalledDevice(
-  db: PoolClient,
-  customerId: number,
-  externalDeviceName: string | null,
-  externalDeviceSerial: string | null,
-  serviceAddress: Record<string, unknown> | null,
-  modelId: number | null,
-): Promise<ServiceResult<{ id: number }>> {
-  // §٠.١٣ — synthesize installed_device for external. No contract, no warranty.
-  // Note: installed_devices.contract_id is NOT NULL in current schema. We need
-  // a sentinel "no-contract" path. For V1.0, we surface a clear error here and
-  // require the operator to either: (a) link an existing installed_device, or
-  // (b) the admin schema-evolution to allow NULL contract for external devices.
-  // The implementation plan acknowledges this in §٠.١٣ but the migration to
-  // relax contract_id NOT NULL is intentionally deferred.
-  if (!externalDeviceName || externalDeviceName.trim().length === 0) {
-    return { ok: false, code: 'external_device_name_required' };
-  }
-  // Probe NOT NULL constraint on contract_id.
-  // (Documented limitation — promoted as a known V1.0 gap.)
-  // Attempt INSERT and let DB reject if constraint forbids NULL.
-  try {
-    const serialNumber = await assertDeviceSerialAvailable(db, externalDeviceSerial);
-    const geoUnitId =
-      (serviceAddress?.['geo_unit_id'] as number | undefined) ?? null;
-    const addressText =
-      (serviceAddress?.['address_text'] as string | undefined) ??
-      (serviceAddress?.['text'] as string | undefined) ??
-      null;
-    await labelDeviceChange(db, 'service_request_promoted');
-    const { rows } = await db.query<{ id: number }>(
-      `INSERT INTO installed_devices (
-         contract_id, customer_id, branch_id, device_source,
-         device_model_id, device_model_name,
-         external_device_name, external_device_serial,
-         serial_number, status, installation_geo_unit_id, installation_address_text,
-         is_golden_warranty, warranty_months, warranty_visits
-       )
-       SELECT
-         NULL, c.id, c.branch_id, 'external',
-         $2, $3,
-         $3, $4,
-         $4, 'active', $5, $6,
-         false, NULL, NULL
-       FROM clients c
-       WHERE c.id = $1
-       RETURNING id`,
-      [
-        customerId,
-        modelId,
-        externalDeviceName,
-        serialNumber,
-        geoUnitId,
-        addressText,
-      ],
-    );
-    if (!rows[0]) return { ok: false, code: 'client_not_found' };
-    return { ok: true, data: { id: rows[0].id } };
-  } catch (err: unknown) {
-    if (isDeviceSerialUniqueViolation(err)) {
-      return {
-        ok: false,
-        code: DEVICE_SERIAL_CONFLICT_CODE,
-        message: DEVICE_SERIAL_CONFLICT_MESSAGE,
-      };
-    }
-    const pgErr = err as { code?: string; constraint?: string; message?: string };
-    if (pgErr?.code === '23502') {
-      return {
-        ok: false,
-        code: 'external_device_required_field_missing',
-        message:
-          '§٠.١٣ V1.0 gap: installed_devices.contract_id NOT NULL blocks external_device synthesis. Migration pending.',
-      };
-    }
-    throw err;
   }
 }

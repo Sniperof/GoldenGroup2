@@ -1907,6 +1907,11 @@ export const api = {
     deliverySuspensionHistory: (id: number) => request<any[]>(`/installed-devices/${id}/delivery-suspension-history`),
     suspendDelivery: (id: number, notes: string) => request<any>(`/installed-devices/${id}/suspend-delivery`, { method: 'POST', body: JSON.stringify({ notes }) }),
     resumeDelivery: (id: number, notes: string) => request<any>(`/installed-devices/${id}/resume-delivery`, { method: 'POST', body: JSON.stringify({ notes }) }),
+    externalOptions: (customerId: number) => request<{
+      registrationBranch: number;
+      branches: { id: number; name: string; canAddAgreement: boolean }[];
+      geoUnits: any[];
+    }>(`/installed-devices/external/options?customerId=${customerId}`),
     createExternal: (data: any) => request<any>('/installed-devices/external', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/installed-devices/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     createPeriodicMaintenance: (id: number, data: any) =>

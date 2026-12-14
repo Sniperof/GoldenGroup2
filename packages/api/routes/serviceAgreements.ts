@@ -62,14 +62,14 @@ function mapRow(r: any) {
   };
 }
 
-async function assertExternalDeviceLink(deviceId: number, customerId: number, branchId?: number | null) {
+async function assertExternalDeviceLink(deviceId: number, customerId: number, branchId?: number | null, db: Pick<import('pg').PoolClient, 'query'> = pool) {
   if (!Number.isInteger(deviceId) || deviceId <= 0) {
     return { ok: false as const, status: 400, error: 'installedDeviceId غير صالح' };
   }
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `SELECT id, customer_id, branch_id, device_source
        FROM installed_devices
-      WHERE id = $1`,
+      WHERE id = $1 FOR SHARE`,
     [deviceId],
   );
   const device = rows[0];
@@ -83,7 +83,7 @@ async function assertExternalDeviceLink(deviceId: number, customerId: number, br
   if (device.device_source !== 'external') {
     return { ok: false as const, status: 400, error: 'اتفاق الخدمة الدوري يربط بالأجهزة الخارجية فقط' };
   }
-  return { ok: true as const };
+  return { ok: true as const, branchId: Number(device.branch_id) };
 }
 
 // GET /api/service-agreements
@@ -135,9 +135,8 @@ router.post('/', requirePermission('contracts.edit'), async (req, res) => {
   if (!ALLOWED_STATUS.includes(status)) {
     return res.status(400).json({ error: `status غير صالح. القيم: ${ALLOWED_STATUS.join(', ')}` });
   }
-  if (installedDeviceId != null) {
-    const deviceCheck = await assertExternalDeviceLink(installedDeviceId, Number(b.customerId), b.branchId ?? null);
-    if (!deviceCheck.ok) return res.status(deviceCheck.status).json({ error: deviceCheck.error });
+  if (b.startDate && b.endDate && b.startDate > b.endDate) {
+    return res.status(400).json({ error: 'تاريخ انتهاء الاتفاق يسبق بدايته' });
   }
   // Payments taken at signing (optional).
   const initialPayments: any[] = [];
@@ -150,6 +149,19 @@ router.post('/', requirePermission('contracts.edit'), async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    let branchId = b.branchId ?? null;
+    if (installedDeviceId != null) {
+      const deviceCheck = await assertExternalDeviceLink(installedDeviceId, Number(b.customerId), branchId, client);
+      if (!deviceCheck.ok) {
+        await client.query('ROLLBACK');
+        return res.status(deviceCheck.status).json({ error: deviceCheck.error });
+      }
+      branchId = deviceCheck.branchId;
+      if (!branchId || !authorize(req.authContext!, { permission: 'contracts.edit', branchId, assignedUserId: null }).allowed) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'لا تملك صلاحية إنشاء اتفاق في فرع الجهاز' });
+      }
+    }
     const { rows } = await client.query(
     `INSERT INTO service_agreements (
        agreement_number, customer_id, customer_name, branch_id, installed_device_id, agreement_date,
@@ -164,7 +176,7 @@ router.post('/', requirePermission('contracts.edit'), async (req, res) => {
       b.agreementNumber ?? null,
       b.customerId,
       b.customerName,
-      b.branchId ?? null,
+      branchId,
       installedDeviceId,
       b.agreementDate,
       b.externalDeviceModelName ?? null,
@@ -188,6 +200,9 @@ router.post('/', requirePermission('contracts.edit'), async (req, res) => {
     res.status(201).json(mapRow(rows[0]));
   } catch (err) {
     await client.query('ROLLBACK');
+    if ((err as { constraint?: string }).constraint === 'uidx_service_agreements_active_device') {
+      return res.status(409).json({ error: 'يوجد اتفاق خدمة فعّال لهذا الجهاز' });
+    }
     console.error('[service-agreements] create error:', err);
     res.status(500).json({ error: 'فشل إنشاء اتفاقية الخدمة' });
   } finally {

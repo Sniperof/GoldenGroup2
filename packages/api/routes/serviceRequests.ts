@@ -1781,13 +1781,10 @@ router.post('/:id/promote', requireTypedPermission('decide'), blockIfEscalated, 
   const serviceRequestId = Number(req.params.id);
   const { rows: subjectRows } = await pool.query<{
     request_type: string;
-    device_source: string | null;
     target_branch_id: number | null;
   }>(
-    `SELECT sr.request_type, sr.device_source,
-            COALESCE(c.branch_id, d.branch_id, sr.branch_id) AS target_branch_id
+    `SELECT sr.request_type, d.branch_id AS target_branch_id
        FROM service_requests sr
-       LEFT JOIN clients c ON c.id = sr.beneficiary_client_id
        LEFT JOIN installed_devices d ON d.id = sr.installed_device_id
       WHERE sr.id = $1`,
     [serviceRequestId],
@@ -1810,19 +1807,6 @@ router.post('/:id/promote', requireTypedPermission('decide'), blockIfEscalated, 
       details: { reason: targetAccess.reason },
     });
   }
-  if (subject.device_source === 'external_device') {
-    const externalAccess = authorize(req.authContext!, {
-      permission: 'installed_devices.create_external',
-      branchId: Number(subject.target_branch_id),
-    });
-    if (!externalAccess.allowed) {
-      return sendErr(res, {
-        code: 'external_device_create_forbidden',
-        details: { reason: externalAccess.reason },
-      });
-    }
-  }
-
   const splitAuthorized = req.body?.splitAuthorized === true;
   const splitReason = typeof req.body?.splitReason === 'string' ? req.body.splitReason.trim() : '';
   if (splitAuthorized) {
@@ -1854,7 +1838,7 @@ router.post('/:id/promote', requireTypedPermission('decide'), blockIfEscalated, 
     deviceLocationDecision: req.body?.deviceLocationDecision === 'registered_location_confirmed'
       ? 'registered_location_confirmed'
       : null,
-    externalDeviceModelId: req.body.externalDeviceModelId ?? null,
+    authorizedBranchId: Number(subject.target_branch_id),
   });
   if (result.ok !== true) {
     if (result.code === 'merge_or_split_required') {

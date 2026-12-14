@@ -10,7 +10,7 @@ const migration = read('migrations/436_installed_device_serial_optional.sql');
 const installedDevicesRoute = read('packages/api/routes/installedDevices.ts');
 const contractsRoute = read('packages/api/routes/contracts.ts');
 const contractForm = read('packages/web/src/pages/contracts/ContractForm.tsx');
-const devicesTab = read('packages/web/src/pages/clientProfile/DevicesTab.tsx');
+const registrationForm = read('packages/web/src/components/devices/ExternalDeviceRegistration.tsx');
 
 test('migration keeps NULL allowed and uniqueness limited to non-empty serials', () => {
   assert.match(migration, /ALTER COLUMN serial_number DROP NOT NULL/);
@@ -28,8 +28,8 @@ test('web forms present the serial as optional and normalize an empty value to n
   assert.doesNotMatch(contractForm, /if \(!serialNumber\.trim\(\)\)/);
   assert.match(contractForm, /Field label="الرقم التسلسلي \(اختياري\)"/);
   assert.match(contractForm, /serialNumber: serialNumber\.trim\(\) \|\| null/);
-  assert.doesNotMatch(devicesTab, /setExternalError\('الرقم التسلسلي مطلوب\.'/);
-  assert.match(devicesTab, /serialNumber: externalSerial\.trim\(\) \|\| null/);
+  assert.doesNotMatch(registrationForm, /setExternalError\('الرقم التسلسلي مطلوب\.'/);
+  assert.match(registrationForm, /serialNumber: externalSerial\.trim\(\) \|\| null/);
 });
 
 test('missing-field projection no longer classifies an absent serial as incomplete', () => {

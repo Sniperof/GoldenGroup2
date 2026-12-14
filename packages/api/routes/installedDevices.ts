@@ -1,3 +1,4 @@
+import { beginRegistration, checkRegistrationScope, finishRegistration, RegistrationError } from '../services/externalDeviceRegistration.js';
 import { Router } from 'express';
 import { readRequestedBranchId, resolveBranchViewAny, sendBranchViewRefusal } from '../services/branchViewService.js';
 import pool from '../db.js';
@@ -9,7 +10,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
 import { taskCreatePermissionKey } from '@golden-crm/shared';
-import { assertGeoUnitInScope } from '../services/geoScopeService.js';
+import { assertGeoUnitInScope, listAllGeoUnits, resolveGeoScopeForBranch } from '../services/geoScopeService.js';
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { createManualPeriodicMaintenanceTask } from '../services/periodicMaintenanceTasks.js';
 import { loadPeriodicCommitmentLabels } from '../services/periodicCommitmentLabels.js';
@@ -294,6 +295,32 @@ router.get('/paged', requirePermission('installed_devices.view', 'clients.device
   }
 });
 
+// Aggregate only locations that can be used in the operator's service branches.
+router.get('/external/options', requirePermission('installed_devices.create_external'), async (req, res) => {
+  const ctx = req.authContext!;
+  const customerId = Number(req.query.customerId);
+  if (!Number.isSafeInteger(customerId) || customerId < 1) return res.sendStatus(400);
+  const { rows: [customer] } = await pool.query(
+    'SELECT branch_id FROM clients WHERE id=$1 AND deleted_at IS NULL', [customerId],
+  );
+  const registrationBranch = Number(customer?.branch_id);
+  if (!registrationBranch || !authorize(ctx, {
+    permission: 'installed_devices.create_external', branchId: registrationBranch, assignedUserId: null,
+  }).allowed) return res.status(403).json({ error: 'فرع الزبون غير متاح للتسجيل' });
+
+  const { rows } = await pool.query("SELECT id, name FROM branches WHERE status='active' ORDER BY name");
+  const branches = rows.filter(({ id }) =>
+    authorize(ctx, { permission: 'installed_devices.create_external', branchId: id, assignedUserId: null }).allowed
+    && ['geo_units.lookup', 'geo.view'].some(permission => authorize(ctx, { permission, branchId: id }).allowed)
+  ).map(({ id, name }) => ({
+    id, name, canAddAgreement: authorize(ctx, { permission: 'contracts.edit', branchId: id, assignedUserId: null }).allowed,
+  }));
+  const units = (await listAllGeoUnits()).filter(u => u.status === 'active');
+  const scopes = await Promise.all(branches.map(b => resolveGeoScopeForBranch(b.id, units)));
+  const geoUnits = units.filter(u => scopes.some(scope => scope.visibleGeoIds.has(u.id)));
+  res.json({ registrationBranch, branches, geoUnits });
+});
+
 // POST /api/installed-devices/external
 router.post('/external', requirePermission('installed_devices.create_external'), async (req, res, next) => {
   try {
@@ -325,7 +352,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       return res.status(400).json({ error: 'Device status is required and must be delivered, installed, active, or faulty' });
     }
     if (!Number.isInteger(installationGeoUnitId) || installationGeoUnitId <= 0) {
-      return res.status(400).json({ error: 'Installation neighborhood is required' });
+      return res.status(400).json({ error: INSTALLATION_GEO_LEVEL_ERROR });
     }
     if (!installationAddressText) {
       return res.status(400).json({ error: 'Installation address is required' });
@@ -343,18 +370,25 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       [customerId],
     );
     if (!clientRows[0]) return res.status(404).json({ error: 'Client not found' });
-    const branchId = Number(clientRows[0].branchId);
+    const registrationBranch = Number(clientRows[0].branchId);
+    const branchId = Number(req.body.serviceBranchId ?? registrationBranch);
     if (!Number.isInteger(branchId) || branchId <= 0) {
       return res.status(400).json({ error: 'Client registration branch is required' });
     }
 
-    const createAccess = authorize(authContext, { permission: 'installed_devices.create_external', branchId });
-    if (!createAccess.allowed) return res.status(403).json({ error: 'Forbidden' });
-    if (wantsServiceAgreement) {
-      const agreementAccess = authorize(authContext, { permission: 'contracts.edit', branchId });
-      if (!agreementAccess.allowed) {
-        return res.status(403).json({ error: 'إنشاء اتفاق الخدمة يحتاج صلاحية تعديل العقود ضمن فرع الزبون' });
-      }
+    if (!Number.isInteger(registrationBranch) || registrationBranch <= 0) {
+      return res.status(400).json({ error: 'فرع تسجيل الزبون مطلوب' });
+    }
+    const requestId = req.body.serviceRequestId == null ? null : Number(req.body.serviceRequestId);
+    if (requestId !== null && (!Number.isSafeInteger(requestId) || requestId <= 0)) {
+      return res.status(400).json({ error: 'معرّف الطلب غير صالح' });
+    }
+    const key = req.body.submissionKey == null ? null : String(req.body.submissionKey).trim().toLowerCase();
+    if (key === '' || (requestId && !key)) return res.status(400).json({ error: 'معرّف الحفظ مطلوب' });
+    checkRegistrationScope(authContext, registrationBranch, branchId, wantsServiceAgreement);
+    if (wantsServiceAgreement && serviceAgreement.startDate && serviceAgreement.endDate &&
+        serviceAgreement.startDate > serviceAgreement.endDate) {
+      return res.status(400).json({ error: 'تاريخ انتهاء الاتفاق يسبق بدايته' });
     }
     const agreementDate = wantsServiceAgreement
       ? String(serviceAgreement.agreementDate ?? serviceAgreement.agreement_date ?? '').trim() || new Date().toISOString().slice(0, 10)
@@ -378,7 +412,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     const deviceCheck = await assertDeviceModelInScope(authContext, deviceModelId, branchId);
     if (!deviceCheck.allowed) {
       return res.status(403).json({
-        error: 'Device model is outside the client branch scope',
+        error: 'الطراز خارج نطاق فرع الخدمة',
         code: deviceCheck.reason,
       });
     }
@@ -398,17 +432,20 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       [deviceModelId, branchId],
     );
     if (!branchDeviceRows[0]) {
-      return res.status(400).json({ error: 'Device model is not available for the client branch' });
+      return res.status(400).json({ error: 'الطراز غير متاح لفرع الخدمة' });
     }
 
+    if (!['geo_units.lookup', 'geo.view'].some(permission => authorize(authContext, { permission, branchId }).allowed)) {
+      return res.status(403).json({ error: 'لا تملك صلاحية اختيار الموقع في فرع الخدمة.' });
+    }
     const geoCheck = await assertGeoUnitInScope(authContext, installationGeoUnitId, 'geo_units.lookup', branchId);
     if (!geoCheck.allowed) {
       return res.status(403).json({
-        error: 'Installation address is outside the client branch coverage',
+        error: 'عنوان التركيب خارج تغطية فرع الخدمة',
         code: geoCheck.reason,
       });
     }
-    const { rows: geoRows } = await pool.query('SELECT level FROM geo_units WHERE id = $1', [installationGeoUnitId]);
+    const { rows: geoRows } = await pool.query("SELECT level FROM geo_units WHERE id = $1 AND status = 'active'", [installationGeoUnitId]);
     if (!geoRows[0] || !isInstallationGeoLevel(geoRows[0].level)) {
       return res.status(400).json({
         error: INSTALLATION_GEO_LEVEL_ERROR,
@@ -420,6 +457,13 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      const attempt = await beginRegistration(db, authContext, {
+        customerId, registrationBranch, branchId, geoId: installationGeoUnitId, requestId, key, body: req.body,
+      });
+      if (attempt.replay != null) {
+        await db.query('COMMIT');
+        return res.json({ ok: true, id: attempt.replay, replayed: true });
+      }
       await labelDeviceChange(db, 'external_device_created');
 
       await assertDeviceSerialAvailable(db, serialNumber);
@@ -514,6 +558,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
         await syncServiceAgreementMovements(db, Number(agreementRows[0].id), authContext.userId ?? null);
       }
 
+      await finishRegistration(db, authContext, deviceId, requestId, key, attempt.hash);
       await db.query('COMMIT');
       res.status(201).json({ ok: true, id: deviceId });
     } catch (err) {
@@ -527,6 +572,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       db.release();
     }
   } catch (err) {
+    if (err instanceof RegistrationError) return res.status(err.status).json({ error: err.message, code: err.code });
     const conflict = deviceSerialConflictPayload(err);
     if (conflict) return res.status(409).json(conflict);
     next(err);
