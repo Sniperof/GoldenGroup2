@@ -281,15 +281,19 @@ export function bindContractInputToVisitContext(
   };
 }
 
+// Ids come straight from pg rows: a BIGINT column (source_task_offer_id) is
+// returned as a string, so stored ids are normalized before any comparison.
+type StoredId = number | string | null;
+
 export interface ExistingContractProvenance {
-  customerId: number | null;
+  customerId: StoredId;
   customerName: string | null;
   sourceVisit: string | null;
-  sourceVisitId: number | null;
-  sourceOpenTaskId: number | null;
-  sourceTaskOfferId: number | null;
+  sourceVisitId: StoredId;
+  sourceOpenTaskId: StoredId;
+  sourceTaskOfferId: StoredId;
   saleReferenceNumber: string | null;
-  saleOwnerId: number | null;
+  saleOwnerId: StoredId;
 }
 
 /**
@@ -304,8 +308,16 @@ export interface ExistingContractProvenance {
  */
 export function bindContractInputToExistingProvenance(
   input: Record<string, any>,
-  existing: ExistingContractProvenance,
+  stored: ExistingContractProvenance,
 ): Record<string, any> {
+  const existing = {
+    ...stored,
+    customerId: toPositiveInteger(stored.customerId),
+    sourceVisitId: toPositiveInteger(stored.sourceVisitId),
+    sourceOpenTaskId: toPositiveInteger(stored.sourceOpenTaskId),
+    sourceTaskOfferId: toPositiveInteger(stored.sourceTaskOfferId),
+    saleOwnerId: toPositiveInteger(stored.saleOwnerId),
+  };
   assertImmutableNullableId(input, ['sourceVisitId', 'source_visit_id'], existing.sourceVisitId);
   assertImmutableNullableId(input, ['sourceOpenTaskId', 'source_open_task_id'], existing.sourceOpenTaskId);
   assertImmutableNullableId(input, ['sourceTaskOfferId', 'source_task_offer_id'], existing.sourceTaskOfferId);

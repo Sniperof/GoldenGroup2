@@ -1620,8 +1620,8 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
  */
 router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
   const authContext = req.authContext!;
-  // DEC-CT-15: we need the previous status to detect the draft→active transition
-  // and trigger the auto-freeze of the legal copy.
+  // Pre-read for validation only. The draft check is repeated under a row lock
+  // inside the write transaction, so a concurrent /approve cannot be overwritten.
   const { rows: existing } = await pool.query(
     `SELECT c.branch_id, c.status AS "prevStatus", c.device_model_id AS "deviceModelId",
             c.customer_id AS "customerId", c.customer_name AS "customerName",
@@ -1660,6 +1660,38 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
     }
     throw error;
   }
+
+  // Manual drafts: the buyer is never taken on trust from the body, as in
+  // POST /contracts. A changed customer is re-resolved through the same
+  // branch/assignment scope as the picker; an unchanged one keeps the stored
+  // name. (Visit-bound drafts are already frozen by the provenance binding.)
+  if (existing[0].sourceVisitId == null) {
+    const requestedCustomerId = Number(c.customerId);
+    if (requestedCustomerId === Number(existing[0].customerId)) {
+      c.customerId = existing[0].customerId;
+      c.customerName = existing[0].customerName;
+    } else {
+      if (!Number.isInteger(requestedCustomerId) || requestedCustomerId <= 0) {
+        return res.status(400).json({ error: 'يجب اختيار زبون صالح', code: 'INVALID_CUSTOMER_ID' });
+      }
+      try {
+        const customer = await loadContractCustomerContext(
+          pool,
+          authContext,
+          Number(existing[0].branch_id),
+          requestedCustomerId,
+        );
+        c.customerId = customer.id;
+        c.customerName = customer.name;
+      } catch (error) {
+        if (error instanceof ContractCustomerLookupError) {
+          return res.status(error.status).json({ error: error.message, code: error.code });
+        }
+        throw error;
+      }
+    }
+  }
+
   const tradeinDetails = normalizeContractTradeinDetails(
     c.saleType,
     c.oldContractNumber,
@@ -1695,7 +1727,7 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
   // Visit provenance fixes the sale owner at creation. Manual contracts retain
   // the established rule: editable in draft, frozen once they leave draft.
   const requestedSaleOwnerId = c.saleOwnerId ? Number(c.saleOwnerId) : null;
-  const saleOwnerFrozen = prevStatus !== 'draft' || existing[0].sourceVisitId != null;
+  const saleOwnerFrozen = existing[0].sourceVisitId != null;
   if (!saleOwnerFrozen) {
     const currentUserEmployeeId = (req as any).user?.employeeId ?? null;
     if (!canAssignSaleOwner(authContext, existing[0].branch_id, currentUserEmployeeId, requestedSaleOwnerId)) {
@@ -1781,6 +1813,19 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
   const pgClient = await pool.connect();
   try {
     await pgClient.query('BEGIN');
+    // Same lock as /approve and /reject: re-check the draft state under it.
+    const { rows: locked } = await pgClient.query(
+      'SELECT status FROM contracts WHERE id = $1 FOR UPDATE',
+      [req.params.id],
+    );
+    if (locked[0]?.status !== 'draft') {
+      await pgClient.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'لا يمكن تعديل عقد بعد اعتماده',
+        code: 'contract_not_editable_after_approval',
+        status: locked[0]?.status ?? null,
+      });
+    }
     await syncClientLegalIdentity(pgClient, c.customerId, {
       fatherName: c.fatherName,
       nationalId: c.nationalId ?? c.buyerNationalId,
