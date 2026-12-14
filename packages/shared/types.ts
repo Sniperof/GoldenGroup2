@@ -1459,6 +1459,22 @@ export interface CallLog {
     taskListItemId?: string;
 }
 
+/** DEC-034 D1 — the rest of what POST /telemarketing/call-logs writes in its one transaction. */
+export interface CallLogRequestExtras {
+    contactId?: string | null;
+    /** D4: the fixed channel list; the server derives communicationMethod from it. */
+    communicationChannel?: 'cellular_call' | 'cellular_text' | 'whatsapp_call' | 'whatsapp_text' | null;
+    answeredBy?: string | null;
+    status?: 'pending' | 'completed';
+    callDate?: string | null;
+    /** Status written to the chosen number only (not-reached outcomes). */
+    phoneStatusUpdate?: string | null;
+    /** D2: follow-up outcomes — mandatory reason and the chosen tasks (at least one). */
+    followUp?: { reasonId: number; taskIds: number[]; dueDate?: string; priority?: 'high' | 'medium' | 'low' } | null;
+    /** The client's call log was already written (service request with call context). */
+    customerCallRecorded?: boolean;
+}
+
 export interface Appointment {
     id: string;
     entityType: 'candidate' | 'client';

@@ -472,6 +472,22 @@ export const CLOSES_TARGET_OUTCOMES: TelemarketingOutcomeCode[] = (
 // Historical rows keep their original code in the DB; only the normalised
 // value is used for in-flight logic. DEC-006 D39 added 4 new mappings.
 
+/**
+ * Outcomes that put tasks on follow-up (DEC-006 D39 legacy codes included).
+ * DEC-034 D2: on a call list they act on the tasks the telemarketer picks; the
+ * reason (customer_followup_reasons) is mandatory on every path.
+ */
+export const FOLLOW_UP_OUTCOME_CODES: readonly TelemarketingOutcomeCode[] = [
+  'currently_busy',
+  'customer_requested_followup',
+  'other_company_callback',
+  'seen_offer_callback',
+];
+
+export function isFollowUpOutcomeCode(code: string): boolean {
+  return (FOLLOW_UP_OUTCOME_CODES as readonly string[]).includes(code);
+}
+
 export function normaliseOutcomeCode(code: string): TelemarketingOutcomeCode {
   // Legacy DEC-003 codes
   if (code === 'rejected') return 'not_interested';

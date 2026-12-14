@@ -2197,7 +2197,8 @@ export const api = {
       contactId?: string | null;
       contactNumber?: string | null;
       contactLabel?: string | null;
-      communicationMethod?: string | null;
+      /** DEC-034 D4: the fixed channel list; the server derives the reports' method. */
+      communicationChannel?: string | null;
       notes?: string | null;
     }) =>
       request<{

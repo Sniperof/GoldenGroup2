@@ -39,7 +39,7 @@ import DataTable from '../components/ui/DataTable';
 import DatePicker from '../components/ui/DatePicker';
 import type { Contract, Visit, TaskListItem, Appointment, CustomerOwnership, ContactEntry, Client, Candidate } from '../lib/types';
 import type { TelemarketingOutcomeCode, GeoUnit } from '@golden-crm/shared';
-import { OUTCOME_MAP, getOutcomeMeta, normaliseOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY } from '@golden-crm/shared';
+import { OUTCOME_MAP, getOutcomeMeta, normaliseOutcomeCode } from '@golden-crm/shared';
 import { buildGeoHierarchyLabel } from '../utils/addressUtils';
 import { getEntityContacts } from '../lib/contactUtils';
 import { useAuthStore } from '../hooks/useAuthStore';
@@ -800,7 +800,6 @@ export default function TelemarketerWorkspace() {
         contactNumber: string | null;
         contactLabel: string | null;
         notes: string;
-        communicationMethod: 'phone' | 'cellular_text' | 'whatsapp_text' | 'whatsapp_voice';
         extras?: SaveExtras;
     } | null>(null);
     // Pre-selected contact — set when user picks a number in the contact picker
@@ -1164,13 +1163,6 @@ export default function TelemarketerWorkspace() {
         const entityContacts = getEntityContacts(entityDetails as any);
         const selectedContact = entityContacts.find(c => c.id === contactId) || entityContacts[0];
 
-        let communicationMethod: 'phone' | 'cellular_text' | 'whatsapp_text' | 'whatsapp_voice' | undefined;
-        const ch = extras?.communicationChannel;
-        if (ch === 'whatsapp_text') communicationMethod = 'whatsapp_text';
-        else if (ch === 'whatsapp_call') communicationMethod = 'whatsapp_voice';
-        else if (ch === 'cellular_text') communicationMethod = 'cellular_text';
-        else communicationMethod = 'phone';
-
         if (outcome === 'service_request'
             && (extras?.serviceTaskType === 'emergency_maintenance'
                 || extras?.serviceTaskType === 'periodic_maintenance'
@@ -1183,7 +1175,6 @@ export default function TelemarketerWorkspace() {
                 contactNumber: selectedContact?.number ?? null,
                 contactLabel: selectedContact?.label ?? null,
                 notes,
-                communicationMethod,
                 extras,
             });
             setIsOutcomeModalOpen(false);
@@ -1206,7 +1197,7 @@ export default function TelemarketerWorkspace() {
                     contactId: selectedContact?.id ?? null,
                     contactNumber: selectedContact?.number ?? null,
                     contactLabel: selectedContact?.label ?? null,
-                    communicationMethod: communicationMethod ?? null,
+                    communicationChannel: extras?.communicationChannel ?? null,
                     notes: notes || null,
                 });
             } catch (err: any) {
@@ -1222,7 +1213,9 @@ export default function TelemarketerWorkspace() {
             return;
         }
 
-        // Log the call — failure is surfaced to the user rather than swallowed.
+        // DEC-034 D1: one request. The server writes both call tables, the task
+        // links, the chosen number's status, the follow-up on the chosen tasks (D2)
+        // and the card status in one transaction; any failure is shown here.
         setCallLogSaveError(null);
         let bookingCallLogId: string | null = null;
         try {
@@ -1233,72 +1226,21 @@ export default function TelemarketerWorkspace() {
                 taskListItemId: selectedCustomer.primaryItem.id,
                 teamKey: selectedTeamKey,
                 outcome,
+                contactId: selectedContact?.id ?? null,
                 contactLabel: selectedContact?.label,
                 contactNumber: selectedContact?.number,
                 notes,
-                communicationMethod,
+                communicationChannel: extras?.communicationChannel ?? 'cellular_call',
+                answeredBy: extras?.answeredBy ?? null,
+                status: extras?.status ?? 'completed',
+                callDate: toCallInstant(extras?.callDateTime),
+                phoneStatusUpdate: meta.requiresPhoneStatusUpdate ? extras?.phoneStatusUpdate ?? null : null,
+                followUp: extras?.followUp ?? null,
             });
             bookingCallLogId = savedCallLog.id;
         } catch (err: any) {
             if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
-            throw new Error('فشل حفظ سجل الاتصال — تحقق من الاتصال وحاول مجدداً');
-        }
-
-        // Also save to customer_call_logs for client entities.
-        if (selectedCustomer.entityType === 'client' && entityDetails?.id) {
-            await api.customerCalls.create(entityDetails.id, {
-                contactId: selectedContact?.id || null,
-                contactNumber: selectedContact?.number || null,
-                contactLabel: selectedContact?.label || null,
-                outcome,
-                notes: notes || null,
-                sourceType: 'telemarketing_task',
-                sourceId: selectedCustomer.primaryItem.id,
-                taskId: selectedCustomer.primaryItem.openTaskId ?? null,
-                taskListId: activeTaskList.id,
-                taskListItemId: selectedCustomer.primaryItem.id,
-                answeredBy: extras?.answeredBy ?? null,
-                communicationChannel: extras?.communicationChannel ?? null,
-                status: extras?.status ?? 'completed',
-                callDate: toCallInstant(extras?.callDateTime),
-                actionLog: {},
-            }).catch(() => {});
-        }
-
-        // Apply phone status update to the selected contact (for not_reached outcomes)
-        if (
-            meta.requiresPhoneStatusUpdate &&
-            extras?.phoneStatusUpdate &&
-            selectedContact?.id &&
-            selectedCustomer.entityType === 'client' &&
-            entityDetails?.contacts
-        ) {
-            const newContactStatus = PHONE_STATUS_TO_CONTACT_ENTRY[extras.phoneStatusUpdate] as ContactEntry['status'];
-            if (newContactStatus) {
-                const updatedContacts = (entityDetails.contacts as ContactEntry[]).map(c =>
-                    c.id === selectedContact.id ? { ...c, status: newContactStatus } : c
-                );
-                await updateWorkspaceClient(selectedCustomer.entityId, { contacts: updatedContacts }).catch(() => {});
-            }
-        }
-
-        // Follow-up outcomes: set expected date, priority, and structured waiting reason
-        // DEC-006 D39: customer_requested_followup replaces other_company_callback + seen_offer_callback.
-        // The two legacy codes are retained in the list so historical records still update correctly.
-        const isFollowUpOc = ['currently_busy', 'customer_requested_followup', 'other_company_callback', 'seen_offer_callback'].includes(outcome);
-        if (isFollowUpOc && selectedCustomer.entityType === 'client') {
-            const taskUpdate: Record<string, any> = { status: 'needs_follow_up' };
-            if (extras?.followUpDueDate) taskUpdate.expectedDate = extras.followUpDueDate;
-            if (extras?.followUpPriority) taskUpdate.priority = extras.followUpPriority;
-            if (extras?.rescheduleReason) {
-                taskUpdate.waitingReasonText = extras.rescheduleReason;
-                taskUpdate.notes = `متابعة — ${extras.rescheduleReason}`;
-            }
-            await Promise.all(
-                selectedCustomer.openTasks
-                    .filter(ot => ot.openTaskId != null)
-                    .map(ot => api.openTasks.update(ot.openTaskId!, taskUpdate).catch(() => {}))
-            );
+            throw new Error(actionErrorMessage(err, 'فشل حفظ سجل الاتصال — تحقق من الاتصال وحاول مجدداً'));
         }
 
         // ── Inline appointment booking — atomic: no separate modal ──────────────
@@ -1376,12 +1318,10 @@ export default function TelemarketerWorkspace() {
         }
 
         // ── Normal flow for all other outcomes ────────────────────────────────────
+        // The server already set the card status (D1); reload to show it.
         const newStatus = meta.itemStatusAfterSave;
-        await Promise.all(selectedCustomer.allItems.map(item =>
-            updateTaskListItemStatus(activeTaskList.id, item.id, newStatus, outcome)
-        ));
-
         setIsOutcomeModalOpen(false);
+        await loadData(date, appointmentDate);
 
         if (extras?.rejectScheduling) {
             setManualCloseReason(extras.rejectionReason ?? '');
@@ -2507,12 +2447,15 @@ export default function TelemarketerWorkspace() {
                 onClose={() => { setIsMessageReplyOpen(false); setMessageReplyContactId(''); }}
                 logId=""
                 canBook={canBook}
-                onSave={async (outcome, notes) => {
-                    setIsMessageReplyOpen(false);
+                tasks={selectedCustomer?.openTasks ?? []}
+                onSave={async (outcome, notes, reasons) => {
                     await handleSaveOutcome(messageReplyContactId, outcome, notes, {
                         communicationChannel: 'cellular_call',
                         status: 'completed',
+                        followUp: reasons?.followUp,
+                        refusal: reasons?.refusal,
                     });
+                    setIsMessageReplyOpen(false);
                     setMessageReplyContactId('');
                 }}
             />
@@ -2700,16 +2643,10 @@ export default function TelemarketerWorkspace() {
                                 contactLabel: pending.contactLabel ?? undefined,
                                 contactNumber: pending.contactNumber ?? undefined,
                                 notes: pending.notes,
-                                communicationMethod: pending.communicationMethod,
+                                communicationChannel: pending.extras?.communicationChannel ?? 'cellular_call',
+                                // The service request wrote the client's call log with its call context.
+                                customerCallRecorded: true,
                             });
-                            await Promise.all(selectedCustomer.allItems.map(item =>
-                                updateTaskListItemStatus(
-                                    activeTaskList.id,
-                                    item.id,
-                                    OUTCOME_MAP.service_request.itemStatusAfterSave,
-                                    'service_request',
-                                )
-                            ));
                             await loadData(date, appointmentDate);
                         } catch {
                             setCallLogSaveError('تم إنشاء طلب الصيانة، لكن تعذر تحديث سجل قائمة اتصالات التيلماركتر.');

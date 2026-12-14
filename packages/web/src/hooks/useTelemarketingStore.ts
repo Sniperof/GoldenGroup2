@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { TaskList, TaskListItem, Appointment, CallLog } from '../lib/types';
+import { TaskList, TaskListItem, Appointment, CallLog, CallLogRequestExtras } from '../lib/types';
 import type { TelemarketingOutcomeCode } from '@golden-crm/shared';
 import type { SelectedTaskEntry } from '../components/telemarketing/AppointmentSchedulerModal';
 import { api } from '../lib/api';
@@ -27,7 +27,8 @@ interface TelemarketingStore {
     callLogs: CallLog[];
     availableTeams: Array<{ key: string; label: string; type: 'team' | 'solo'; count: number }>;
     loadData: (date?: string, appointmentDate?: string) => Promise<void>;
-    addCallLog: (log: Omit<CallLog, 'id' | 'timestamp'>) => Promise<CallLog>;
+    /** DEC-034 D1: one request writes the call and everything it leaves behind. */
+    addCallLog: (log: Omit<CallLog, 'id' | 'timestamp'> & CallLogRequestExtras) => Promise<CallLog>;
     addAppointment: (appointment: Omit<Appointment, 'id' | 'createdAt'>, selectedTaskEntries?: SelectedTaskEntry[], contactContext?: VisitBookingContactContext) => Promise<void>;
     addDirectAppointment: (appointment: Omit<Appointment, 'id' | 'createdAt'>, selectedTaskEntries: SelectedTaskEntry[]) => Promise<void>;
     updateTaskListItemStatus: (taskListId: string, itemId: string, status: TaskListItem['status'], outcome?: TelemarketingOutcomeCode) => Promise<void>;

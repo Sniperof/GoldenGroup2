@@ -4346,7 +4346,12 @@ router.patch('/:id', requirePermission('open_tasks.edit'), async (req, res) => {
     // If client sent waitingReasonText but no waitingReasonId, try to resolve the ID from system_lists
     if (req.body.waitingReasonText && req.body.waitingReasonId === undefined) {
       const { rows: reasonRows } = await pool.query(
-        `SELECT id FROM system_lists WHERE category = 'telemarketing_reschedule_reason' AND value = $1 AND is_active = TRUE LIMIT 1`,
+        // The approved follow-up list first (2026-12-14); the old list for older texts.
+        `SELECT id FROM system_lists
+          WHERE category IN ('customer_followup_reasons', 'telemarketing_reschedule_reason')
+            AND value = $1 AND is_active = TRUE
+          ORDER BY (category = 'customer_followup_reasons') DESC, id
+          LIMIT 1`,
         [req.body.waitingReasonText],
       );
       if (reasonRows.length > 0) {
