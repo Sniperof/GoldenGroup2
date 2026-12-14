@@ -144,7 +144,7 @@ export async function promote(
     }
 
     const branchId = device.branch_id;
-    if (!branchId || !canDecideMaintenance(input.authContext, sr, branchId, input.existingOpenTaskId != null)) {
+    if (!branchId || !canDecideMaintenance(input.authContext, sr, branchId)) {
       await rollbackTx(tx);
       return { ok: false, code: 'forbidden' };
     }

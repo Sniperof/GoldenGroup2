@@ -223,19 +223,54 @@ test('external registration and request linkage are atomic and replay safe', {
   const competing = await Promise.all([handoff(21),handoff(22)]);
   assert.deepEqual(competing.map(r=>r.code).sort(),[200,409],JSON.stringify(competing));
   const task = competing.find(r=>r.code===200)!.result.newOpenTaskId;
-  const merge = (id:number,role='reviewer')=>post('service-requests/'+id+'/merge',{...decision,existingOpenTaskId:task},role);
+  roles.decider = context();
+  roles.decider.grants = [{ permission: 'service_requests.decide', scope: 'GLOBAL' }];
+  roles.localDecider = context();
+  roles.localDecider.grants = [{ permission: 'service_requests.decide', scope: 'BRANCH' }];
+  const merge = (id: number, role = 'decider', target = task) =>
+    post('service-requests/'+id+'/merge', { ...decision, existingOpenTaskId: target }, role);
   await db.query("UPDATE open_tasks SET status='in_scheduling'");
   assert.equal((await merge(23,'branch')).code,403);
+  assert.equal((await merge(23,'missing')).code,403);
+  assert.equal((await merge(23,'localDecider')).code,403);
+  assert.equal((await merge(23,'decider',Number(task)+99)).result.error,'existing_task_not_active');
+  await db.query('UPDATE open_tasks SET branch_id=1');
+  assert.equal((await merge(23)).result.error,'task_subject_changed');
+  await db.query('UPDATE open_tasks SET branch_id=2, client_id=99');
+  assert.equal((await merge(23)).result.error,'task_subject_changed');
+  await db.query('UPDATE open_tasks SET client_id=10');
+  assert.equal((await db.query('SELECT status FROM service_requests WHERE id=23')).rows[0].status,'in_review');
   assert.equal((await merge(23)).code,200);
   assert.equal((await db.query('SELECT * FROM service_request_problems WHERE open_task_id IS NOT NULL')).rowCount,2);
   assert.equal((await db.query("SELECT * FROM open_tasks WHERE status='in_scheduling' AND branch_id=2")).rowCount,1);
-  await db.query("INSERT INTO field_visits VALUES (1,'in_progress'); INSERT INTO visit_tasks VALUES(1,1,1,'scheduled')");
+  // Attach the still-pending report from the race to an already planned visit.
+  const pendingId = competing[0].code === 409 ? 21 : 22;
+  await db.query(`
+    ALTER TABLE open_tasks ADD assigned_team_key text, ADD assigned_for_date date, ADD assigned_scope_id int;
+    ALTER TABLE field_visits ADD scheduled_date date, ADD scheduled_time text, ADD team_snapshot jsonb;
+    UPDATE open_tasks SET status='scheduled', assigned_team_key='crew-7', assigned_for_date='2026-12-19', assigned_scope_id=42;
+    INSERT INTO field_visits VALUES(1,'scheduled','2026-12-19','10:30','{"id":7}');
+    INSERT INTO visit_tasks VALUES(1,1,1,'scheduled');
+  `);
+  const plan = async () => (await db.query(`
+    SELECT to_jsonb(ot) AS task, to_jsonb(vt) AS attempt, to_jsonb(fv) AS visit
+      FROM open_tasks ot JOIN visit_tasks vt ON vt.source_open_task_id=ot.id
+      JOIN field_visits fv ON fv.id=vt.field_visit_id WHERE ot.id=$1`,[task])).rows;
+  const beforeMerge = await plan();
+  assert.equal(beforeMerge.length,1);
+  const merged = await merge(pendingId);
+  assert.equal(merged.code,200);
+  assert.equal(merged.result.mergedIntoOpenTaskId,task);
+  assert.deepEqual(await plan(),beforeMerge);
+  await db.query("UPDATE field_visits SET status='in_progress'");
+  const inProgress = await plan();
   assert.equal((await merge(24)).result.error,'merge_wait');
+  assert.deepEqual(await plan(),inProgress);
   await db.query("UPDATE field_visits SET status='ended'; INSERT INTO visit_task_results VALUES(1,now(),null)");
   assert.equal((await merge(24)).result.error,'merge_wait');
   await db.query("UPDATE open_tasks SET status='needs_follow_up'; UPDATE visit_task_results SET reverted_at=null");
   assert.equal((await merge(24,'supervisor')).code,200);
-  await db.query("INSERT INTO field_visits VALUES(2,'in_progress'); INSERT INTO visit_tasks VALUES(2,1,2,'scheduled')");
+  await db.query("INSERT INTO field_visits(id,status) VALUES(2,'in_progress'); INSERT INTO visit_tasks VALUES(2,1,2,'scheduled')");
   assert.equal((await merge(25)).result.error,'merge_wait');
   assert.equal((await db.query('SELECT status FROM service_requests WHERE id=25')).rows[0].status,'in_review');
   assert.equal((await db.query('SELECT * FROM open_tasks')).rowCount,1);
@@ -364,5 +399,5 @@ test('handoff scopes are specific to type, assignment, target branch and action'
   ctx.grants=[{permission:'periodic_maintenance.decide',scope:'BRANCH'}];
   assert.ok(canDecideMaintenance(ctx,{...request,request_type:'periodic_maintenance'},2));
   assert.equal(canDecideMaintenance(ctx,request,2),false);
-  assert.ok(canDecideMaintenance({...context(),isSuperAdmin:true},request,3,true));
+  assert.ok(canDecideMaintenance({...context(),isSuperAdmin:true},request,3));
 });
