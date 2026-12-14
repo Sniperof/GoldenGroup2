@@ -59,7 +59,8 @@ test('background data refreshes do not reset an open outcome session', () => {
     );
     assert.match(
         modal.slice(effectStart, resetStart),
-        /if \(!openSessionInitializedRef\.current\) \{\s*openSessionInitializedRef\.current = true;/,
+        // The session starts once the customer's details are there (water-source default).
+        /if \(!openSessionInitializedRef\.current && entityDetails\) \{\s*openSessionInitializedRef\.current = true;/,
     );
     assert.match(
         modal.slice(resetStart, modal.indexOf('}, [isOpen, task, preselectedContactId, appointmentDate, entityDetails]);', resetStart)),

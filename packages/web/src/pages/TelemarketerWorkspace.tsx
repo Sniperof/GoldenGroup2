@@ -367,6 +367,11 @@ export default function TelemarketerWorkspace() {
 
     const [selectedTeamKey, setSelectedTeamKey] = useState<string>('');
     const [selectedCustomerKey, setSelectedCustomerKey] = useState<string | null>(null);
+    // The customer an outcome flow acts on, from the outcome modal to its last
+    // follow-up dialog. Saving a call can drop the customer from the active filter
+    // («ضمن القائمة»); while pinned, the selection stays on them instead of
+    // jumping to the next card, so no dialog or retry lands on another customer.
+    const [pinnedCustomerKey, setPinnedCustomerKey] = useState<string | null>(null);
     // Below md the page is a single-column master-detail, so we must NOT auto-select
     // the first customer (that would trap the user on a detail with no way back to
     // the list). Desktop/tablet keep the always-visible detail + auto-select.
@@ -741,6 +746,7 @@ export default function TelemarketerWorkspace() {
 
     // Auto-select first customer when list changes.
     useEffect(() => {
+        if (pinnedCustomerKey) return;
         if (selectedCustomerKey && !filteredGroups.some(cg => cg.key === selectedCustomerKey)) {
             setSelectedCustomerKey(filteredGroups[0]?.key || null);
             return;
@@ -749,7 +755,7 @@ export default function TelemarketerWorkspace() {
             const firstPending = filteredGroups.find(cg => cg.status === 'pending') || filteredGroups[0];
             setSelectedCustomerKey(firstPending.key);
         }
-    }, [filteredGroups, selectedCustomerKey, isMobile]);
+    }, [filteredGroups, selectedCustomerKey, isMobile, pinnedCustomerKey]);
 
     const [activeTab, setActiveTab] = useState<'calllog' | 'devices' | 'purchase' | 'gifts' | 'account' | 'openTasks' | 'visits'>('calllog');
     // Team-agenda ("مواعيد الفريق"): a persistent, collapsible rail on desktop (lg+)
@@ -809,7 +815,23 @@ export default function TelemarketerWorkspace() {
     const [selectedClientDetailRequest, setSelectedClientDetailRequest] = useState<SelectedClientDetailRequest | null>(null);
     const [selectedClientDetailReloadKey, setSelectedClientDetailReloadKey] = useState(0);
 
-    const selectedCustomer = useMemo(() => filteredGroups.find(cg => cg.key === selectedCustomerKey) || null, [filteredGroups, selectedCustomerKey]);
+    const selectedCustomer = useMemo(() => filteredGroups.find(cg => cg.key === selectedCustomerKey)
+        // A pinned customer stays selected even after leaving the active filter.
+        || (pinnedCustomerKey != null && pinnedCustomerKey === selectedCustomerKey
+            ? customerGroups.find(cg => cg.key === pinnedCustomerKey)
+            : undefined)
+        || null, [filteredGroups, customerGroups, selectedCustomerKey, pinnedCustomerKey]);
+
+    // Pin the customer while any step of an outcome flow is open; release once the
+    // last one closes (the list then re-selects as usual).
+    const outcomeFlowOpen = isContactPickerOpen || isOutcomeModalOpen || isManualCloseOpen
+        || isServiceTaskOpen || isAppointmentModalOpen || isClientEditModalOpen
+        || isMessageReplyOpen || pendingEmergencyCall != null;
+    useEffect(() => {
+        setPinnedCustomerKey(prev => (outcomeFlowOpen ? prev ?? selectedCustomerKey : null));
+        // Pin only on open/close: a later selection change must not re-pin.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [outcomeFlowOpen]);
 
     useEffect(() => {
         if (!isServiceTaskOpen || !selectedCustomer || !taskRequiresInstalledDevice(serviceTaskType)) {
@@ -2631,6 +2653,7 @@ export default function TelemarketerWorkspace() {
                 onClose={() => { setIsOutcomeModalOpen(false); setPreselectedContactId(''); setIsContactPickerOpen(false); }}
                 task={selectedCustomer?.primaryItem || null}
                 entityDetails={entityDetails}
+                entityDetailsError={entityDetailsError}
                 canBook={canBook}
                 preselectedContactId={preselectedContactId || undefined}
                 customerOpenTasks={selectedCustomer?.openTasks}

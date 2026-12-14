@@ -97,6 +97,8 @@ interface OutcomeRecorderModalProps {
     onClose: () => void;
     task?: TaskListItem | null;
     entityDetails: any;
+    /** Set when the customer's details failed to load; shown instead of the form. */
+    entityDetailsError?: string | null;
     title?: string;
     /** Pre-selected contact — skips the contact picker when provided */
     preselectedContactId?: string;
@@ -275,6 +277,7 @@ export default function OutcomeRecorderModal({
     onClose,
     task,
     entityDetails,
+    entityDetailsError = null,
     title,
     preselectedContactId,
     canBook = false,
@@ -346,7 +349,8 @@ export default function OutcomeRecorderModal({
             openSessionInitializedRef.current = false;
             return;
         }
-        if (!openSessionInitializedRef.current) {
+        // Wait for the customer's details: the water-source default is read from them.
+        if (!openSessionInitializedRef.current && entityDetails) {
             openSessionInitializedRef.current = true;
             setMethod('cellular');
             setCellularSubtype('cellular_call');
@@ -398,7 +402,25 @@ export default function OutcomeRecorderModal({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [outcome]);
 
-    if (!isOpen || !entityDetails) return null;
+    // Closing is deliberate only: a text selection released outside the panel
+    // lands as a backdrop click, and Escape is one stray key — neither may discard
+    // the form. Nothing closes it while a save is in flight.
+    const handleClose = () => { if (!saving) onClose(); };
+
+    if (!isOpen) return null;
+
+    // Never vanish mid-flow when the details are briefly missing: say why instead.
+    if (!entityDetails) {
+        return (
+            <Modal isOpen onClose={handleClose} size="md" closeOnBackdrop={false} title={title || 'تسجيل نتيجة التواصل'}>
+                <div role="status" className="py-8 text-center text-sm font-bold">
+                    {entityDetailsError
+                        ? <span className="text-red-600">{entityDetailsError}</span>
+                        : <span className="text-slate-500">جاري تحميل بيانات الزبون…</span>}
+                </div>
+            </Modal>
+        );
+    }
 
     const contacts = getEntityContacts(entityDetails);
     const preselectedContact = contacts.find(c => c.id === preselectedContactId);
@@ -529,7 +551,9 @@ export default function OutcomeRecorderModal({
     return (
         <Modal
             isOpen={isOpen}
-            onClose={onClose}
+            onClose={handleClose}
+            closeOnBackdrop={false}
+            closeOnEsc={!saving}
             size="6xl"
             title={
                 <span className="flex items-center gap-2">
@@ -551,7 +575,7 @@ export default function OutcomeRecorderModal({
                         </div>
                     )}
                     <div className="flex items-center justify-end gap-2">
-                        <Button variant="ghost" onClick={onClose}>إلغاء</Button>
+                        <Button variant="ghost" onClick={handleClose} disabled={saving}>إلغاء</Button>
                         <Button
                             icon={CheckCircle2}
                             loading={saving}
