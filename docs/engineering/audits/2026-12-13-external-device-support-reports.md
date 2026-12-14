@@ -4,7 +4,7 @@
 > **الكود المفحوص:** `origin/dev` = `2e4954b`، وحده.
 > **الطريقة:** قراءة الكود فقط. لا قاعدة بيانات في بيئة الفحص، ولم يُشغَّل التطبيق. ما يحتاج القاعدة مذكور مع استعلام قراءة.
 > **الحالة:** تشخيص فقط. لم يُعدَّل أي كود ولم يُكتب قرار.
-> **مرتبط:** [تشخيص بلاغات التيلماركتر](2026-12-13-telemarketing-support-reports.md) §1، وفيه التفصيل الكامل للحلقة المغلقة في الترقية.
+> **مرتبط:** [تشخيص بلاغات التيلماركتر](2026-12-13-telemarketing-support-reports.md)، وكان بند الطارئة الخارجية فيه قبل نقله إلى هنا.
 
 «جهاز خارجي» = جهاز لم تبعه الشركة: `service_requests.device_source = 'external_device'` و`installed_devices.device_source = 'external'`.
 
@@ -31,11 +31,18 @@
 **موجودة؟** نعم، مؤكدة من الكود، ولم تُصلَح منذ أول بلاغ.
 
 ### 1.1 السبب الرئيسي: حلقة مغلقة
-- العطل يحتاج جهازاً مربوطاً بالطلب: `ProblemsList.tsx:96-97`، و`assertDeviceOwnership` في `problemsService.ts:153-167`، و`service_request_problems.installed_device_id NOT NULL` في `migrations/242_service_request_problems.sql:42`.
-- الجهاز الخارجي لا يُنشأ إلا داخل الترقية (`promoteService.ts:143-171`).
-- الترقية تشترط عطلاً، وتفحصه في المعاملة نفسها بعد إنشاء الجهاز، فتُلغى المعاملة كلها (`promoteService.ts:207-221`، `structured_problem_required`).
 
-التفصيل الكامل في [تشخيص التيلماركتر §1](2026-12-13-telemarketing-support-reports.md).
+| الخطوة | الشرط | الموضع |
+|---|---|---|
+| إضافة عطل | تحتاج `installed_device_id` على الطلب | الواجهة: `packages/web/src/components/service-requests/ProblemsList.tsx:96-97` («يَلزم ربط جهاز قبل إضافة عطل»)؛ الخادم: `assertDeviceOwnership` في `problemsService.ts:153-167`؛ القاعدة: `service_request_problems.installed_device_id NOT NULL` (`migrations/242_service_request_problems.sql:42`) |
+| ربط جهاز بالطلب | منتقي «ربط جهاز المستفيد» مخفي للأجهزة الخارجية | `ServiceRequestDetailPage.tsx:1351` (`req.deviceSource !== 'external_device' && ...`) |
+| «تفعيل» الجهاز الخارجي | اختيار الموديل يبقى حالة محلية في الصفحة (`externalModelChoice`) ولا يُحفظ، ويُرسل مع الترقية فقط | `ServiceRequestDetailPage.tsx:1377-1393` |
+| إنشاء الجهاز الخارجي | يتم **داخل** الترقية فقط (`createLightweightInstalledDevice` ثم `UPDATE service_requests SET installed_device_id`) | `packages/api/services/serviceRequests/promoteService.ts:143-171` |
+| الترقية | تشترط عطلاً واحداً على الأقل؛ والفحص يأتي بعد إنشاء الجهاز في المعاملة نفسها، فيُلغى كل شيء | `promoteService.ts:207-221` (`structured_problem_required`)؛ والزر معطّل في الواجهة: `ServiceRequestDetailPage.tsx:297-298` و`1104` |
+
+فالعطل يحتاج جهازاً، والجهاز لا يُنشأ إلا في الترقية، والترقية تحتاج عطلاً.
+
+**التاريخ:** آخر تعديل على هذه المسارات هو `228e1f4` (2026-11-22، سجل نشاط الأجهزة). أضاف `labelDeviceChange` فقط، ولم يمس قواعد العطل والترقية. فالخلل لم يُصلَح قط.
 
 ### 1.2 لماذا لا ينفع تفعيل الجهاز من سجل الزبون (بلاغ 22/11)
 - منتقي «ربط جهاز المستفيد» مخفي في صفحة الطلب حين يكون الطلب لجهاز خارجي (`ServiceRequestDetailPage.tsx:1351`، `req.deviceSource !== 'external_device' && ...`). فالجهاز المُسجَّل من تبويب أجهزة الزبون لا يمكن اختياره.
