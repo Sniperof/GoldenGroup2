@@ -28,6 +28,8 @@ import { usePermissions } from '../../hooks/usePermissions';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import { formatGeoUnitLastLevels } from '../../components/GeoSmartSearch';
+import { useGeoCascade, GeoCascadeFields } from '../../components/filters/GeoCascadeFilter';
+import { useDidUpdateEffect } from '../../hooks/useListStatePersistence';
 
 const referralTypeLabels: Record<string, string> = {
     Personal: 'شخصي',
@@ -154,6 +156,8 @@ export default function CandidatesEntry() {
     // its list would reveal colleagues' names. Hidden and ignored for them.
     const canFilterByOwner = isGlobalNames || isBranchNames;
     const branchContextId = useBranchContextStore(s => s.branchId);
+    // Branch-scoped geo cascade: a GLOBAL viewer's selected branch, else the server's own scope.
+    const geo = useGeoCascade({ branchId: isGlobalNames ? branchContextId : null });
     // Add rule (§5): a GLOBAL operator on "all branches" must pick a branch first —
     // no silent fallback into the base branch (SH-3). Branch/assigned users are pinned.
     const choosesBranches = useChoosesBranches();
@@ -182,7 +186,6 @@ export default function CandidatesEntry() {
     const [candidateConfirmationFilter, setCandidateConfirmationFilter] = useState('');
     const [candidateCreatorFilter, setCandidateCreatorFilter] = useState('');
     const [candidateSourceFilter, setCandidateSourceFilter] = useState<'' | 'fromSheet' | 'direct'>('');
-    const [candidateGeoFilter, setCandidateGeoFilter] = useState('');
     const [candidateDateFrom, setCandidateDateFrom] = useState('');
     const [candidateDateTo, setCandidateDateTo] = useState('');
 
@@ -333,7 +336,7 @@ export default function CandidatesEntry() {
             duplicate: (candidateDuplicateFilter || undefined) as any,
             confirmation: candidateConfirmationFilter || undefined,
             source: (candidateSourceFilter || undefined) as any,
-            geoUnitId: candidateGeoFilter ? Number(candidateGeoFilter) : undefined,
+            geoIds: geo.geoIdsCsv || undefined,
             dateFrom: candidateDateFrom || undefined,
             dateTo: candidateDateTo || undefined,
     }), [
@@ -341,7 +344,7 @@ export default function CandidatesEntry() {
         candidateStatusFilter, candidateSupervisorFilter, candidateBranchFilter, candidateCreatorFilter,
         candidateConvertedFilter, candidateReferralTypeFilter, candidateChannelFilter,
         candidateDuplicateFilter, candidateConfirmationFilter, candidateSourceFilter,
-        candidateGeoFilter, candidateDateFrom, candidateDateTo,
+        geo.geoIdsCsv, candidateDateFrom, candidateDateTo,
     ]);
 
     useEffect(() => {
@@ -368,6 +371,8 @@ export default function CandidatesEntry() {
         return () => { active = false; };
     }, [candidateQuery, candidatePage, candidateLimit, candidatesRefreshKey, setLoadedCandidates]);
 
+    useDidUpdateEffect(() => { setCandidatePage(1); }, [geo.gov, geo.region, geo.subarea, geo.hood]);
+
     const reloadCandidatesPage = () => setCandidatesRefreshKey(k => k + 1);
 
     // CSV export: every page matching the current filters (SmartTable needs this
@@ -389,7 +394,7 @@ export default function CandidatesEntry() {
         setCandidateConfirmationFilter('');
         setCandidateCreatorFilter('');
         setCandidateSourceFilter('');
-        setCandidateGeoFilter('');
+        geo.reset();
         setCandidateDateFrom('');
         setCandidateDateTo('');
         setCandidatePage(1);
@@ -547,16 +552,6 @@ export default function CandidatesEntry() {
         };
     }, []);
 
-    const getNeighborhoodHierarchy = (id?: string) => {
-        if (!id) return '--';
-        const nId = parseInt(id);
-        const neighborhood = geoUnits.find(gu => gu.id === nId);
-        if (!neighborhood) return '--';
-        const subArea = geoUnits.find(gu => gu.id === neighborhood.parentId);
-        if (!subArea) return neighborhood.name;
-        return `${subArea.name} > ${neighborhood.name}`;
-    };
-
     const getCandidateAddressDisplay = (candidate: Candidate) => {
         const savedText = candidate.addressText && candidate.addressText !== 'غير محدد' ? candidate.addressText : '';
         return formatGeoUnitLastLevels(geoUnits, candidate.geoUnitId) || savedText || '--';
@@ -576,7 +571,7 @@ export default function CandidatesEntry() {
     if (candidateConfirmationFilter) candidateChips.push({ key: 'confirmation', label: 'تأكيد الترشيح', value: labelOf(confirmationLabels, candidateConfirmationFilter), onRemove: () => { setCandidateConfirmationFilter(''); setCandidatePage(1); } });
     if (candidateCreatorFilter) candidateChips.push({ key: 'creator', label: 'المنشئ', value: ownerNameById.get(candidateCreatorFilter) ?? candidateCreatorFilter, onRemove: () => { setCandidateCreatorFilter(''); setCandidatePage(1); } });
     if (candidateSourceFilter) candidateChips.push({ key: 'source', label: 'مصدر الإدخال', value: candidateSourceFilter === 'fromSheet' ? 'من لائحة' : 'إدخال مباشر', onRemove: () => { setCandidateSourceFilter(''); setCandidatePage(1); } });
-    if (candidateGeoFilter) candidateChips.push({ key: 'geo', label: 'المنطقة', value: getNeighborhoodHierarchy(candidateGeoFilter), onRemove: () => { setCandidateGeoFilter(''); setCandidatePage(1); } });
+    if (geo.active) candidateChips.push({ key: 'geo', label: 'الموقع', value: geo.chipLabel ?? '—', onRemove: geo.reset });
     if (candidateDateFrom || candidateDateTo) candidateChips.push({ key: 'date', label: 'التاريخ', value: `${candidateDateFrom || '…'} → ${candidateDateTo || '…'}`, onRemove: () => { setCandidateDateFrom(''); setCandidateDateTo(''); setCandidatePage(1); } });
 
     const sheetChips: Chip[] = [];
@@ -998,12 +993,10 @@ export default function CandidatesEntry() {
                                     <Select className="w-full" value={candidateSourceFilter} onChange={(v) => { setCandidateSourceFilter(v as any); setCandidatePage(1); }} ariaLabel="مصدر الإدخال"
                                         options={[{ value: '', label: 'الكل' }, { value: 'fromSheet', label: 'من لائحة' }, { value: 'direct', label: 'إدخال مباشر' }]} />
                                 </FilterField>
-                                {geoUnits.filter(g => g.level === 4).length > 0 && (
-                                    <FilterField label="المنطقة الجغرافية">
-                                        <Select className="w-full" value={candidateGeoFilter} onChange={(v) => { setCandidateGeoFilter(v); setCandidatePage(1); }} ariaLabel="المنطقة الجغرافية"
-                                            options={[{ value: '', label: 'كل المناطق' }, ...geoUnits.filter(g => g.level === 4).map(g => ({ value: String(g.id), label: getNeighborhoodHierarchy(String(g.id)) }))]} />
-                                    </FilterField>
-                                )}
+                                {/* Geo cascade (محافظة → منطقة → ناحية → حي): a name is saved at the
+                                    deepest level known (1–4), so the filter matches the selection and
+                                    everything under it — not neighborhoods only. */}
+                                <GeoCascadeFields cascade={geo} />
                                 <FilterField label="فترة التسجيل" wide>
                                     <div className="flex items-center gap-1.5">
                                         <DateField value={candidateDateFrom} onChange={(v) => { setCandidateDateFrom(v); setCandidatePage(1); }} placeholder="من تاريخ" className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 hover:border-slate-300 focus:border-sky-500 focus:outline-none transition-colors" />

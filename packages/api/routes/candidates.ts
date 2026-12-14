@@ -797,6 +797,20 @@ router.get('/paged', requirePermission('candidates.view_list'), async (req, res)
       conditions.push(`c.referral_entity_id = $${params.length}`);
     }
 
+    // Geo cascade (محافظة → منطقة → ناحية → حي): the page sends the subtree of
+    // the deepest selected level as `geoIds`, and a name matches when its saved
+    // unit is in it. A name keeps the deepest level known when it was entered
+    // (any of 1–4, components/candidate-snapshot.md), so matching only the
+    // selected unit itself missed every name saved above the neighborhood.
+    const geoIds = typeof req.query.geoIds === 'string'
+      ? req.query.geoIds.split(',').map(s => s.trim()).filter(s => /^\d+$/.test(s)).map(Number)
+      : [];
+    if (geoIds.length > 0) {
+      params.push(geoIds);
+      conditions.push(`c.geo_unit_id = ANY($${params.length}::int[])`);
+    }
+
+    // Older callers: one exact unit.
     const geoUnitId = toPositiveInt(req.query.geoUnitId);
     if (geoUnitId != null) {
       params.push(geoUnitId);
