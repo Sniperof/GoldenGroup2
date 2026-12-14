@@ -14,7 +14,7 @@ import {
     TelemarketingOutcomeCode, OUTCOME_MAP, OUTCOMES_BY_GROUP,
     PHONE_STATUS_LABELS, PHONE_STATUS_TO_CONTACT_ENTRY,
     getOutcomeMeta, normaliseOutcomeCode,
-    OPEN_TASK_TYPE_LABELS, OPEN_TASK_PRE_SCHEDULE_CANCELLABLE_STATUSES,
+    isFollowUpOutcomeCode,
 } from '@golden-crm/shared';
 import type { PhoneStatusUpdate } from '@golden-crm/shared';
 import { TaskListItem, ContactStatus } from '../../lib/types';
@@ -23,6 +23,7 @@ import { CONTACT_STATUS_CONFIG, CONTACT_TYPE_CONFIG } from '../../lib/contactRul
 import { useAuthStore } from '../../hooks/useAuthStore';
 import VisitTimePicker, { isVisitTimeConflict } from './VisitTimePicker';
 import { getOutcomeSaveErrorMessage } from './outcomeSaveError';
+import { getRefusableTasks, REFUSAL_OTHER_REASON_VALUE, type ReasonOption, type RefusableTaskSource } from './cardOpenTasks';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -45,12 +46,12 @@ export interface SaveExtras {
     rejectScheduling?: boolean;
     /** Reason label for rejection (display + log) */
     rejectionReason?: string;
-    /** Follow-up due date for follow-up outcomes (currently_busy etc.) */
-    followUpDueDate?: string;
-    /** Task priority to apply for follow-up outcomes */
-    followUpPriority?: 'high' | 'medium' | 'low';
-    /** Reason label for follow-up/reschedule */
-    rescheduleReason?: string;
+    /**
+     * DEC-034 D2 — follow-up outcomes: the mandatory reason (customer_followup_reasons).
+     * On a call list also the tasks put on follow-up (at least one), date and priority;
+     * a call from the client profile records the reason only (no tasks).
+     */
+    followUp?: { reasonId: number; taskIds: number[]; dueDate?: string; priority?: 'high' | 'medium' | 'low' };
     /** Task type selected when outcome = service_request */
     serviceTaskType?: string;
     /** Inline appointment booking data (when outcome = booked_marketing_appointment) */
@@ -58,38 +59,11 @@ export interface SaveExtras {
     visitTime?: string;
     waterSource?: string;
     technicianNotes?: string;
-    /** DEC-033: "not interested" — the tasks the client refused and the mandatory reason. */
+    /**
+     * DEC-033: "not interested" — the tasks the client refused and the mandatory reason.
+     * From the client profile the reason only (taskIds is empty).
+     */
     refusal?: { taskIds: number[]; reasonId: number; reasonNote?: string };
-}
-
-interface RefusalReasonOption {
-    id: number;
-    value: string;
-}
-
-/** DEC-033 D6: «أخرى» needs a written note. */
-const REFUSAL_OTHER_REASON_VALUE = 'أخرى';
-
-type RefusableTaskSource = {
-    openTaskId?: number | null;
-    openTaskType: string | null;
-    openTaskStatus?: string | null;
-};
-
-/** Tasks a refusal can act on: linked and not yet booked (DEC-033 D1). */
-function getRefusableTasks(tasks: RefusableTaskSource[]): Array<{ id: number; label: string }> {
-    const seen = new Set<number>();
-    const result: Array<{ id: number; label: string }> = [];
-    for (const task of tasks) {
-        if (task.openTaskId == null || seen.has(task.openTaskId)) continue;
-        if (task.openTaskStatus && !(OPEN_TASK_PRE_SCHEDULE_CANCELLABLE_STATUSES as readonly string[]).includes(task.openTaskStatus)) continue;
-        seen.add(task.openTaskId);
-        result.push({
-            id: task.openTaskId,
-            label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[task.openTaskType ?? ''] || task.openTaskType || 'مهمة',
-        });
-    }
-    return result;
 }
 
 interface OutcomeRecorderModalProps {
@@ -97,6 +71,8 @@ interface OutcomeRecorderModalProps {
     onClose: () => void;
     task?: TaskListItem | null;
     entityDetails: any;
+    /** Set when the customer's details failed to load; shown instead of the form. */
+    entityDetailsError?: string | null;
     title?: string;
     /** Pre-selected contact — skips the contact picker when provided */
     preselectedContactId?: string;
@@ -172,8 +148,8 @@ const FREE_CALL_GROUPS: {
     },
 ];
 
-// Reason lists are loaded from system_lists (categories: telemarketing_rejection_reason,
-// telemarketing_reschedule_reason). Managed via Admin → إدارة القوائم.
+// Reason lists are loaded from system_lists (telemarketing_rejection_reason,
+// not_interested_reasons, customer_followup_reasons). Managed via Admin → إدارة القوائم.
 
 // ── Icons / colours ───────────────────────────────────────────────────────────
 
@@ -275,6 +251,7 @@ export default function OutcomeRecorderModal({
     onClose,
     task,
     entityDetails,
+    entityDetailsError = null,
     title,
     preselectedContactId,
     canBook = false,
@@ -298,9 +275,12 @@ export default function OutcomeRecorderModal({
     const [rejectionReason, setRejectionReason] = useState('');
     const [followUpDueDate, setFollowUpDueDate] = useState('');
     const [followUpPriority, setFollowUpPriority] = useState<'high' | 'medium' | 'low' | ''>('');
-    const [rescheduleReason, setRescheduleReason] = useState('');
+    // DEC-034 D2 — follow-up: reason from customer_followup_reasons, chosen tasks
+    const [followUpReasons, setFollowUpReasons] = useState<ReasonOption[]>([]);
+    const [followUpReasonId, setFollowUpReasonId] = useState<number | null>(null);
+    const [followUpTaskIds, setFollowUpTaskIds] = useState<number[]>([]);
     // DEC-033 — refusal ("not interested")
-    const [refusalReasons, setRefusalReasons] = useState<RefusalReasonOption[]>([]);
+    const [refusalReasons, setRefusalReasons] = useState<ReasonOption[]>([]);
     const [refusedTaskIds, setRefusedTaskIds] = useState<number[]>([]);
     const [refusalReasonId, setRefusalReasonId] = useState<number | null>(null);
     const [refusalNote, setRefusalNote] = useState('');
@@ -308,7 +288,6 @@ export default function OutcomeRecorderModal({
     const [saveError, setSaveError] = useState<string | null>(null);
     const currentUser = useAuthStore((state) => state.user);
     const { items: rejectionReasons } = useSystemList('telemarketing_rejection_reason');
-    const { items: rescheduleReasons } = useSystemList('telemarketing_reschedule_reason');
     const { items: waterSourceOptions } = useSystemList('water_source');
     const [taskTypeOptions, setTaskTypeOptions] = useState<{ taskType: string; arabicLabel: string }[]>([]);
     const [serviceTaskType, setServiceTaskType] = useState('');
@@ -336,6 +315,11 @@ export default function OutcomeRecorderModal({
                 data.map(item => ({ id: Number(item.id), value: String(item.value) })),
             ))
             .catch(() => setRefusalReasons([]));
+        api.systemLists.list({ category: 'customer_followup_reasons', activeOnly: true })
+            .then((data: any[]) => setFollowUpReasons(
+                data.map(item => ({ id: Number(item.id), value: String(item.value) })),
+            ))
+            .catch(() => setFollowUpReasons([]));
     }, []);
 
     const outcomeMeta = outcome ? OUTCOME_MAP[outcome] : null;
@@ -346,7 +330,8 @@ export default function OutcomeRecorderModal({
             openSessionInitializedRef.current = false;
             return;
         }
-        if (!openSessionInitializedRef.current) {
+        // Wait for the customer's details: the water-source default is read from them.
+        if (!openSessionInitializedRef.current && entityDetails) {
             openSessionInitializedRef.current = true;
             setMethod('cellular');
             setCellularSubtype('cellular_call');
@@ -363,7 +348,8 @@ export default function OutcomeRecorderModal({
             setRejectionReason('');
             setFollowUpDueDate('');
             setFollowUpPriority('');
-            setRescheduleReason('');
+            setFollowUpReasonId(null);
+            setFollowUpTaskIds([]);
             setRefusedTaskIds([]);
             setRefusalReasonId(null);
             setRefusalNote('');
@@ -395,10 +381,32 @@ export default function OutcomeRecorderModal({
         setRefusedTaskIds(outcome === 'not_interested'
             ? getRefusableTasks(customerOpenTasks).map(t => t.id)
             : []);
+        // DEC-034 D2: the same default for a follow-up.
+        setFollowUpTaskIds(outcome && isFollowUpOutcomeCode(outcome)
+            ? getRefusableTasks(customerOpenTasks).map(t => t.id)
+            : []);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [outcome]);
 
-    if (!isOpen || !entityDetails) return null;
+    // Closing is deliberate only: a text selection released outside the panel
+    // lands as a backdrop click, and Escape is one stray key — neither may discard
+    // the form. Nothing closes it while a save is in flight.
+    const handleClose = () => { if (!saving) onClose(); };
+
+    if (!isOpen) return null;
+
+    // Never vanish mid-flow when the details are briefly missing: say why instead.
+    if (!entityDetails) {
+        return (
+            <Modal isOpen onClose={handleClose} size="md" closeOnBackdrop={false} title={title || 'تسجيل نتيجة التواصل'}>
+                <div role="status" className="py-8 text-center text-sm font-bold">
+                    {entityDetailsError
+                        ? <span className="text-red-600">{entityDetailsError}</span>
+                        : <span className="text-slate-500">جاري تحميل بيانات الزبون…</span>}
+                </div>
+            </Modal>
+        );
+    }
 
     const contacts = getEntityContacts(entityDetails);
     const preselectedContact = contacts.find(c => c.id === preselectedContactId);
@@ -429,7 +437,7 @@ export default function OutcomeRecorderModal({
         (method === 'whatsapp' && whatsappSubtype === 'whatsapp_text');
 
     const requiresPhoneStatus = !isTextMessage && (outcomeMeta?.requiresPhoneStatusUpdate ?? false);
-    const isFollowUpOutcome = !!outcome && ['currently_busy', 'customer_requested_followup', 'other_company_callback', 'seen_offer_callback'].includes(outcome);
+    const isFollowUpOutcome = !!outcome && isFollowUpOutcomeCode(outcome);
     const isNotReachedOutcome = outcomeMeta?.group === 'not_reached';
     const showRejectScheduling = !isFreeCall && isNotReachedOutcome && !!outcome && !isTextMessage;
     const showFollowUpDate = isFollowUpOutcome && !isTextMessage;
@@ -445,16 +453,27 @@ export default function OutcomeRecorderModal({
         !!lockedVisitDate && !!visitTime && !bookingTimeConflict && (!hasDeviceDemo || !!apptWaterSource)
     );
 
-    // DEC-033 — "not interested" from a call list is a refusal of chosen tasks
-    const isRefusal = outcome === 'not_interested' && !isFreeCall && !isTextMessage;
+    // DEC-033 — "not interested" from a call list is a refusal of chosen tasks;
+    // from the client profile the reason is still mandatory, with no task effect.
+    const needsRefusalReason = outcome === 'not_interested' && !isTextMessage;
+    const isRefusal = needsRefusalReason && !isFreeCall;
     const refusableTasks = isRefusal ? getRefusableTasks(customerOpenTasks) : [];
     const selectedRefusalReason = refusalReasons.find(r => r.id === refusalReasonId) ?? null;
     const refusalNeedsNote = selectedRefusalReason?.value === REFUSAL_OTHER_REASON_VALUE;
-    const refusalValid = !isRefusal || (
-        refusedTaskIds.length > 0
+    const refusalValid = !needsRefusalReason || (
+        (!isRefusal || refusedTaskIds.length > 0)
         && selectedRefusalReason != null
         && (!refusalNeedsNote || refusalNote.trim().length > 0)
     );
+    // DEC-034 D2 — follow-up: reason always; on a call list at least one task.
+    const followUpTasks = showFollowUpDate && !isFreeCall ? getRefusableTasks(customerOpenTasks) : [];
+    const selectedFollowUpReason = followUpReasons.find(r => r.id === followUpReasonId) ?? null;
+    const followUpValid = !showFollowUpDate || (
+        selectedFollowUpReason != null
+        && (isFreeCall || followUpTaskIds.length > 0)
+    );
+    const toggleFollowUpTask = (taskId: number) => setFollowUpTaskIds(ids =>
+        ids.includes(taskId) ? ids.filter(id => id !== taskId) : [...ids, taskId]);
     const toggleRefusedTask = (taskId: number) => setRefusedTaskIds(ids =>
         ids.includes(taskId) ? ids.filter(id => id !== taskId) : [...ids, taskId]);
 
@@ -466,7 +485,8 @@ export default function OutcomeRecorderModal({
         (!requiresPhoneStatus || !!selectedPhoneStatus) &&
         (!requiresRejectionReason || !!rejectionReason) &&
         bookingValid &&
-        refusalValid;
+        refusalValid &&
+        followUpValid;
 
     const handleSave = async () => {
         if (!canSave || saving) return;
@@ -495,16 +515,21 @@ export default function OutcomeRecorderModal({
             technicianNotes: isBookingOutcome && apptNotes ? apptNotes : undefined,
             // "رفض الجدولة" checkbox (not-reached outcomes)
             rejectionReason: rejectionReason || undefined,
-            refusal: isRefusal && selectedRefusalReason
+            refusal: needsRefusalReason && selectedRefusalReason
                 ? {
-                    taskIds: refusedTaskIds,
+                    taskIds: isRefusal ? refusedTaskIds : [],
                     reasonId: selectedRefusalReason.id,
                     reasonNote: refusalNote.trim() || undefined,
                 }
                 : undefined,
-            followUpDueDate: showFollowUpDate && followUpDueDate ? followUpDueDate : undefined,
-            followUpPriority: showFollowUpDate && followUpPriority ? followUpPriority as 'high' | 'medium' | 'low' : undefined,
-            rescheduleReason: showFollowUpDate && rescheduleReason ? rescheduleReason : undefined,
+            followUp: showFollowUpDate && selectedFollowUpReason
+                ? {
+                    reasonId: selectedFollowUpReason.id,
+                    taskIds: isFreeCall ? [] : followUpTaskIds,
+                    dueDate: !isFreeCall && followUpDueDate ? followUpDueDate : undefined,
+                    priority: !isFreeCall && followUpPriority ? followUpPriority as 'high' | 'medium' | 'low' : undefined,
+                }
+                : undefined,
         };
 
         try {
@@ -529,7 +554,9 @@ export default function OutcomeRecorderModal({
     return (
         <Modal
             isOpen={isOpen}
-            onClose={onClose}
+            onClose={handleClose}
+            closeOnBackdrop={false}
+            closeOnEsc={!saving}
             size="6xl"
             title={
                 <span className="flex items-center gap-2">
@@ -551,7 +578,7 @@ export default function OutcomeRecorderModal({
                         </div>
                     )}
                     <div className="flex items-center justify-end gap-2">
-                        <Button variant="ghost" onClick={onClose}>إلغاء</Button>
+                        <Button variant="ghost" onClick={handleClose} disabled={saving}>إلغاء</Button>
                         <Button
                             icon={CheckCircle2}
                             loading={saving}
@@ -903,9 +930,10 @@ export default function OutcomeRecorderModal({
                         </div>
                     )}
 
-                    {/* DEC-033 — «غير مهتم»: المهام المرفوضة + السبب الإلزامي */}
-                    {isRefusal && (
+                    {/* DEC-033 — «غير مهتم»: المهام المرفوضة (من الكشف) + السبب الإلزامي */}
+                    {needsRefusalReason && (
                         <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                            {isRefusal && (
                             <div className="space-y-2">
                                 <label className="text-sm font-bold text-slate-700">المهام التي رفضها الزبون</label>
                                 {refusableTasks.length === 0 ? (
@@ -934,9 +962,10 @@ export default function OutcomeRecorderModal({
                                     إذا رُفضت كل المهام تُغلق جهة الاتصال.
                                 </p>
                             </div>
+                            )}
 
                             <div className="space-y-2">
-                                <label className="text-sm font-bold text-slate-700">سبب عدم الاهتمام</label>
+                                <label className="text-sm font-bold text-slate-700">سبب عدم الاهتمام <span className="text-red-500">*</span></label>
                                 {refusalReasons.length === 0 ? (
                                     <p className="text-xs text-red-600">قائمة أسباب عدم الاهتمام فارغة؛ يجب أن يضيف المدير أسبابها أولاً.</p>
                                 ) : (
@@ -1082,25 +1111,58 @@ export default function OutcomeRecorderModal({
                                 <p className="text-xs font-black text-violet-700">تفاصيل المتابعة</p>
                             </div>
                             <div className="px-4 py-3 space-y-3">
-                                {/* Reschedule reason */}
-                                <div className="space-y-1.5">
-                                    <label className="text-xs font-bold text-violet-700">سبب المتابعة</label>
-                                    <div className="grid grid-cols-2 gap-1.5">
-                                        {rescheduleReasons.map(r => (
-                                            <button
-                                                key={r}
-                                                type="button"
-                                                onClick={() => setRescheduleReason(r)}
-                                                className={`px-2.5 py-2 rounded-lg border text-xs font-bold text-right transition-all ${rescheduleReason === r
-                                                    ? 'bg-violet-600 border-violet-600 text-white shadow-sm'
-                                                    : 'bg-white border-violet-200 text-violet-700 hover:bg-violet-50'}`}
-                                            >
-                                                {r}
-                                            </button>
-                                        ))}
+                                {/* DEC-034 D2 — the tasks put on follow-up (call list only) */}
+                                {!isFreeCall && (
+                                    <div className="space-y-1.5">
+                                        <label className="text-xs font-bold text-violet-700">المهام التي تحتاج متابعة <span className="text-red-500">*</span></label>
+                                        {followUpTasks.length === 0 ? (
+                                            <p className="text-xs text-red-600">لا توجد مهام مفتوحة يمكن وضعها في المتابعة لهذه الجهة.</p>
+                                        ) : (
+                                            <div className="space-y-1.5">
+                                                {followUpTasks.map(task => (
+                                                    <label
+                                                        key={task.id}
+                                                        className="flex items-center gap-2 rounded-lg border border-violet-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 cursor-pointer"
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={followUpTaskIds.includes(task.id)}
+                                                            onChange={() => toggleFollowUpTask(task.id)}
+                                                            className="h-4 w-4 accent-violet-600"
+                                                        />
+                                                        <span>{task.label}</span>
+                                                        <span className="text-xs font-normal text-slate-400">#{task.id}</span>
+                                                    </label>
+                                                ))}
+                                            </div>
+                                        )}
+                                        <p className="text-xs text-violet-500">المهام غير المحددة تبقى كما هي.</p>
                                     </div>
+                                )}
+                                {/* Follow-up reason — mandatory (customer_followup_reasons) */}
+                                <div className="space-y-1.5">
+                                    <label className="text-xs font-bold text-violet-700">سبب المتابعة <span className="text-red-500">*</span></label>
+                                    {followUpReasons.length === 0 ? (
+                                        <p className="text-xs text-red-600">قائمة أسباب المتابعة فارغة؛ يجب أن يضيف المدير أسبابها أولاً.</p>
+                                    ) : (
+                                        <div className="grid grid-cols-2 gap-1.5">
+                                            {followUpReasons.map(r => (
+                                                <button
+                                                    key={r.id}
+                                                    type="button"
+                                                    onClick={() => setFollowUpReasonId(id => id === r.id ? null : r.id)}
+                                                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold text-right transition-all ${followUpReasonId === r.id
+                                                        ? 'bg-violet-600 border-violet-600 text-white shadow-sm'
+                                                        : 'bg-white border-violet-200 text-violet-700 hover:bg-violet-50'}`}
+                                                >
+                                                    {r.value}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
                                 </div>
-                                {/* Follow-up date */}
+                                {/* Follow-up date — applies to the tasks, so call list only */}
+                                {!isFreeCall && (
                                 <div className="space-y-1.5">
                                     <label className="text-xs font-bold text-violet-700 flex items-center gap-1.5">
                                         <Calendar className="w-3.5 h-3.5" />
@@ -1113,6 +1175,7 @@ export default function OutcomeRecorderModal({
                                         className="w-full bg-white border border-violet-200 rounded-lg pl-3 py-2 text-sm focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 focus:outline-none"
                                     />
                                 </div>
+                                )}
                                 {/* Task priority */}
                                 {!isFreeCall && (
                                     <div className="space-y-1.5">

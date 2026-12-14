@@ -43,7 +43,6 @@ import {
   redactPersonalAssignments,
 } from '../services/customerOwnership.js';
 import { claimContactTarget, ContactTargetLockError } from '../services/contactTargetLocks.js';
-import { syncContactTargetSiblingItems } from '../services/taskListItemSync.js';
 import {
   catalogUnavailablePayload,
   findUnavailableDeviceModelsForNewCommercialUse,
@@ -4346,7 +4345,12 @@ router.patch('/:id', requirePermission('open_tasks.edit'), async (req, res) => {
     // If client sent waitingReasonText but no waitingReasonId, try to resolve the ID from system_lists
     if (req.body.waitingReasonText && req.body.waitingReasonId === undefined) {
       const { rows: reasonRows } = await pool.query(
-        `SELECT id FROM system_lists WHERE category = 'telemarketing_reschedule_reason' AND value = $1 AND is_active = TRUE LIMIT 1`,
+        // The approved follow-up list first (2026-12-14); the old list for older texts.
+        `SELECT id FROM system_lists
+          WHERE category IN ('customer_followup_reasons', 'telemarketing_reschedule_reason')
+            AND value = $1 AND is_active = TRUE
+          ORDER BY (category = 'customer_followup_reasons') DESC, id
+          LIMIT 1`,
         [req.body.waitingReasonText],
       );
       if (reasonRows.length > 0) {
@@ -6333,42 +6337,19 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
       customerSnapshot: body.customerSnapshot ?? null,
       telemarketerNotes: body.telemarketerNotes ?? null,
       fieldInstructions: body.fieldInstructions ?? body.notes ?? null,
+      // DEC-034 D3: closing the contact target, booking the list items and the
+      // water source run inside the booking transaction — all or nothing. The
+      // direct booking records no call (D8).
+      clientWaterSource: typeof body.waterSource === 'string' ? body.waterSource : null,
+      contactTargetClosure: {
+        contactTargetId: Number.isInteger(contactTargetId) && contactTargetId > 0 ? contactTargetId : null,
+        taskListId: body.taskListId ? String(body.taskListId) : null,
+        taskListItemId: body.taskListItemId ? String(body.taskListItemId) : null,
+        taskListItemIds: Array.isArray(body.taskListItemIds)
+          ? body.taskListItemIds.map((itemId: any) => String(itemId)).filter(Boolean)
+          : null,
+      },
     });
-
-    if (Number.isInteger(contactTargetId) && contactTargetId > 0) {
-      await pool.query(
-        `UPDATE contact_targets
-            SET status = 'closed',
-                closing_reason = 'booked',
-                latest_visit_id = $1,
-                latest_call_outcome = COALESCE(latest_call_outcome, 'booked_marketing_appointment'),
-                closed_at = NOW(),
-                updated_at = NOW()
-          WHERE id = $2`,
-        [result.fieldVisitId, contactTargetId],
-      );
-    }
-
-    if (body.taskListId) {
-      const taskListId = String(body.taskListId);
-      const rawItemIds = Array.isArray(body.taskListItemIds)
-        ? body.taskListItemIds
-        : body.taskListItemId
-          ? [body.taskListItemId]
-          : [];
-      const itemIds = rawItemIds.map((itemId: any) => String(itemId)).filter(Boolean);
-      if (itemIds.length > 0) {
-        await pool.query(
-          `UPDATE telemarketing_task_list_items
-              SET status = 'booked',
-                  call_outcome = 'booked_marketing_appointment'
-            WHERE task_list_id = $1
-              AND id = ANY($2::text[])`,
-          [taskListId, itemIds],
-        );
-        await syncContactTargetSiblingItems(pool, taskListId, itemIds);
-      }
-    }
 
     return res.json({
       fieldVisitId: result.fieldVisitId,

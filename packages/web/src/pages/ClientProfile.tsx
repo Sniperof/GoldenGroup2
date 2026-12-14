@@ -1225,6 +1225,11 @@ function ContactsTab({
                                 communicationChannel: extras?.communicationChannel ?? null,
                                 status: extras?.status ?? 'completed',
                                 callDate: toCallInstant(extras?.callDateTime),
+                                // The mandatory reason, recorded on the call only: a call
+                                // from the profile never changes the client's tasks.
+                                followUpReasonId: extras?.followUp?.reasonId ?? null,
+                                refusalReasonId: extras?.refusal?.reasonId ?? null,
+                                refusalReasonNote: extras?.refusal?.reasonNote ?? null,
                             });
 
                             // Auto-apply phone status update based on outcome

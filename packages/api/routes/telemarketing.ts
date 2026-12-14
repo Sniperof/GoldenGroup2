@@ -31,7 +31,6 @@ import {
   teamDisplayLabel,
 } from '../services/daySchedule.js';
 import {
-  CLOSES_TARGET_OUTCOMES,
   evaluateDeviceTaskEligibility,
   normaliseOutcomeCode,
   taskCreatePermissionKey,
@@ -70,6 +69,7 @@ import {
   REFUSAL_DEFERRAL_SETTING,
   TaskRefusalError,
 } from '../services/telemarketingRefusal.js';
+import { CallOutcomeError, recordTelemarketingCall } from '../services/telemarketingCallOutcome.js';
 import { OpenTaskCancellationError } from '../services/openTaskCancellation.js';
 import {
   isTelemarketingServiceRequestTaskType,
@@ -326,23 +326,6 @@ async function resolveOrCreateContactTarget(
     // above), reported by the caller as a skip.
     return rows[0]?.id ?? null;
   }
-}
-
-async function resolveContactTargetFromItem(
-  db: any,
-  taskListId: string | undefined,
-  taskListItemId: string | undefined,
-): Promise<number | null> {
-  if (!taskListId || !taskListItemId) return null;
-
-  const { rows } = await db.query(
-    `SELECT contact_target_id FROM telemarketing_task_list_items WHERE task_list_id = $1 AND id = $2`,
-    [taskListId, taskListItemId],
-  );
-
-  const ctId = rows[0]?.contact_target_id;
-  if (ctId != null) return ctId;
-  return null;
 }
 
 async function loadTaskListItem(
@@ -2349,6 +2332,14 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
     });
   }
 
+  // DEC-034 D8: a booking records its call with the visit, in one transaction.
+  if (normaliseOutcomeCode(String(log.outcome ?? '')) === 'booked_marketing_appointment') {
+    return res.status(409).json({
+      error: 'تُسجّل نتيجة «حجز موعد» مع الحجز نفسه عبر مسار حجز الزيارة',
+      code: 'USE_BOOKING_ROUTE',
+    });
+  }
+
   // Scope check: if taskListId provided, verify access to the parent task list
   if (log.taskListId) {
     const taskList = await verifyTaskListAccess(req, res, log.taskListId);
@@ -2363,223 +2354,115 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
     return res.status(400).json({ error: 'Branch context or taskListId is required' });
   }
 
-  // Derive contact_target_id from the task list item if taskListItemId is provided.
-  let contactTargetId: number | null = null;
-
-  if (log.taskListItemId && log.taskListId) {
-    contactTargetId = await resolveContactTargetFromItem(pool, log.taskListId, log.taskListItemId);
-  }
-
   const taskListItem = await loadTaskListItem(pool, log.taskListId, log.taskListItemId);
   if (!taskListItem) {
     return res.status(404).json({ message: 'عنصر القائمة غير موجود' });
   }
-  contactTargetId = taskListItem.contact_target_id ?? null;
+  const contactTargetId: number | null = taskListItem.contact_target_id ?? null;
   const releaseContactControlGuard = taskListItem.entity_type === 'client'
     ? await acquireClientContactControlReadGuard(Number(taskListItem.entity_id))
     : null;
   try {
     if (taskListItem.entity_type === 'client') {
-    const { rows: contactControlRows } = await pool.query(
-      `SELECT
-         c.do_not_contact AS "doNotContact",
-         (
-           c.cooldown_until IS NOT NULL
-           AND c.cooldown_until >= task_list.date::date
-         ) AS "cooldownActive",
-         ct.status AS "contactTargetStatus"
-       FROM clients c
-       JOIN telemarketing_task_list_items item
-         ON item.entity_type = 'client'
-        AND item.entity_id = c.id
-       JOIN telemarketing_task_lists task_list
-         ON task_list.id = item.task_list_id
-       LEFT JOIN contact_targets ct
-         ON ct.id = item.contact_target_id
-      WHERE item.id = $1
-        AND item.task_list_id = $2`,
-      [taskListItem.id, taskListItem.task_list_id],
-    );
-    if (rejectBlockedContactExecution(res, contactControlRows[0] ?? {})) return;
+      const { rows: contactControlRows } = await pool.query(
+        `SELECT
+           c.do_not_contact AS "doNotContact",
+           (
+             c.cooldown_until IS NOT NULL
+             AND c.cooldown_until >= task_list.date::date
+           ) AS "cooldownActive",
+           ct.status AS "contactTargetStatus"
+         FROM clients c
+         JOIN telemarketing_task_list_items item
+           ON item.entity_type = 'client'
+          AND item.entity_id = c.id
+         JOIN telemarketing_task_lists task_list
+           ON task_list.id = item.task_list_id
+         LEFT JOIN contact_targets ct
+           ON ct.id = item.contact_target_id
+        WHERE item.id = $1
+          AND item.task_list_id = $2`,
+        [taskListItem.id, taskListItem.task_list_id],
+      );
+      if (rejectBlockedContactExecution(res, contactControlRows[0] ?? {})) return;
     }
 
-  try {
-    await claimContactTarget(pool, contactTargetId, calledBy);
-  } catch (err: any) {
-    if (err instanceof ContactTargetLockError) {
-      return res.status(err.statusCode).json({ error: err.message, ownerName: err.ownerName });
+    try {
+      await claimContactTarget(pool, contactTargetId, calledBy);
+    } catch (err: any) {
+      if (err instanceof ContactTargetLockError) {
+        return res.status(err.statusCode).json({ error: err.message, ownerName: err.ownerName });
+      }
+      throw err;
     }
-    throw err;
-  }
 
-  const { rows } = await pool.query(
-    `
-      INSERT INTO telemarketing_call_logs (
-        id, entity_type, entity_id, task_list_id, team_key, outcome,
-        contact_label, contact_number, notes, timestamp, called_by,
-        communication_method, branch_id, contact_target_id
-      )
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-      RETURNING
-        id,
-        entity_type AS "entityType",
-        entity_id AS "entityId",
-        task_list_id AS "taskListId",
-        team_key AS "teamKey",
-        outcome,
-        contact_label AS "contactLabel",
-        contact_number AS "contactNumber",
-        notes,
-        timestamp,
-        called_by AS "calledBy",
-        communication_method AS "communicationMethod",
-        contact_target_id AS "contactTargetId"
-    `,
-    [
-      log.id,
-      taskListItem.entity_type,
-      taskListItem.entity_id,
-      log.taskListId,
-      log.teamKey,
-      log.outcome,
-      log.contactLabel || null,
-      log.contactNumber || null,
-      log.notes || '',
-      log.timestamp || new Date().toISOString(),
-      calledBy,
-      log.communicationMethod || null,
-      branchId,
-      contactTargetId,
-    ],
-  );
+    const callerRole: string | null =
+      (req.authContext as any)?.callerRole ??
+      (req.authContext?.grants?.[0] as any)?.role ??
+      (req as any).user?.role ??
+      null;
 
-  // Update contact_targets lifecycle based on call outcome
-  if (contactTargetId != null) {
-    const outcome: string = log.outcome;
-    await markContactTargetFirstContact(pool, contactTargetId, calledBy);
-
-    // Normalise legacy codes for lifecycle decisions
-    const normalised = normaliseOutcomeCode(outcome);
-
-    // ── DEC-005 D26: auto-close branch is now dead by design.
-    // CLOSES_TARGET_OUTCOMES is empty after Phase 2; contact_targets are closed
-    // manually via POST /telemarketing/task-lists/:taskListId/items/:itemId/close or by the end-of-day CRON.
-    if (CLOSES_TARGET_OUTCOMES.includes(normalised)) {
-      // Defensive branch retained in case a future outcome flips closesContactTarget back to true.
-      await updateContactTargetLifecycle(pool, contactTargetId, {
-        latestCallOutcome: outcome,
-        status: 'closed',
+    // DEC-034 D1: the call, the task links, the number's status, the follow-up
+    // (D2) and the card are written in one transaction, or nothing is.
+    const pgClient = await pool.connect();
+    try {
+      await pgClient.query('BEGIN');
+      const result = await recordTelemarketingCall(pgClient, {
+        id: log.id,
+        taskListId: String(log.taskListId),
+        item: {
+          id: String(taskListItem.id),
+          entity_type: String(taskListItem.entity_type),
+          entity_id: Number(taskListItem.entity_id),
+          open_task_id: taskListItem.open_task_id == null ? null : Number(taskListItem.open_task_id),
+          contact_target_id: contactTargetId,
+        },
+        teamKey: log.teamKey,
+        branchId,
+        userId: calledBy as number,
+        callerRole,
+        outcome: String(log.outcome ?? ''),
+        contactId: log.contactId,
+        contactLabel: log.contactLabel,
+        contactNumber: log.contactNumber,
+        notes: log.notes,
+        communicationChannel: log.communicationChannel,
+        communicationMethod: log.communicationMethod,
+        answeredBy: log.answeredBy,
+        status: log.status,
+        callDate: log.callDate,
+        phoneStatusUpdate: log.phoneStatusUpdate,
+        customerCallRecorded: log.customerCallRecorded === true,
+        followUp: log.followUp ?? null,
       });
-      await returnTasksToWaiting(pool, contactTargetId, calledBy, `إغلاق تلقائي بنتيجة: ${outcome}`);
-    } else if (normalised === 'booked_marketing_appointment') {
-      // The call result itself means the contact happened. The later visit
-      // booking step closes the target with closing_reason='booked' if it
-      // succeeds, but a booking failure must not leave the target as queued.
-      await pool.query(
-        `
-          UPDATE contact_targets
-          SET latest_call_outcome = $1,
-              status = CASE
-                WHEN status IN ('new', 'queued', 'in_call_list') THEN 'contacted'
-                ELSE status
-              END,
-              updated_at = NOW()
-          WHERE id = $2
-        `,
-        [outcome, contactTargetId],
-      );
-    } else {
-      // All other outcomes (retry, follow-up, phone-quality): keep target active/contacted
-      await pool.query(
-        `
-          UPDATE contact_targets
-          SET latest_call_outcome = $1,
-              status = CASE
-                WHEN status IN ('new', 'queued', 'in_call_list') THEN 'contacted'
-                ELSE status
-              END,
-              updated_at = NOW()
-          WHERE id = $2
-        `,
-        [outcome, contactTargetId],
-      );
+      await pgClient.query('COMMIT');
+      return res.json({
+        ...result.callLog,
+        customerCallId: result.customerCallId,
+        followUp: result.followUp,
+      });
+    } catch (err) {
+      await pgClient.query('ROLLBACK');
+      if (err instanceof CallOutcomeError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      throw err;
+    } finally {
+      pgClient.release();
     }
-
-    // DEC-033 D3: a "not interested" call no longer puts a cooldown on the
-    // client; client refusals go through POST .../items/:itemId/refusal.
-  }
-
-    return res.json(rows[0]);
   } finally {
     if (releaseContactControlGuard) await releaseContactControlGuard();
   }
 });
 
-/**
- * @swagger
- * /api/telemarketing/appointments:
- *   post:
- *     tags: [Telemarketing]
- *     summary: Book an appointment
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               taskListId:
- *                 type: string
- *               taskListItemId:
- *                 type: string
- *               entityType:
- *                 type: string
- *               entityId:
- *                 type: integer
- *               teamKey:
- *                 type: string
- *               date:
- *                 type: string
- *               timeSlot:
- *                 type: string
- *               technicianNotes:
- *                 type: string
- *               requestedDeviceModelId:
- *                 type: integer
- *               requestedDeviceName:
- *                 type: string
- *               selectedOpenTasks:
- *                 type: array
- *                 items:
- *                   type: object
- *     responses:
- *       200:
- *         description: Success
- *       400:
- *         description: Bad Request
- *       401:
- *         description: Unauthorized
- *       409:
- *         description: Conflict
- *       500:
- *         description: Internal Server Error
- */
 // ============================================================================
 // POST /telemarketing/book-visit — DEC-003 D2 canonical booking endpoint
 // ============================================================================
-// Replaces /telemarketing/appointments. Writes directly to field_visits +
-// visit_tasks via the shared visitBooking service. The legacy /appointments
-// endpoint below stays operational until Phase 8 to avoid breaking clients
-// that haven't migrated yet (PR4: dual-state during transition).
+// Writes field_visits + visit_tasks via the shared visitBooking service.
+// DEC-034 D8: a booking from a call list records its own call (both call
+// tables, task links, booked tasks as the call's subject) and the water source
+// in the same transaction; /call-logs refuses the booking outcome. A legacy
+// body that still carries callLogId (call saved beforehand) only links it.
 router.post('/book-visit', requirePermission('telemarketing.appointments.book'), async (req, res) => {
   try {
     const body = req.body ?? {};
@@ -2731,9 +2614,10 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         suppliedSnapshot: body.customerSnapshot,
       });
 
-      const bookingCallLogId = body.callLogId == null || body.callLogId === ''
+      const legacyCallLogId = body.callLogId == null || body.callLogId === ''
         ? null
         : String(body.callLogId);
+      const bookingCallLogId = legacyCallLogId;
       if (bookingCallLogId != null && bookingCallLogId.length > 100) {
         return res.status(400).json({
           error: 'معرف سجل الاتصال غير صالح',
@@ -2760,6 +2644,49 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         }
       }
 
+      // The call is recorded by the booking itself unless an older client saved
+      // it beforehand (legacy callLogId), and only from a call-list item.
+      const call = body.call && typeof body.call === 'object' ? body.call : {};
+      if (taskListItem && legacyCallLogId == null) {
+        if (!authorize(req.authContext!, { permission: 'telemarketing.calls.create', branchId }).allowed) {
+          return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل المكالمات', code: 'CALL_PERMISSION_REQUIRED' });
+        }
+      }
+      const callerRole: string | null =
+        (req.authContext as any)?.callerRole ??
+        (req.authContext?.grants?.[0] as any)?.role ??
+        (req as any).user?.role ??
+        null;
+      const recordBookingCall = taskListItem && legacyCallLogId == null
+        ? async (db: import('pg').PoolClient) => {
+            const recorded = await recordTelemarketingCall(db, {
+              taskListId: String(body.taskListId),
+              item: {
+                id: String(taskListItem.id),
+                entity_type: String(taskListItem.entity_type),
+                entity_id: Number(taskListItem.entity_id),
+                open_task_id: taskListItem.open_task_id == null ? null : Number(taskListItem.open_task_id),
+                contact_target_id: contactTargetId,
+              },
+              teamKey: String(body.teamKey ?? ''),
+              branchId,
+              userId: performedByUserId as number,
+              callerRole,
+              outcome: 'booked_marketing_appointment',
+              contactId: call.contactId,
+              contactLabel: call.contactLabel,
+              contactNumber: call.contactNumber,
+              notes: body.telemarketerNotes ?? body.notes ?? '',
+              communicationChannel: call.communicationChannel,
+              answeredBy,
+              status: call.status,
+              callDate: call.callDate,
+              primaryTaskIds: selectedTaskIds,
+            });
+            return String(recorded.callLog.id);
+          }
+        : null;
+
       const result = await bookVisit({
         branchId,
         clientId,
@@ -2777,6 +2704,9 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         answeredBy: answeredBy as 'customer' | 'spouse' | 'child' | 'other' | null,
         fieldInstructions: body.fieldInstructions ?? null,
         bookingCallLogId,
+        // DEC-034 D8: a call-list booking records its call inside the booking.
+        recordCall: recordBookingCall,
+        clientWaterSource: typeof body.waterSource === 'string' ? body.waterSource : null,
         // Contact-target close + list-item booking run inside bookVisit's
         // transaction (atomic with the visit; branch-filtered).
         contactTargetClosure: {
@@ -2798,20 +2728,12 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
     if (err instanceof BookingError) {
       return res.status(err.statusCode).json({ error: err.message });
     }
+    if (err instanceof CallOutcomeError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     console.error('[book-visit] failed', err);
     return res.status(500).json({ error: err?.message ?? 'فشل حجز الزيارة' });
   }
-});
-
-// ─── Legacy POST /telemarketing/appointments — retired 2026-06-10 (Phase 1.3)
-// Plan: docs/archive/plans/2026-06-10-telemarketing-appointments-migration.md
-// Replaced by /telemarketing/book-visit (DEC-003 D2). All writes to the legacy
-// telemarketing_appointments table now go away. The original handler (~335
-// lines) is preserved in git history one commit prior to this paragraph.
-router.post('/appointments', requirePermission('telemarketing.appointments.book'), async (_req, res) => {
-  res.status(410).json({
-    error: 'هذا المسار مُعطَّل — استخدم POST /api/telemarketing/book-visit بدلاً عنه (DEC-003 D2)',
-  });
 });
 
 /**
@@ -3085,6 +3007,7 @@ router.post(
           contactId: typeof body.contactId === 'string' ? body.contactId : null,
           contactNumber: typeof body.contactNumber === 'string' ? body.contactNumber : null,
           contactLabel: typeof body.contactLabel === 'string' ? body.contactLabel : null,
+          communicationChannel: typeof body.communicationChannel === 'string' ? body.communicationChannel : null,
           communicationMethod: typeof body.communicationMethod === 'string' ? body.communicationMethod : null,
           notes: typeof body.notes === 'string' ? body.notes : null,
         });
@@ -3092,7 +3015,7 @@ router.post(
         return res.status(201).json(result);
       } catch (err) {
         await pgClient.query('ROLLBACK');
-        if (err instanceof TaskRefusalError) {
+        if (err instanceof TaskRefusalError || err instanceof CallOutcomeError) {
           return res.status(err.status).json({ error: err.message, code: err.code });
         }
         if (err instanceof OpenTaskCancellationError) {
