@@ -1273,7 +1273,9 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
          '[]'::json AS "ownershipPersonalAssignments",
          ownership."companyOwnershipScope" AS "ownershipCompanyOwnershipScope",
          ownership."effectiveOwnershipReason" AS "ownershipEffectiveOwnershipReason",
-         COUNT(DISTINCT vt.id)::int AS "taskCount",
+         -- Same rule as readVisitCompletionGuards: a task released by a
+         -- revert (cancelled, no live result) left the visit (DEC-023 D4).
+         COUNT(DISTINCT vt.id) FILTER (WHERE NOT (vt.status = 'cancelled' AND vtr.id IS NULL))::int AS "taskCount",
          COUNT(DISTINCT vtr.id) FILTER (WHERE vtr.final_decision IS NOT NULL)::int AS "documentedTaskCount",
          COALESCE(
            json_agg(DISTINCT jsonb_build_object('taskType', vt.task_type, 'taskFamily', vt.task_family, 'status', vt.status))
