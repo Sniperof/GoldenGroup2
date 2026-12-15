@@ -51,7 +51,7 @@
 | `contracts` | `view_list`, `create`, `edit`, `delete` |
 | `tasks` | `view_list`, `create`, `edit`, `delete` |
 | `open_tasks` | `view`, `edit` |
-| `telemarketing` | `calls.create`, `appointments.create`, `lists.view` |
+| `telemarketing` | `calls.create`, `appointments.book`, `lists.view` |
 | `planning` | `view`, `manage`, `schedule.appear` |
 | `jobs` | `applications.view_list`, `interviews.conduct`, `training.create` |
 | `field_visits` | `view`, `edit` |
@@ -86,7 +86,6 @@
 | `planning.view` | GLOBAL | بيشوف جداول كل الفروع |
 | `branches.view` | GLOBAL | بيشوف كل الفروع |
 | `field_visits.view` | GLOBAL | بيشوف كل الزيارات |
-| `telemarketing.targets.view` | GLOBAL | بيشوف أهداف التيلماركتر |
 | `jobs.applications.view_list` | GLOBAL | بيشوف طلبات التوظيف |
 | **ما** **ما** يملك | — | `admin.roles.manage`، `settings.manage`، `branches.manage` |
 
@@ -104,7 +103,6 @@
 | `planning.manage` | BRANCH | بيدير جدولة فروعو |
 | `planning.view` | BRANCH | بيشوف خطط فروعو |
 | `telemarketing.lists.generate` | BRANCH | بيولّد كشوف اتصال لفرعو |
-| `telemarketing.targets.view` | BRANCH | بيشوف أهداف الاتصال |
 | `branches.view` | BRANCH | بيشوف فروعو |
 | `branches.manage` | BRANCH | بيدير تفاصيل فروعو |
 | `field_visits.view` | BRANCH | بيشوف زيارات فروعو |
@@ -124,7 +122,7 @@
 | `contracts.create` | BRANCH | بتنشئ عقود |
 | `planning.schedule.appear` | BRANCH | بتظهر بجدولة الفرق |
 | `telemarketing.lists.view_device_demo` | ASSIGNED | بتشوف فقط جهات اتصال فريقها التي تحتوي على مهمة عرض جهاز، مع كامل مهام الجهة |
-| `telemarketing.appointments.create` | BRANCH | بتحجز مواعيد |
+| `telemarketing.appointments.book` | BRANCH | بتحجز مواعيد |
 | `telemarketing.calls.create` | BRANCH | بتسجّل نتائج اتصال |
 | `tasks.create` | BRANCH | بتنشئ مهام |
 | `tasks.edit` | BRANCH | بتعدّل مهام |
@@ -153,12 +151,11 @@
 | الصلاحية | النطاق | السيناريو |
 |----------|--------|-----------|
 | `telemarketing.calls.create` | BRANCH | بتسجّل نتيجة اتصال |
-| `telemarketing.calls.view_history` | BRANCH | بتشوف سجل اتصالاتها |
-| `telemarketing.appointments.create` | BRANCH | بتحجز مواعيد |
-| `telemarketing.appointments.view` | BRANCH | بتشوف مواعيدها |
-| `telemarketing.targets.view` | BRANCH | بتشوف أهداف الاتصال |
+| `telemarketing.appointments.book` | BRANCH | بتحجز مواعيد |
 | `telemarketing.lists.view` | BRANCH | بتشوف كشوف الاتصال |
 | `planning.schedule.appear` | BRANCH | بتظهر بجدولة الفرق |
+
+> **[DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D5 (الهجرة 532):** حُذفت المفاتيح `telemarketing.appointments.create` و`telemarketing.appointments.view` و`telemarketing.calls.view_history` و`telemarketing.targets.view`، فلا يفحصها أي مسار. الحجز بـ `telemarketing.appointments.book`، وسجل اتصال الزبون محكوم بصلاحية الزبون نفسه.
 
 **السيناريو:** التيلماركتر بيفتح `TelemarketerWorkspace` → بيشوف قائمة الزباين المخصصة لفرعها. بيتصل → بيسجّل نتيجة. إذا حجز → بيتحول الزبون لقائمة "محجوز". ما بيشوف زباين فريق تاني.
 
@@ -210,8 +207,7 @@
 | **planning.manage** | — | BRANCH | BRANCH | — | — | — |
 | **planning.schedule.appear** | — | BRANCH | BRANCH | BRANCH | BRANCH | BRANCH |
 | **telemarketing.calls.create** | — | — | BRANCH | — | BRANCH | — |
-| **telemarketing.appointments.create** | — | — | BRANCH | — | BRANCH | — |
-| **telemarketing.targets.view** | GLOBAL | BRANCH | BRANCH | — | BRANCH | — |
+| **telemarketing.appointments.book** | — | — | BRANCH | — | BRANCH | — |
 | **telemarketing.lists.view** | GLOBAL | BRANCH | — | — | BRANCH | — |
 | **telemarketing.lists.view_device_demo** | GLOBAL | BRANCH | ASSIGNED | — | — | — |
 | **field_visits.view** | GLOBAL | BRANCH | BRANCH | BRANCH | — | — |

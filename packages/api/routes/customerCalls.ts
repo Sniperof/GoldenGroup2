@@ -3,7 +3,13 @@ import { v4 as uuidv4 } from 'uuid';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
-import { hasCrossBranchReach } from '@golden-crm/shared';
+import { hasCrossBranchReach, isFollowUpOutcomeCode, normaliseOutcomeCode } from '@golden-crm/shared';
+import {
+  CallOutcomeError,
+  resolveCommunication,
+  resolveFollowUpReason,
+} from '../services/telemarketingCallOutcome.js';
+import { resolveRefusalReason, TaskRefusalError } from '../services/telemarketingRefusal.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -40,6 +46,40 @@ function getBranchId(req: any): number | null {
 
 function isSuperAdmin(req: any): boolean {
   return req.authContext?.isSuperAdmin === true || req.user?.isSuperAdmin === true;
+}
+
+/**
+ * The reason a call outcome requires (2026-12-14, all recording paths): a
+ * follow-up needs a customer_followup_reasons item, «غير مهتم» a
+ * not_interested_reasons item («أخرى» with a note). On this route the reason is
+ * recorded on the call only; it never touches tasks.
+ */
+async function resolveOutcomeReasons(
+  outcome: string,
+  body: any,
+): Promise<{
+  followUp: { id: number; label: string } | null;
+  refusal: { id: number; label: string } | null;
+}> {
+  if (isFollowUpOutcomeCode(outcome)) {
+    return { followUp: await resolveFollowUpReason(pool, body?.followUpReasonId), refusal: null };
+  }
+  if (normaliseOutcomeCode(outcome) === 'not_interested') {
+    return {
+      followUp: null,
+      refusal: await resolveRefusalReason(pool, body?.refusalReasonId, body?.refusalReasonNote),
+    };
+  }
+  return { followUp: null, refusal: null };
+}
+
+/** 400 for a missing / invalid reason or channel; anything else is rethrown. */
+function sendReasonError(res: any, err: unknown): boolean {
+  if (err instanceof CallOutcomeError || err instanceof TaskRefusalError) {
+    res.status(err.status).json({ error: err.message, code: err.code });
+    return true;
+  }
+  return false;
 }
 
 // ── GET /api/customers/:customerId/calls ─────────────────────────────────────
@@ -202,6 +242,7 @@ router.get(
         ccl.communication_channel  AS "communicationChannel",
         ccl.status,
         ccl.refusal_reason_label   AS "refusalReasonLabel",
+        ccl.followup_reason_label  AS "followUpReasonLabel",
         ccl.created_at             AS "createdAt",
         COALESCE(hu.name, 'مجهول') AS "callerName",
         COALESCE(
@@ -457,6 +498,19 @@ router.post(
       return res.status(400).json({ error: 'حقل النتيجة (outcome) مطلوب' });
     }
 
+    let reasons: Awaited<ReturnType<typeof resolveOutcomeReasons>>;
+    let channel: string | null = null;
+    try {
+      reasons = await resolveOutcomeReasons(outcome, req.body);
+      // DEC-034 D4: a channel, when sent, must be from the fixed list.
+      if (communicationChannel != null && communicationChannel !== '') {
+        channel = resolveCommunication(communicationChannel).channel;
+      }
+    } catch (err) {
+      if (sendReasonError(res, err)) return;
+      throw err;
+    }
+
     const callerId = getCallerId(req);
     const branchId = getBranchId(req);
     const superAdmin = isSuperAdmin(req);
@@ -478,12 +532,16 @@ router.post(
         id, customer_id, contact_id, contact_number, contact_label,
         caller_id, caller_role, call_date, outcome, source_type, source_id,
         notes, branch_id, action_log,
-        answered_by, communication_channel, status
+        answered_by, communication_channel, status,
+        followup_reason_id, followup_reason_label,
+        refusal_reason_id, refusal_reason_label
       ) VALUES (
         $1, $2, $3, $4, $5,
         $6, $7, ${CALL_DATE_SQL}, $9, $10, $11,
         $12, $13, $14,
-        $15, $16, $17
+        $15, $16, $17,
+        $18, $19,
+        $20, $21
       )
       RETURNING
         id,
@@ -521,8 +579,12 @@ router.post(
         branchId,
         actionLog ? JSON.stringify(actionLog) : '{}',
         answeredBy ?? null,
-        communicationChannel ?? null,
+        channel,
         status,
+        reasons.followUp?.id ?? null,
+        reasons.followUp?.label ?? null,
+        reasons.refusal?.id ?? null,
+        reasons.refusal?.label ?? null,
       ],
     );
 
@@ -711,8 +773,27 @@ router.patch(
     const params: any[] = [];
 
     if (outcome !== undefined) {
+      if (!outcome || typeof outcome !== 'string') {
+        return res.status(400).json({ error: 'حقل النتيجة (outcome) مطلوب' });
+      }
+      let reasons: Awaited<ReturnType<typeof resolveOutcomeReasons>>;
+      try {
+        reasons = await resolveOutcomeReasons(outcome, req.body);
+      } catch (err) {
+        if (sendReasonError(res, err)) return;
+        throw err;
+      }
       params.push(outcome);
       updates.push(`outcome = $${params.length}`);
+      for (const [column, value] of [
+        ['followup_reason_id', reasons.followUp?.id ?? null],
+        ['followup_reason_label', reasons.followUp?.label ?? null],
+        ['refusal_reason_id', reasons.refusal?.id ?? null],
+        ['refusal_reason_label', reasons.refusal?.label ?? null],
+      ] as const) {
+        params.push(value);
+        updates.push(`${column} = $${params.length}`);
+      }
     }
     if (notes !== undefined) {
       params.push(notes);

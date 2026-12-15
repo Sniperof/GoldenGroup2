@@ -38,6 +38,15 @@ test('canonical visit booking persists the complete contact context', () => {
   assert.match(bookingService, /input\.answeredBy \?\? null/);
   assert.match(bookingService, /input\.fieldInstructions \?\? null/);
   assert.match(bookingService, /input\.bookingCallLogId \?\? null/);
+  // DEC-034 D8: the booking call is recorded inside the booking transaction.
+  assert.match(bookingService, /input\.recordCall\s*\?\s*await input\.recordCall\(db\)/);
+});
+
+test('telemarketing booking records its own call and refuses it on /call-logs (DEC-034 D8)', () => {
+  assert.match(telemarketingRoute, /recordCall: recordBookingCall/);
+  assert.match(telemarketingRoute, /outcome: 'booked_marketing_appointment',[\s\S]*?primaryTaskIds: selectedTaskIds/);
+  assert.match(telemarketingRoute, /code: 'USE_BOOKING_ROUTE'/);
+  assert.doesNotMatch(telemarketingRoute, /router\.post\('\/appointments'/);
 });
 
 test('telemarketing booking authorizes the call-log subject and forwards all fields', () => {
@@ -49,8 +58,16 @@ test('telemarketing booking authorizes the call-log subject and forwards all fie
 });
 
 test('workspace carries call result data into the visit booking request', () => {
-  assert.match(workspace, /const savedCallLog = await addCallLog/);
-  assert.match(workspace, /callLogId: bookingCallLogId/);
+  // DEC-034 D8: one booking request carries the call; no call is saved before it.
+  const booking = workspace.slice(
+    workspace.indexOf("if (outcome === 'booked_marketing_appointment') {"),
+    workspace.indexOf('// DEC-034 D1: one request.'),
+  );
+  assert.ok(booking.length > 0);
+  assert.doesNotMatch(booking, /addCallLog/);
+  assert.match(booking, /call: \{\s*contactId: selectedContact\?\.id \?\? null/);
+  assert.match(booking, /communicationChannel: extras\?\.communicationChannel/);
+  assert.match(telemarketingStore, /call: contactContext\?\.call \?\? null/);
   assert.match(workspace, /telemarketerNotes: notes \|\| null/);
   assert.match(workspace, /answeredBy: extras\?\.answeredBy \?\? null/);
   assert.match(workspace, /fieldInstructions: extras\?\.technicianNotes \?\? null/);

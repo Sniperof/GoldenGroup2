@@ -389,6 +389,14 @@ export default function CustomerCallLog({ customerId, refreshKey, canEdit = true
                                             </div>
                                         )}
 
+                                        {/* The mandatory follow-up reason (2026-12-14) */}
+                                        {(log as any).followUpReasonLabel && (
+                                            <p className="text-xs mt-1.5 leading-relaxed">
+                                                <span className="font-bold text-violet-700">سبب المتابعة: </span>
+                                                <span className="text-slate-700">{(log as any).followUpReasonLabel}</span>
+                                            </p>
+                                        )}
+
                                         {/* DEC-033: the mandatory reason of a "not interested" call */}
                                         {(log as any).refusalReasonLabel && (
                                             <p className="text-xs mt-1.5 leading-relaxed">
@@ -412,18 +420,18 @@ export default function CustomerCallLog({ customerId, refreshKey, canEdit = true
                     isOpen={true}
                     onClose={() => setEditLog(null)}
                     logId={editLog.id}
-                    onSave={async (outcome, notes) => {
-                        try {
-                            await api.customerCalls.update(editLog.id, {
-                                outcome,
-                                notes: notes || null,
-                                status: 'completed',
-                            });
-                            setEditLog(null);
-                            fetchLogs();
-                        } catch (err) {
-                            console.error('Failed to update log:', err);
-                        }
+                    onSave={async (outcome, notes, reasons) => {
+                        // A failure stays in the modal (it shows the error).
+                        await api.customerCalls.update(editLog.id, {
+                            outcome,
+                            notes: notes || null,
+                            status: 'completed',
+                            followUpReasonId: reasons?.followUp?.reasonId ?? null,
+                            refusalReasonId: reasons?.refusal?.reasonId ?? null,
+                            refusalReasonNote: reasons?.refusal?.reasonNote ?? null,
+                        });
+                        setEditLog(null);
+                        fetchLogs();
                     }}
                 />
             )}

@@ -24,6 +24,7 @@ import {
 } from './openTaskCancellation.js';
 import { markContactTargetFirstContact } from './contactTargetLocks.js';
 import { syncContactTargetSiblingItems } from './taskListItemSync.js';
+import { resolveCommunication } from './telemarketingCallOutcome.js';
 
 export const NOT_INTERESTED_REASON_CATEGORY = 'not_interested_reasons';
 export const REFUSAL_OTHER_REASON_VALUE = 'أخرى';
@@ -57,6 +58,7 @@ export interface TaskRefusalInput {
   contactId?: string | null;
   contactNumber?: string | null;
   contactLabel?: string | null;
+  communicationChannel?: string | null;
   communicationMethod?: string | null;
   notes?: string | null;
 }
@@ -88,8 +90,8 @@ interface ResolvedReason {
   label: string;
 }
 
-async function resolveRefusalReason(
-  db: PoolClient,
+export async function resolveRefusalReason(
+  db: Pick<PoolClient, 'query'>,
   reasonId: unknown,
   reasonNote: unknown,
 ): Promise<ResolvedReason> {
@@ -166,6 +168,8 @@ export async function recordTaskRefusal(
   input: TaskRefusalInput,
 ): Promise<TaskRefusalResult> {
   const reason = await resolveRefusalReason(db, input.reasonId, input.reasonNote);
+  // DEC-034 D4: channel from the fixed list; the reports column gets the derived method.
+  const communication = resolveCommunication(input.communicationChannel, input.communicationMethod);
 
   const refusedIds = parseRefusedTaskIds(input.refusedTaskIds);
   if (refusedIds.length === 0) {
@@ -199,7 +203,7 @@ export async function recordTaskRefusal(
       input.contactNumber ?? null,
       input.notes ?? '',
       input.userId,
-      input.communicationMethod ?? null,
+      communication.method,
       input.branchId,
       input.contactTargetId,
     ],
@@ -225,7 +229,7 @@ export async function recordTaskRefusal(
       input.itemId,
       input.notes ?? null,
       input.branchId,
-      input.communicationMethod ?? null,
+      communication.channel,
       reason.id,
       reason.label,
     ],

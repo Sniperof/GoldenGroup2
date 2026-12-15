@@ -285,6 +285,8 @@ export interface PagedCandidatesParams {
   referralSheetId?: number;
   referralEntityId?: number;     // the referring entity (client id when referralType = Client)
   geoUnitId?: number;
+  /** Geo cascade subtree (CSV of geo-unit ids): the deepest selected level and everything under it. */
+  geoIds?: string;
   dateFrom?: string;             // YYYY-MM-DD
   dateTo?: string;               // YYYY-MM-DD (inclusive)
 }
@@ -2117,6 +2119,8 @@ export const api = {
       contactTargetId?: number | null;
       selectedOpenTasks?: Array<{ openTaskId: number; taskType: string }>;
       customerSnapshot?: Record<string, unknown> | null;
+      /** DEC-034 D3: saved on the client inside the booking transaction. */
+      waterSource?: string | null;
     }) => request<{ fieldVisitId: number; visitTaskIds: number[]; contactTargetId: number | null }>(
       `/open-tasks/${id}/schedule-from-expected`,
       { method: 'POST', body: JSON.stringify(data) },
@@ -2203,7 +2207,8 @@ export const api = {
       contactId?: string | null;
       contactNumber?: string | null;
       contactLabel?: string | null;
-      communicationMethod?: string | null;
+      /** DEC-034 D4: the fixed channel list; the server derives the reports' method. */
+      communicationChannel?: string | null;
       notes?: string | null;
     }) =>
       request<{
@@ -2768,10 +2773,11 @@ export const api = {
       date: string;
       itemsByCustomer: Record<string, any[]>;
     }>(`/telemarketing/customers/all-targets-today?ids=${customerIds.join(',')}&date=${encodeURIComponent(date)}`),
-    // createAppointment removed 2026-06-10 (Phase 1.2) — backend endpoint
-    // POST /telemarketing/appointments returns 410 Gone. All callers now go
-    // through bookVisit below per DEC-003 D2.
-    /** DEC-003 D2 canonical booking endpoint — creates field_visit directly. */
+    /**
+     * DEC-003 D2 canonical booking endpoint — creates field_visit directly.
+     * DEC-034 D8: from a call list it also records the booking call (`call`)
+     * and the water source in the same transaction.
+     */
     bookVisit: (data: {
       clientId?: number;
       date: string;
@@ -2779,7 +2785,10 @@ export const api = {
       teamKey: string;
       taskListId?: string;
       taskListItemId?: string;
+      /** Legacy only: a call saved beforehand. The workspace sends `call` instead. */
       callLogId?: string | number;
+      call?: BookingCallDetails | null;
+      waterSource?: string | null;
       selectedOpenTasks?: Array<{ openTaskId: number; taskType: string }>;
       customerSnapshot?: Record<string, unknown> | null;
       notes?: string | null;
@@ -3213,3 +3222,13 @@ export const api = {
       ),
   },
 };
+
+/** DEC-034 D8: the call a booking records with the visit (POST /telemarketing/book-visit). */
+export interface BookingCallDetails {
+  contactId?: string | null;
+  contactLabel?: string | null;
+  contactNumber?: string | null;
+  communicationChannel?: string | null;
+  status?: string | null;
+  callDate?: string | null;
+}
