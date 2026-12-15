@@ -98,6 +98,12 @@ export const OTP_EXPOSE_CODE = NODE_ENV !== 'production' && OTP_PROVIDER === 'si
 // direct spend channel. 0 disables the cap.
 export const OTP_DAILY_CAP_PER_PHONE = parseInt(process.env.OTP_DAILY_CAP_PER_PHONE || '10');
 
+// Store-review numbers (Google Play / App Store review teams): comma-separated
+// mobiles that receive no SMS and verify with the fixed APP_REVIEW_OTP_CODE.
+// Both empty = off. Parsed and validated in services/otp/reviewOtp.ts.
+export const APP_REVIEW_OTP_PHONES = process.env.APP_REVIEW_OTP_PHONES || '';
+export const APP_REVIEW_OTP_CODE = process.env.APP_REVIEW_OTP_CODE || '';
+
 // ── Rasel SMS provider (OTP_PROVIDER=sms) ───────────────────────────────────
 // Config for RaselOtpSender (services/otp/raselOtpSender.ts). Ops docs from the
 // provider handoff call this switch `SMS_PROVIDER_MODE=mock|rasel` — that is
