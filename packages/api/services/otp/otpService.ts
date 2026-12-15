@@ -23,6 +23,7 @@ import {
   OTP_DAILY_CAP_PER_PHONE,
 } from '../../config/env.js';
 import { getOtpSender } from './otpSender.js';
+import { reviewOtpCodeFor } from './reviewOtp.js';
 import { SR_ACTIVE_STATUSES } from '../serviceRequests/_shared.js';
 
 export type OtpPurpose = 'account_creation' | 'login' | 'account_deletion' | 'request_status' | 'service_request' | 'complaint' | 'complaint_tracking';
@@ -165,12 +166,16 @@ export async function sendOtp(input: SendOtpInput): Promise<SendOtpResult> {
   const { phone, purpose } = assertValid(input.phone, input.purpose);
   await assertPurposePrecondition(phone, purpose);
 
+  // Store-review number (reviewOtp.ts): fixed code, no SMS. Preconditions above
+  // still apply; only the SMS-spend cap below is skipped.
+  const reviewCode = reviewOtpCodeFor(phone);
+
   // Daily ceiling per number, across ALL purposes. The 60s resend window below
   // only paces one purpose at a time, so on its own it permits ~1440 messages
   // a day per number (×5 purposes) — with a paid provider that is a spend
   // channel, not a UX guard. Counted in the DB so restarts and extra worker
   // processes cannot widen it.
-  if (OTP_DAILY_CAP_PER_PHONE > 0) {
+  if (OTP_DAILY_CAP_PER_PHONE > 0 && !reviewCode) {
     const { rows: sentToday } = await pool.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n
          FROM otp_verifications
@@ -204,7 +209,7 @@ export async function sendOtp(input: SendOtpInput): Promise<SendOtpResult> {
     }
   }
 
-  const code = generateCode(OTP_CODE_LENGTH);
+  const code = reviewCode ?? generateCode(OTP_CODE_LENGTH);
   const codeHash = await bcrypt.hash(code, 10);
 
   const { rows: inserted } = await pool.query<{ id: number }>(
@@ -215,27 +220,33 @@ export async function sendOtp(input: SendOtpInput): Promise<SendOtpResult> {
   );
   const otpId = inserted[0].id;
 
-  try {
-    const result = await getOtpSender().send(phone, code, purpose);
-    await pool.query(
-      `UPDATE otp_verifications
-          SET provider = $2, provider_request_id = $3, provider_status = $4,
-              provider_message_id = $5, provider_usage_id = $6
-        WHERE id = $1`,
-      [otpId, result.provider, result.providerRequestId, result.providerStatus,
-        result.providerMessageId, result.providerUsageId],
-    );
-  } catch (err) {
-    const failureCode = (err as { code?: string }).code || 'unknown';
-    await pool.query(
-      `UPDATE otp_verifications SET send_failure_reason = $2 WHERE id = $1`,
-      [otpId, failureCode],
-    );
-    throw httpError(
-      failureCode === 'sms_provider_unavailable' ? 503 : 502,
-      (err as Error).message || 'تعذّر إرسال رسالة التحقق',
-      { code: failureCode },
-    );
+  if (reviewCode) {
+    // Marked on the row so review sign-ins stay distinguishable in the data.
+    await pool.query(`UPDATE otp_verifications SET provider = 'store_review' WHERE id = $1`, [otpId]);
+    console.log(`[OTP:store_review] purpose=${purpose} phone=${phone} — fixed code, no SMS sent`);
+  } else {
+    try {
+      const result = await getOtpSender().send(phone, code, purpose);
+      await pool.query(
+        `UPDATE otp_verifications
+            SET provider = $2, provider_request_id = $3, provider_status = $4,
+                provider_message_id = $5, provider_usage_id = $6
+          WHERE id = $1`,
+        [otpId, result.provider, result.providerRequestId, result.providerStatus,
+          result.providerMessageId, result.providerUsageId],
+      );
+    } catch (err) {
+      const failureCode = (err as { code?: string }).code || 'unknown';
+      await pool.query(
+        `UPDATE otp_verifications SET send_failure_reason = $2 WHERE id = $1`,
+        [otpId, failureCode],
+      );
+      throw httpError(
+        failureCode === 'sms_provider_unavailable' ? 503 : 502,
+        (err as Error).message || 'تعذّر إرسال رسالة التحقق',
+        { code: failureCode },
+      );
+    }
   }
 
   return {
