@@ -130,7 +130,7 @@
 | تشغيل الجهاز `device_activation` | [features/tasks/device-activation.md](features/tasks/device-activation.md) | ✅ |
 | تشييك الجهاز `device_checkup` | [features/tasks/device-checkup.md](features/tasks/device-checkup.md) | — |
 | نقل الجهاز `device_transfer` | [features/tasks/device-transfer.md](features/tasks/device-transfer.md) | — |
-| فك الجهاز `device_disconnection` | [features/tasks/device-disconnection.md](features/tasks/device-disconnection.md) | 📝 |
+| فك الجهاز `device_disconnection` | [features/tasks/device-disconnection.md](features/tasks/device-disconnection.md) | ✅ |
 | سحب الجهاز `device_retrieval` | [features/tasks/device-retrieval.md](features/tasks/device-retrieval.md) | 📝 |
 | إرجاع الجهاز `device_return` | [features/tasks/device-return.md](features/tasks/device-return.md) | 📝 |
 | الصيانة الطارئة — النطاق المنفَّذ (V1) | [features/tasks/maintenance-v1.md](features/tasks/maintenance-v1.md) | ✅ |
@@ -213,6 +213,18 @@
 | [DEC-021](decisions/DEC-021-employee-status-change.md) | 2026-10-12 | تغيير حالة الموظف كعملية مستقلة | 🟢 معتمد ومنفَّذ برمجياً — غير منشور |
 | [DEC-022](decisions/DEC-022-employee-activity-log.md) | 2026-10-12 | السجل الداخلي للموظف وتاريخ إيقاف الخدمة | 🟢 معتمد ومنفَّذ برمجياً — غير منشور |
 | [DEC-023](decisions/DEC-023-visit-result-edit.md) | 2026-10-26 | تعديل نتائج مهام الزيارة («التراجع من نقطة») | 🟡 معتمد للتصميم — غير منفَّذ |
+| [DEC-024](decisions/DEC-024-device-activity-log-and-lifecycle.md) | 2026-11-19 | سجل تغييرات الجهاز المركب ودورة حياته وتعديل بياناته | 🟢 معتمد ومنفَّذ برمجياً — غير منشور |
+| [DEC-025](decisions/DEC-025-device-possession-transfer.md) | 2026-11-19 | نقل حيازة الجهاز إلى زبون آخر وانتقال أقساطه | 🟢 معتمد ومنفَّذ برمجياً — غير منشور |
+| [DEC-026](decisions/DEC-026-team-types.md) | 2026-11-23 | أنواع الفرق المعرّفة إدارياً (الخانات والوظائف والمهام المسموحة) | 🟡 معتمد للتصميم — قيد التنفيذ |
+| [DEC-027](decisions/DEC-027-task-result-without-visit.md) | 2026-11-24 | تسجيل نتيجة المهمة دون زيارة (مكتب، الزبون نفسه) | 🟡 معتمد للتصميم — غير منفَّذ |
+| [DEC-028](decisions/DEC-028-employee-second-team-after-plan-end.md) | 2026-12-03 | انتقال الموظف إلى فريق جديد بعد إنهاء خطة فريقه، ومنع العمل الجديد على الفريق المنتهي | 🟢 معتمد ومنفَّذ برمجياً — غير منشور |
+| [DEC-029](decisions/DEC-029-shared-callers-across-teams.md) | 2026-12-03 | موظف الاتصال يخدم أكثر من فريق في اليوم، ومن يرى كشف الفريق | 🟢 معتمد ومنفَّذ برمجياً — غير منشور |
+| [DEC-030](decisions/DEC-030-task-and-visit-reading-rules.md) | 2026-12-05 | قراءة واحدة للمهمة والزيارة: بيانات الزبون المحفوظة، والتأخر على التاريخ الفعّال، واستحقاق عرض الجهاز، والزيارة المُقفلة، و«مغلقة» للمهمة = مُغطّاة بمهمة أخرى | 🟡 معتمد — غير منفَّذ |
+| [DEC-031](decisions/DEC-031-periodic-commitment-status.md) | 2026-12-07 | حالة الالتزام للصيانة الدورية (حيادي، ضمن الالتزام، خارجه) وصفحة متابعتها | 🟡 معتمد للتصميم — غير منفَّذ |
+| [DEC-032](decisions/DEC-032-task-type-create-permissions.md) | 2026-12-12 | مفتاح إنشاء لكل نوع مهمة مع المفتاح العام، ومفتاح لفتح بلاغ الطوارئ | 🟡 معتمد — غير منفَّذ |
+| [DEC-033](decisions/DEC-033-not-interested-task-refusal.md) | 2026-12-13 | «غير مهتم» رفضٌ لمهام يختارها التيلماركتر: إلغاء التسويق، تأجيل الخدمة والتحصيل بدل تهدئة الزبون، إغلاق الجهة برفض كل مهامها، سبب إلزامي في سجل المكالمات الموحّد | 🟡 معتمد — غير منفَّذ |
+| [DEC-034](decisions/DEC-034-telemarketing-server-call-writes.md) | 2026-12-13 | كتابة ما بعد المكالمة على الخادم في معاملة واحدة، والمتابعة لمهام يختارها التيلماركتر، والحجز يسجّل مكالمته، ووسيلة الاتصال من قائمة ثابتة، وحذف بقايا الحجز القديم ومفاتيحه | 🟡 معتمد — غير منفَّذ |
+| [DEC-035](decisions/DEC-035-telemarketing-station-order.md) | 2026-12-13 | ترتيب محطات كشف التيلماركتر وتحضير جهات الاتصال من `station_order` المحفوظ، وفلتر المحطات بترتيب المسار ورقمه | 🟡 معتمد — غير منفَّذ |
 
 
 ---

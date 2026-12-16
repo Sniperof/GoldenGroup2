@@ -28,6 +28,7 @@ import DeviceManagement from './pages/DeviceManagement';
 import DeviceDetail from './pages/DeviceDetail';
 import DeviceProfilePage from './pages/devices/DeviceProfilePage'; // DEC-CT plan §2
 import InstalledDevicesList from './pages/devices/InstalledDevicesList';
+import PeriodicTrackingPage from './pages/devices/PeriodicTrackingPage';
 import ContractList from './pages/contracts/ContractList';
 import ContractForm from './pages/contracts/ContractForm';
 import ContractDetail from './pages/contracts/ContractDetail';
@@ -43,6 +44,9 @@ import TaskEvaluationLab from './pages/tasks/TaskEvaluationLab';
 import { HIDDEN_FEATURES_ENABLED } from './lib/hiddenFeatures';
 import OpenTasks from './pages/OpenTasks';
 import SystemSettings from './pages/SystemSettings';
+import ExchangeRates from './pages/admin/ExchangeRates';
+import FxDifferences from './pages/finance/FxDifferences';
+import UncoveredReceivables from './pages/tasks/UncoveredReceivables';
 import Branches from './pages/Branches';
 import Departments from './pages/Departments';
 import Vacancies from './pages/jobs/Vacancies';
@@ -61,6 +65,7 @@ import CustomerAppUsers from './pages/admin/CustomerAppUsers';
 import RolePermissions from './pages/admin/RolePermissions';
 import PermissionSettings from './pages/admin/PermissionSettings';
 import TaskTypes from './pages/admin/TaskTypes';
+import TeamTypes from './pages/admin/TeamTypes';
 import EmergencyActionTypes from './pages/admin/EmergencyActionTypes';
 import AppHomeBanners from './pages/admin/AppHomeBanners';
 import AppNotifications from './pages/admin/AppNotifications';
@@ -120,6 +125,7 @@ export default function App() {
                         <Route path="/devices/:id" element={<DeviceDetail />} />
                         {/* Branch-scoped operational list of installed devices (Group 1) */}
                         <Route path="/installed-devices" element={<InstalledDevicesList />} />
+                        <Route path="/periodic-tracking" element={<PeriodicTrackingPage />} />
                         {/* DEC-CT plan §2 — standalone profile for a customer's installed device */}
                         <Route path="/installed-devices/:id" element={<DeviceProfilePage />} />
                         <Route path="/geo" element={<GeoSettings />} />
@@ -205,6 +211,9 @@ export default function App() {
 
                         <Route path="/telemarketer" element={<RequireBranchContext><TelemarketerWorkspace /></RequireBranchContext>} />
                         <Route path="/settings" element={<SystemSettings />} />
+                        <Route path="/admin/exchange-rates" element={<ExchangeRates />} />
+                        <Route path="/fx-differences" element={<FxDifferences />} />
+                        <Route path="/receivables/uncovered" element={<UncoveredReceivables />} />
                         <Route path="/system-lists" element={<SystemLists />} />
                         <Route path="/branches" element={<Branches />} />
                         <Route path="/departments" element={<Departments />} />
@@ -232,6 +241,7 @@ export default function App() {
                         <Route path="/admin/roles/:id/permissions" element={<RolePermissions />} />
                         <Route path="/admin/permissions-settings" element={<PermissionSettings />} />
                         <Route path="/admin/task-types" element={<TaskTypes />} />
+                        <Route path="/admin/team-types" element={<TeamTypes />} />
                         <Route path="/admin/emergency-action-types" element={<EmergencyActionTypes />} />
                         <Route path="/admin/app-home-banners" element={<AppHomeBanners />} />
                         <Route path="/admin/app-notifications" element={<AppNotifications />} />

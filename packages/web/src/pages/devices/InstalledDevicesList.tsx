@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import { HardDrive, Eye, Loader2, ShieldCheck, MapPin, Search, SlidersHorizontal, ChevronDown, X, XCircle, Building2 } from '../../components/ui/icons';
 import SmartTable from '../../components/SmartTable';
@@ -9,6 +10,8 @@ import BranchScopeIndicator from '../../components/BranchScopeIndicator';
 import { useGeoCascade, GeoCascadeFields } from '../../components/filters/GeoCascadeFilter';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
+import type { PeriodicCommitmentLabel } from '../../lib/api';
+import { PERIODIC_STATE_CONFIG, PeriodicCommitmentCell } from '../../components/devices/PeriodicCommitmentBadge';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
@@ -38,6 +41,8 @@ interface InstalledDevice {
     contractNumber: string | null;
     customerName: string | null;
     branchName: string | null;
+    /** DEC-031: null when the user may not see periodic tracking on this device's branch. */
+    periodicCommitment?: PeriodicCommitmentLabel | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -114,6 +119,8 @@ export default function InstalledDevicesList() {
     const [branchOptions, setBranchOptions] = useState<{ id: number; name: string }[]>([]);
 
     const canViewDevices = hasPermission('installed_devices.view');
+    // DEC-031: the server fills the label only on rows the user may see it on.
+    const canViewPeriodicTracking = hasPermission('installed_devices.periodic_tracking.view');
 
     // Branch scope follows installed_devices.view (NOT identity): only a GLOBAL
     // viewer may narrow by branch; BRANCH is server-scoped. Devices are branch-only.
@@ -243,9 +250,9 @@ export default function InstalledDevicesList() {
     type Chip = { key: string; label: string; value: string; onRemove: () => void };
     const filterChips: Chip[] = [];
     if (filterStatus !== 'all') filterChips.push({ key: 'status', label: 'الحالة', value: statusConfig[filterStatus]?.label ?? filterStatus, onRemove: () => setFilterStatus('all') });
-    if (filterSource !== 'all') filterChips.push({ key: 'source', label: 'المصدر', value: sourceLabels[filterSource] ?? filterSource, onRemove: () => setFilterSource('all') });
+    if (filterSource !== 'all') filterChips.push({ key: 'source', label: 'المصدر', value: labelOf(sourceLabels, filterSource), onRemove: () => setFilterSource('all') });
     if (filterGolden !== 'all') filterChips.push({ key: 'golden', label: 'ضمان ذهبي', value: YESNO_LABELS[filterGolden], onRemove: () => setFilterGolden('all') });
-    if (filterSaleSubtype !== 'all') filterChips.push({ key: 'subtype', label: 'النوع الفرعي', value: subtypeLabels[filterSaleSubtype] ?? filterSaleSubtype, onRemove: () => setFilterSaleSubtype('all') });
+    if (filterSaleSubtype !== 'all') filterChips.push({ key: 'subtype', label: 'النوع الفرعي', value: labelOf(subtypeLabels, filterSaleSubtype), onRemove: () => setFilterSaleSubtype('all') });
     if (filterDeviceModel !== 'all') filterChips.push({ key: 'model', label: 'الموديل', value: deviceModelOptions.find((m) => String(m.id) === filterDeviceModel)?.name ?? filterDeviceModel, onRemove: () => setFilterDeviceModel('all') });
     if (filterServiceAgreement !== 'all') filterChips.push({ key: 'sa', label: 'اتفاق خدمة ساري', value: YESNO_LABELS[filterServiceAgreement], onRemove: () => setFilterServiceAgreement('all') });
     if (filterWarrantyExpiring !== 'all') filterChips.push({ key: 'exp', label: 'كفالة تنتهي خلال', value: `${filterWarrantyExpiring} يوم`, onRemove: () => setFilterWarrantyExpiring('all') });
@@ -284,11 +291,11 @@ export default function InstalledDevicesList() {
         {
             key: 'deviceSource', label: 'المصدر',
             render: (d) => {
-                const subtype = d.deviceSource !== 'external' && d.saleSubtype ? subtypeLabels[d.saleSubtype] ?? d.saleSubtype : null;
+                const subtype = d.deviceSource !== 'external' && d.saleSubtype ? labelOf(subtypeLabels, d.saleSubtype): null;
                 return (
                     <div className="flex items-center gap-1.5">
                         <span className={`px-2 py-0.5 rounded text-xs font-medium ${d.deviceSource === 'external' ? 'bg-fuchsia-50 text-fuchsia-700' : 'bg-slate-50 text-slate-600'}`}>
-                            {sourceLabels[d.deviceSource] || d.deviceSource}
+                            {labelOf(sourceLabels, d.deviceSource)}
                         </span>
                         {subtype && (
                             <span className="px-1.5 py-0.5 rounded text-xs font-medium bg-sky-50 text-sky-700">{subtype}</span>
@@ -324,10 +331,17 @@ export default function InstalledDevicesList() {
         {
             key: 'status', label: 'الحالة', sortable: true,
             render: (d) => {
-                const s = statusConfig[d.status] ?? { label: d.status, style: 'bg-slate-50 text-slate-600 border-slate-200' };
+                const s = statusConfig[d.status] ?? { label: labelOf({}, d.status), style: 'bg-slate-50 text-slate-600 border-slate-200' };
                 return <span className={`px-2.5 py-1 rounded-full text-xs font-medium border ${s.style}`}>{s.label}</span>;
             },
         },
+        ...(canViewPeriodicTracking ? [{
+            key: 'periodicCommitment', label: 'حالة الدورية',
+            exportValue: (d: InstalledDevice) => d.periodicCommitment ? PERIODIC_STATE_CONFIG[d.periodicCommitment.state]?.label ?? '' : '',
+            render: (d: InstalledDevice) => d.periodicCommitment
+                ? <PeriodicCommitmentCell label={d.periodicCommitment} />
+                : <span className="text-xs text-slate-400">—</span>,
+        } satisfies ColumnDef<InstalledDevice>] : []),
     ];
 
     if (!canViewDevices) {

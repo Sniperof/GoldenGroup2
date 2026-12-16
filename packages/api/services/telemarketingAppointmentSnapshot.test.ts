@@ -11,13 +11,15 @@ test('reads both flat and structured customer snapshot addresses', () => {
   assert.equal(getSnapshotAddress({ address: { detailedAddress: 'جرمانا، شارع البلدية' } }), 'جرمانا، شارع البلدية');
 });
 
-test('booking address prefers the frozen task location over client fallbacks', () => {
+test('booking address saves the current task location, not the call-list copy', () => {
   assert.equal(resolveBookingAddress({
-    taskListAddress: 'عنوان الجهاز المثبت',
-    taskLocationAddress: 'عنوان مهمة بديل',
+    taskListAddress: 'عنوان القائمة القديم',
+    taskLocationAddress: 'العنوان الحالي',
     suppliedSnapshot: { addressText: 'عنوان مرسل من الواجهة' },
     customerAddress: 'عنوان الزبون العام',
-  }), 'عنوان الجهاز المثبت');
+  }), 'العنوان الحالي');
+  // The call-list copy is only the last resort.
+  assert.equal(resolveBookingAddress({ taskListAddress: 'عنوان القائمة القديم' }), 'عنوان القائمة القديم');
 });
 
 test('resolved address is written as a flat compatibility field without losing snapshot data', () => {

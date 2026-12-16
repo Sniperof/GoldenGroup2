@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { OPEN_TASK_FAMILY_LABELS } from '@golden-crm/shared';
+import { OPEN_TASK_FAMILY_LABELS, getOutcomeMeta, labelOf, taskStatusLabel } from '@golden-crm/shared';
 import {
   AlertTriangle,
   ArrowRight,
@@ -47,6 +47,7 @@ import {
   type PlanningCurationDashboardResponse,
   type PlanningCurationRow,
   type PlanningCurationSelector,
+  type PlanningContactCall,
   type PlanningCurationTask,
   type PlanningDashboardFilters,
   type PlanningDayCycleSummary,
@@ -129,19 +130,6 @@ const LIFECYCLE_META: Record<
   },
 };
 
-const TASK_STATUS_LABELS: Record<string, string> = {
-  open: 'قيد الانتظار',
-  needs_follow_up: 'تحتاج متابعة',
-  assigned: 'مسندة للتخطيط',
-  in_scheduling: 'قيد الجدولة',
-  scheduled: 'مجدولة',
-  waiting_execution: 'بانتظار التنفيذ',
-  in_execution: 'قيد التنفيذ',
-  ended: 'منتهية',
-  completed: 'مكتملة',
-  closed: 'مغلقة',
-};
-
 const PRIORITY_LABELS: Record<string, string> = {
   low: 'منخفضة',
   normal: 'عادية',
@@ -220,7 +208,6 @@ const fromNumberCsv = (value: string | null) => fromCsv(value)
 function initialFilters(searchParams: URLSearchParams): PlanningDashboardFilters {
   const lifecycleStatuses = fromCsv(searchParams.get('status'))
     .filter(value => ['ready', 'queued', 'in_call_list', 'contacted', 'closed'].includes(value)) as LifecycleStatus[];
-  const due = searchParams.get('due');
   const optionalNonNegativeInteger = (key: string) => {
     const raw = searchParams.get(key);
     if (raw == null || raw.trim() === '') return undefined;
@@ -255,12 +242,18 @@ function initialFilters(searchParams: URLSearchParams): PlanningDashboardFilters
     ...(fromCsv(searchParams.get('priorities')).length
       ? { priorities: fromCsv(searchParams.get('priorities')) }
       : {}),
-    ...(['OVERDUE', 'ON_DATE', 'FUTURE', 'NO_DATE'].includes(due ?? '')
-      ? { dueState: due as PlanningDashboardFilters['dueState'] }
-      : {}),
     ...(fromCsv(searchParams.get('exclusions')).length
       ? {
           exclusionLayers: fromCsv(searchParams.get('exclusions')) as PlanningDashboardFilters['exclusionLayers'],
+        }
+      : {}),
+    ...(fromCsv(searchParams.get('lastCall')).length
+      ? { lastCallOutcomes: fromCsv(searchParams.get('lastCall')) }
+      : {}),
+    ...(fromCsv(searchParams.get('commitment')).length
+      ? {
+          periodicCommitmentStates: fromCsv(searchParams.get('commitment'))
+            .filter(value => ['neutral', 'within', 'outside'].includes(value)) as PlanningDashboardFilters['periodicCommitmentStates'],
         }
       : {}),
   };
@@ -309,6 +302,86 @@ function contactAttemptLabel(count: number): string {
   if (count === 2) return 'محاولتا اتصال';
   if (count >= 3 && count <= 10) return `${count} محاولات اتصال`;
   return `${count} محاولة اتصال`;
+}
+
+function callOutcomeLabel(code: string): string {
+  return getOutcomeMeta(code).label;
+}
+
+// Colour by outcome group: booked green, follow-up/service amber,
+// not reached red, reached without appointment neutral.
+function callOutcomeTone(code: string): string {
+  const group = getOutcomeMeta(code).group;
+  if (group === 'booked') return 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  if (group === 'follow_up' || group === 'service_request') return 'border-amber-200 bg-amber-50 text-amber-700';
+  if (group === 'not_reached') return 'border-red-200 bg-red-50 text-red-700';
+  return 'border-slate-200 bg-slate-50 text-slate-600';
+}
+
+function formatCallTime(value: string | null): string {
+  if (!value) return '—';
+  return new Date(value).toLocaleString('ar-SY', {
+    day: 'numeric',
+    month: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function LastCallCell({ call, attempts }: { call: PlanningContactCall | null; attempts: number }) {
+  if (!call) {
+    return <span className="text-xs font-bold text-slate-400">لا يوجد اتصال</span>;
+  }
+  return (
+    <div className="max-w-[260px] min-w-[200px]">
+      <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-bold ${callOutcomeTone(call.outcome)}`}>
+        {callOutcomeLabel(call.outcome)}
+      </span>
+      {call.notes && (
+        <p className="mt-1 line-clamp-2 text-xs text-slate-700" title={call.notes}>
+          {call.notes}
+        </p>
+      )}
+      <p className="mt-1 text-[10px] text-slate-400">
+        {formatCallTime(call.calledAt)}
+        {call.calledByName ? ` · ${call.calledByName}` : ''}
+        {attempts > 1 ? ` · ${contactAttemptLabel(attempts)}` : ''}
+      </p>
+    </div>
+  );
+}
+
+function CallHistory({ calls }: { calls: PlanningContactCall[] }) {
+  return (
+    <div className="mb-4">
+      <p className="mb-2 text-sm font-black text-slate-700">سجل الاتصالات</p>
+      {calls.length === 0 ? (
+        <p className="text-xs text-slate-400">لم يُسجَّل أي اتصال على جهة الاتصال هذه.</p>
+      ) : (
+        <ol className="space-y-1.5">
+          {calls.map(call => (
+            <li key={call.id} className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className={`rounded-full border px-2 py-0.5 font-bold ${callOutcomeTone(call.outcome)}`}>
+                  {callOutcomeLabel(call.outcome)}
+                </span>
+                <span className="text-slate-500">{formatCallTime(call.calledAt)}</span>
+                {call.calledByName && <span className="font-bold text-slate-600">{call.calledByName}</span>}
+                {call.contactNumber && (
+                  <span dir="ltr" className="font-mono text-slate-400">
+                    {call.contactNumber}{call.contactLabel ? ` (${call.contactLabel})` : ''}
+                  </span>
+                )}
+              </div>
+              <p className={`mt-1 whitespace-pre-wrap text-xs ${call.notes ? 'text-slate-700' : 'text-slate-400'}`}>
+                {call.notes ?? 'بلا ملاحظة'}
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
 }
 
 function fallbackTeamLabel(teamKey: string): string {
@@ -475,17 +548,20 @@ function SortButton({
   currentKey,
   direction,
   onSort,
+  title,
 }: {
   label: string;
   sortKey: SortKey;
   currentKey: SortKey;
   direction: SortDir;
   onSort: (key: SortKey) => void;
+  title?: string;
 }) {
   const active = currentKey === sortKey;
   return (
     <button
       type="button"
+      title={title}
       onClick={() => onSort(sortKey)}
       className="inline-flex items-center gap-1 hover:text-slate-800"
     >
@@ -758,6 +834,7 @@ export default function PlanningContactTargets() {
   const teamLabel = data?.teamLabel || teamLabelFromUrl;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -810,8 +887,9 @@ export default function PlanningContactTargets() {
     put('taskTypes', toCsv(filters.taskTypes));
     put('families', toCsv(filters.taskFamilies));
     put('priorities', toCsv(filters.priorities));
-    put('due', filters.dueState ?? '');
     put('exclusions', toCsv(filters.exclusionLayers));
+    put('lastCall', toCsv(filters.lastCallOutcomes));
+    put('commitment', toCsv(filters.periodicCommitmentStates));
     put('minTasks', filters.minTaskCount == null ? '' : String(filters.minTaskCount));
     put('maxTasks', filters.maxTaskCount == null ? '' : String(filters.maxTaskCount));
     // Clear removed controls from legacy/bookmarked URLs so an invisible
@@ -855,6 +933,7 @@ export default function PlanningContactTargets() {
       });
       if (sequence !== requestSequence.current) return;
       setData(result);
+      setLastRefreshedAt(new Date());
       if (result.pagination.page !== page) setPage(result.pagination.page);
     } catch (error) {
       if (sequence !== requestSequence.current) return;
@@ -872,17 +951,12 @@ export default function PlanningContactTargets() {
     // loadData intentionally owns the complete server query.
   }, [branchId, date, filtersKey, limit, page, sortDir, sortKey, teamKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    const refreshVisibleDashboard = () => {
-      if (document.visibilityState === 'visible') void loadData();
-    };
-    const intervalId = window.setInterval(refreshVisibleDashboard, 30_000);
-    document.addEventListener('visibilitychange', refreshVisibleDashboard);
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', refreshVisibleDashboard);
-    };
-  }, [loadData]);
+  // No polling and no refresh on tab focus: the data reloads only when the
+  // user changes the query (filters, page, sort, date) or presses «تحديث البيانات».
+  const refreshNow = useCallback(() => {
+    if (loading || refreshing) return;
+    void loadData();
+  }, [loadData, loading, refreshing]);
 
   useEffect(() => {
     setSelection(current => EMPTY_SELECTION(current.scope));
@@ -1269,21 +1343,32 @@ export default function PlanningContactTargets() {
                 {cycleClosed ? 'الخطة منتهية' : data.cycle.status === 'active' ? 'الخطة فعالة' : 'قيد التخطيط'}
               </span>
             )}
-            <label className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-600">
+            {/* The team key is positional within its day, so this screen is bound
+                to one (team, day) pair — the day is shown, not chosen here. */}
+            <span
+              className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-600"
+              title="يوم الخطة — لتغييره ارجع إلى ملخص الخطة"
+            >
               <Calendar className="h-4 w-4 text-sky-600" />
-              <input
-                type="date"
-                value={date}
-                onChange={event => {
-                  const next = new URLSearchParams(searchParams);
-                  next.set('date', event.target.value);
-                  next.set('page', '1');
-                  setSearchParams(next);
-                  clearSelection();
-                }}
-                className="bg-transparent font-mono text-sm outline-none"
-              />
-            </label>
+              <span className="font-mono text-sm">{date}</span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={refreshNow}
+                disabled={loading || refreshing}
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 text-sm font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+                title="إعادة تحميل جهات الاتصال من الخادم — الصفحة لا تتحدث تلقائيًا"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading || refreshing ? 'animate-spin' : ''}`} />
+                {loading || refreshing ? 'جارٍ التحديث…' : 'تحديث البيانات'}
+              </button>
+              <span className="text-[11px] font-bold text-slate-400">
+                {lastRefreshedAt
+                  ? `آخر تحديث ${lastRefreshedAt.toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                  : 'لم يُحمَّل بعد'}
+              </span>
+            </div>
             <button
               type="button"
               onClick={handleSync}
@@ -1523,22 +1608,32 @@ export default function PlanningContactTargets() {
                   exclusionLayers: values as PlanningDashboardFilters['exclusionLayers'],
                 })}
               />
-
-              <Select
-                value={filters.dueState ?? 'all'}
-                onChange={value => updateFilters({
-                  dueState: value === 'all' ? undefined : value as PlanningDashboardFilters['dueState'],
-                })}
-                ariaLabel="الاستحقاق"
-                className="w-full"
-                options={[
-                  { value: 'all', label: 'كل الاستحقاقات' },
-                  { value: 'OVERDUE', label: 'متأخرة' },
-                  { value: 'ON_DATE', label: 'مطلوبة في يوم الخطة' },
-                  { value: 'FUTURE', label: 'مستقبلية' },
-                  { value: 'NO_DATE', label: 'بلا تاريخ' },
-                ]}
+              <MultiChoiceFilter
+                label="نتيجة آخر اتصال"
+                values={filters.lastCallOutcomes ?? []}
+                options={(data?.facets.lastCallOutcomes ?? []).map(item => ({
+                  value: item.value,
+                  label: item.label,
+                  count: item.count,
+                }))}
+                onChange={values => updateFilters({ lastCallOutcomes: values })}
               />
+              {/* DEC-031: contacts with ≥1 open periodic task in the chosen states.
+                  The server sends the facet only to holders of the tracking permission. */}
+              {(data?.facets.periodicCommitment?.length ?? 0) > 0 && (
+                <MultiChoiceFilter
+                  label="حالة الالتزام بالدورية"
+                  values={filters.periodicCommitmentStates ?? []}
+                  options={(data?.facets.periodicCommitment ?? []).map(item => ({
+                    value: item.value,
+                    label: item.label,
+                    count: item.count,
+                  }))}
+                  onChange={values => updateFilters({
+                    periodicCommitmentStates: values as PlanningDashboardFilters['periodicCommitmentStates'],
+                  })}
+                />
+              )}
               <label className="block">
                 <span className="mb-1 block text-[11px] font-bold text-slate-500">أقل عدد مهام</span>
                 <input
@@ -1787,13 +1882,21 @@ export default function PlanningContactTargets() {
                     <SortButton label="الزبون" sortKey="clientName" currentKey={sortKey} direction={sortDir} onSort={handleSort} />
                   </DataTable.Th>
                   <DataTable.Th>
-                    <SortButton label="موقع العمل" sortKey="station" currentKey={sortKey} direction={sortDir} onSort={handleSort} />
+                    <SortButton
+                      label="موقع العمل"
+                      sortKey="station"
+                      currentKey={sortKey}
+                      direction={sortDir}
+                      onSort={handleSort}
+                      title="حسب ترتيب المحطات في نطاق العمل: من بداية المسار إلى نهايته، أو بالعكس"
+                    />
                   </DataTable.Th>
                   <DataTable.Th>الإسناد والملكية</DataTable.Th>
                   <DataTable.Th>القيود الفعالة</DataTable.Th>
                   <DataTable.Th>
                     <SortButton label="حالة جهة الاتصال" sortKey="status" currentKey={sortKey} direction={sortDir} onSort={handleSort} />
                   </DataTable.Th>
+                  <DataTable.Th>آخر اتصال</DataTable.Th>
                   <DataTable.Th align="center" className="w-20">تفاصيل</DataTable.Th>
                 </DataTable.Row>
               </DataTable.Head>
@@ -1866,19 +1969,23 @@ export default function PlanningContactTargets() {
                             <MapPin className="h-4 w-4 shrink-0 text-sky-500" />
                             <span>{row.workLocationName || 'موقع غير مكتمل'}</span>
                           </div>
-                          {row.workLocationGeoUnitId && (
-                            <span className="mt-1 block text-[10px] text-slate-400">#{row.workLocationGeoUnitId}</span>
+                          {row.addressChange && (
+                            <p
+                              className="mt-1 text-[11px] font-black text-amber-700"
+                              title="الموقع محفوظ مع الخطة المعتمدة، وعنوان الزبون الحالي مختلف"
+                            >
+                              تغيّر العنوان: {row.addressChange.currentName || 'غير محدد'}
+                            </p>
                           )}
                         </DataTable.Td>
                         <DataTable.Td>
                           <p className="max-w-[210px] text-xs font-bold text-slate-700">
                             {ownershipLabel(row.ownershipType, row.ownerLabel)}
                           </p>
-                          <p className="mt-1 text-[10px] text-slate-400">
-                            {row.tasks.some(task => task.assignment.teamKey)
-                              ? teamLabel
-                              : 'غير مسندة حاليًا'}
-                          </p>
+                          {/* The team is the page's own (title); only the exception is shown. */}
+                          {!row.tasks.some(task => task.assignment.teamKey) && (
+                            <p className="mt-1 text-[10px] text-slate-400">غير مسندة حاليًا</p>
+                          )}
                         </DataTable.Td>
                         <DataTable.Td>
                           <div className="flex max-w-[290px] flex-wrap gap-1.5">
@@ -1932,6 +2039,9 @@ export default function PlanningContactTargets() {
                             </p>
                           </div>
                         </DataTable.Td>
+                        <DataTable.Td>
+                          <LastCallCell call={row.lastCall ?? null} attempts={row.contactTarget?.attemptCount ?? 0} />
+                        </DataTable.Td>
                         <DataTable.Td align="center">
                           <button
                             type="button"
@@ -1951,7 +2061,8 @@ export default function PlanningContactTargets() {
                       </DataTable.Row>
                       {expanded && (
                         <tr>
-                          <td colSpan={7} className="border-t border-sky-100 bg-slate-50/70 px-5 py-4">
+                          <td colSpan={8} className="border-t border-sky-100 bg-slate-50/70 px-5 py-4">
+                            {row.contactTarget && <CallHistory calls={row.callHistory ?? []} />}
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                               <div>
                                 <p className="text-sm font-black text-slate-700">مهام جهة الاتصال في هذا الموقع</p>
@@ -2021,9 +2132,9 @@ export default function PlanningContactTargets() {
                                           )}
                                         </div>
                                         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                                          <span>{TASK_STATUS_LABELS[task.status] ?? task.status}</span>
+                                          <span>{taskStatusLabel(task.status)}</span>
                                           <span>العائلة: {taskFamilyLabel(task.taskFamily)}</span>
-                                          {task.priority && <span>الأولوية: {PRIORITY_LABELS[task.priority] ?? task.priority}</span>}
+                                          {task.priority && <span>الأولوية: {labelOf(PRIORITY_LABELS, task.priority)}</span>}
                                           {task.dueDate && <span>الاستحقاق: {task.dueDate.slice(0, 10)}</span>}
                                           {task.expectedDate && <span>المتوقع: {task.expectedDate.slice(0, 10)}</span>}
                                         </div>
@@ -2199,6 +2310,9 @@ export default function PlanningContactTargets() {
           <div className="space-y-4 text-sm text-slate-700">
             <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">
               هذا الإجراء نهائي لهذه الدورة. سيبقى سجل القائمة والاتصالات محفوظاً، ولن يمكن توليد أو إسناد مهام جديدة داخلها.
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+              لن يقبل الفريق أي حجز أو عمل جديد اليوم بعد الإنهاء، عدا الصيانة الطارئة ما دام أحد أعضائه لم ينتقل إلى فريق آخر. الزيارات المحجوزة تبقى كما هي، ويصبح أعضاء الفريق متاحين للانتقال إلى فريق جديد بعد انتهاء زياراتهم.
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl border border-slate-200 p-3"><b className="block text-xl">{closePreview.contactTargetsClosed}</b> جهات اتصال ستغلق</div>

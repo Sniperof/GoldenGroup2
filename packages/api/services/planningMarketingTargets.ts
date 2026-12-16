@@ -1,11 +1,14 @@
 import pool from '../db.js';
-import { resolveTeamPlanningScope } from './teamPlanningScope.js';
+import { resolveTeamPlanningScopeForTeam } from './teamPlanningScope.js';
+import { TEAM_KEY_PATTERN, isEmergencyTeam, loadResolvedTeam } from './daySchedule.js';
+import { applyTeamCapability, grainKey, type BlockedGrain } from './teamCapability.js';
 import {
   buildPlanningContactContextAvailablePredicate,
   buildPlanningTaskExcludedPredicate,
   buildPlanningTaskAvailablePredicate,
+  buildRefusalDeferralClearPredicate,
 } from './planningContactTargetScope.js';
-import type { CustomerOwnership } from '@golden-crm/shared';
+import { normalizeStationOrder, type CustomerOwnership } from '@golden-crm/shared';
 import {
   buildClientLifecycleStatusSql,
   buildCustomerOwnershipSelectColumns,
@@ -138,6 +141,8 @@ export type PlanningMarketingTargetsResponse = {
   technicianHrUserId?: number | null;
   companyHrUserIds?: number[];
   actorHrUserIds?: number[];
+  /** DEC-026 D6: grains left whole to a team that can do every task. */
+  capabilityBlocked?: CapabilityBlockedSummary;
   reason: string | null;
 };
 
@@ -174,55 +179,6 @@ function normalizeExtraZones(value: unknown): number[] {
   return value
     .map(parsePositiveInteger)
     .filter((zoneId): zoneId is number => zoneId != null);
-}
-
-function normalizeNumberList(values: unknown): number[] {
-  if (!Array.isArray(values)) return [];
-  return values
-    .map(parsePositiveInteger)
-    .filter((value): value is number => value != null);
-}
-
-async function resolveMarketingActorHrUserIds(params: {
-  branchId: number;
-  telemarketerEmployeeIds: unknown;
-  supervisorHrUserId: number | null;
-  technicianHrUserId?: number | null;
-}): Promise<number[]> {
-  const selectedTelemarketerEmployeeIds = normalizeNumberList(params.telemarketerEmployeeIds);
-
-  const query = selectedTelemarketerEmployeeIds.length > 0
-    ? `
-        SELECT u.id
-          FROM hr_users u
-          JOIN employees e ON e.id = u.employee_id
-         WHERE u.employee_id = ANY($1::int[])
-           AND u.is_active = TRUE
-           AND e.status = 'active'
-           AND e.role = 'telemarketer'
-      `
-    : `
-        SELECT u.id
-          FROM hr_users u
-          JOIN employees e ON e.id = u.employee_id
-         WHERE u.branch_id = $1
-           AND u.employee_id IS NOT NULL
-           AND u.is_active = TRUE
-           AND e.status = 'active'
-           AND e.role = 'telemarketer'
-      `;
-
-  const { rows } = await pool.query<{ id: number }>(query, selectedTelemarketerEmployeeIds.length > 0
-    ? [selectedTelemarketerEmployeeIds]
-    : [params.branchId]);
-
-  const actorIds = [
-    params.supervisorHrUserId,
-    params.technicianHrUserId ?? null,   // technician owns clients too
-    ...rows.map(row => Number(row.id)),
-  ].filter((id): id is number => Number.isInteger(id) && id > 0);
-
-  return actorIds.filter((id, index) => actorIds.indexOf(id) === index);
 }
 
 function buildEmptyResponse(params: {
@@ -294,9 +250,15 @@ export function buildOpenTaskEligibilityPredicate(
     `;
   }
 
-  // DEC-006 D36: needs_follow_up tasks are driven by expected_date, not due_date,
-  // and become eligible one day before the promised follow-up date. The configured
-  // planning window applies only to fresh/open tasks.
+  // DEC-006 D36: needs_follow_up tasks are driven by expected_date, not due_date.
+  // The intent is a visit ON the promised date, called one day before it. When
+  // the anchor is the execution day D (today plans tomorrow, DEC-009 لبنة 2) the
+  // call already happens on D-1, so the task belongs to the plan for D >= E:
+  // `expected_date <= D`. Adding another day here would put it in the plan for
+  // E-1 — a visit one day before the promise. Only the legacy CURRENT_DATE
+  // anchor (the call day) keeps the one-day lead. The configured planning
+  // window applies only to fresh/open tasks.
+  const followUpLead = dateExpr === 'CURRENT_DATE' ? " + INTERVAL '1 day'" : '';
   return `
     ${statusClause}
     AND ${ttcAlias}.is_active = TRUE
@@ -306,7 +268,7 @@ export function buildOpenTaskEligibilityPredicate(
         ${otAlias}.status = 'needs_follow_up'
         AND (
           ${otAlias}.expected_date IS NULL
-          OR ${otAlias}.expected_date <= ${dateExpr} + INTERVAL '1 day'
+          OR ${otAlias}.expected_date <= ${dateExpr}${followUpLead}
         )
       )
       OR (
@@ -387,6 +349,33 @@ export async function resolveTeamZoneIds(
   const routes = normalizeRoutes(rows[0].routes);
   const extraZones = normalizeExtraZones(rows[0].extraZones);
   return buildZoneIds(routes, extraZones, db);
+}
+
+/**
+ * DEC-035 D1: the team's stations for a day in the order the planner saved
+ * (route_assignments.station_order), cleaned against the day's actual stations
+ * by the planner screen's own rule (normalizeStationOrder). Every reader that
+ * orders by station reads from here; resolveTeamZoneIds stays the station SET
+ * (eligibility, booking) and is unchanged. [] when the day has no assignment.
+ */
+export async function resolveTeamStationOrder(
+  date: string,
+  teamKey: string,
+  db: Queryable = pool,
+): Promise<number[]> {
+  const { rows } = await db.query(
+    'SELECT routes, extra_zones AS "extraZones", station_order AS "stationOrder" FROM route_assignments WHERE key = $1',
+    [`${date}_${teamKey}`],
+  );
+  if (!rows[0]) return [];
+  const zoneIds = await buildZoneIds(normalizeRoutes(rows[0].routes), normalizeExtraZones(rows[0].extraZones), db);
+  return normalizeStationOrder(normalizeSavedStationOrder(rows[0].stationOrder), zoneIds);
+}
+
+/** station_order as saved (jsonb array of ids); anything else counts as no order. */
+function normalizeSavedStationOrder(value: unknown): number[] {
+  const parsed = typeof value === 'string' ? (() => { try { return JSON.parse(value); } catch { return null; } })() : value;
+  return Array.isArray(parsed) ? parsed.map(Number).filter(id => Number.isInteger(id) && id > 0) : [];
 }
 
 /**
@@ -519,48 +508,32 @@ export async function getPlanningMarketingTargets(params: {
   countsOnly?: boolean;
 }): Promise<PlanningMarketingTargetsResponse> {
   const { date, teamKey, branchId, mode = 'planning', countsOnly = false } = params;
-  const keyMatch = teamKey.match(/^(team|solo)_(\d+)$/);
-
-  if (!keyMatch) {
+  if (!TEAM_KEY_PATTERN.test(teamKey)) {
     throw new Error('teamKey must be team_X or solo_X');
   }
 
-  if (keyMatch[1] === 'solo') {
+  const team = await loadResolvedTeam(pool, date, teamKey);
+  if (team && isEmergencyTeam(team)) {
     return buildEmptyResponse({ teamKey, reason: 'SOLO_HAS_NO_MARKETING_LOAD' });
   }
-
-  const teamIndex = Number(keyMatch[2]);
-  const { rows: scheduleRows } = await pool.query(
-    'SELECT teams FROM day_schedules WHERE date = $1',
-    [date],
-  );
-
-  const teams = scheduleRows[0]?.teams;
-  const team = Array.isArray(teams) ? teams[teamIndex] : null;
   if (!team) {
     return buildEmptyResponse({ teamKey, reason: 'TEAM_NOT_FOUND' });
   }
 
-  const scope = await resolveTeamPlanningScope({
-    supervisor: team.supervisor,
-    technician: team.technician,
-    branchId,
-  });
+  const scope = await resolveTeamPlanningScopeForTeam(team, branchId);
 
+  // One owner set for count (#1) and assignment (#2): the team's owning
+  // members (DEC-026 D4: lead + owning field slots) + company accounts.
+  // Caller slots are not owners (PL-R014), so a client personally owned by a
+  // telemarketer is neither counted nor assigned.
   const {
     supervisorEmployeeId,
     supervisorHrUserId,
     technicianEmployeeId,
     technicianHrUserId,
     companyHrUserIds,
+    actorHrUserIds,
   } = scope;
-
-  const actorHrUserIds = await resolveMarketingActorHrUserIds({
-    branchId,
-    telemarketerEmployeeIds: team.telemarketers,
-    supervisorHrUserId,
-    technicianHrUserId,   // include technician: clients personally assigned to the technician are visible
-  });
   const assignmentKey = `${date}_${teamKey}`;
   const { rows: assignmentRows } = await pool.query(
     'SELECT routes, extra_zones AS "extraZones" FROM route_assignments WHERE key = $1',
@@ -609,118 +582,109 @@ export async function getPlanningMarketingTargets(params: {
   //   1. Waiting tasks (open/needs_follow_up) that pass the N-window check
   //   2. Already-assigned tasks for THIS team/date (post-sync idempotency fix)
   //   This prevents the zone count from dropping to 0 after syncAssignedTasks runs.
-  const { rows: countsByZoneRows } = await pool.query(
+  // Unit = the planning grain (client + effective work location + D), PL-R008.
+  // Task-driven like the assignment query (#2): every eligible task contributes
+  // its own location, so a client with work at two locations counts once in
+  // EACH zone, and no task is hidden behind a "newest task per client" pick.
+  // Filters mirror #2: client active/not deleted, block conditions, unfinished
+  // visit, department gate, grain held by another team, ownership scope.
+  // DEC-026: the rows come back per task so the capability rule (D5/D6/D7)
+  // runs exactly as in #2 before counting.
+  const { rows: countTaskRows } = await pool.query(
     `
       SELECT
         effective_zone AS "zoneId",
-        COUNT(*)::int  AS count
+        client_id AS "clientId",
+        task_type AS "taskType",
+        committed_to_team AS "committedToTeam"
       FROM (
-        SELECT DISTINCT ON (c.id)
+        SELECT
+          ot.client_id,
+          ot.task_type,
+          (ot.assigned_team_key = $5 AND ot.assigned_for_date = $4::date) AS committed_to_team,
           CASE
-            WHEN ttc_eff.location_basis IN ('contract', 'device')
-              THEN ct_loc.installation_geo_unit_id
-            -- clients.neighborhood is already INTEGER; NULL means "no zone".
+            WHEN ttc.location_basis IN ('contract', 'device')
+              THEN inst.installation_geo_unit_id
             -- DEC-009 لبنة 5 — deepest available level: neighborhood, else district.
-          ELSE COALESCE(c.neighborhood, c.district)
+            ELSE COALESCE(c.neighborhood, c.district)
           END AS effective_zone
-        FROM clients c
-        LEFT JOIN LATERAL (
-          SELECT ot_inner.id, ot_inner.device_id, ttc_inner.location_basis
-          FROM open_tasks ot_inner
-          INNER JOIN task_type_config ttc_inner ON ttc_inner.task_type = ot_inner.task_type
-          WHERE ot_inner.client_id = c.id
-            AND ot_inner.branch_id = $1
-            AND ${buildDeviceGatePredicate('ot_inner', 'ttc_inner', '$6', '$7')}
-            AND (
-              -- Branch 1: unsynced — still in waiting phase
-              (
-                ${buildOpenTaskEligibilityPredicate('ot_inner', 'ttc_inner', 'planning', '$4::date')}
-                AND ${buildPlanningTaskAvailablePredicate('ot_inner', '$5', '$4')}
-              )
-              -- Branch 2: already synced to this team (any sync date) — still unprocessed
-              OR (
-                ot_inner.status = 'assigned'
-                AND ot_inner.assigned_team_key = $5
-                AND ttc_inner.is_active = TRUE
-                AND ${buildPlanningTaskAvailablePredicate('ot_inner', '$5', '$4')}
-              )
-              -- Branch 3: ${TEAM_DAY_IN_PROGRESS_COMMENT}
-              OR (
-                ot_inner.status IN (${TEAM_DAY_IN_PROGRESS_STATUSES_SQL})
-                AND ot_inner.assigned_team_key = $5
-                AND ot_inner.assigned_for_date = $4::date
-                AND ${buildPlanningTaskAvailablePredicate('ot_inner', '$5', '$4')}
-              )
-            )
-          ORDER BY ot_inner.created_at DESC
-          LIMIT 1
-        ) ttc_eff ON TRUE
+        FROM open_tasks ot
+        INNER JOIN task_type_config ttc ON ttc.task_type = ot.task_type
+        INNER JOIN clients c ON c.id = ot.client_id
         -- DEC-005 D27: device-basis tasks resolve through the task's own
-        -- installed_device. Do not fall back to "latest device for customer";
-        -- a customer may own multiple devices in different locations.
-        LEFT JOIN LATERAL (
-          SELECT inst.installation_geo_unit_id
-          FROM installed_devices inst
-          WHERE inst.id = ttc_eff.device_id
-            AND inst.installation_geo_unit_id IS NOT NULL
-          LIMIT 1
-        ) ct_loc ON ttc_eff.location_basis IN ('contract', 'device')
-        LEFT JOIN LATERAL (
-          -- Phase 4 refactor (Q-C): read from field_visits + visit_tasks instead of
-          -- the legacy marketing_visits + marketing_visit_tasks pair. The bridge
-          -- migration 148 backfilled visit_tasks.source_open_task_id from the
-          -- legacy rows so historical unfinished detection is preserved.
-          SELECT 1 AS has_unfinished_visit
-          FROM visit_tasks vt
-          JOIN field_visits fv ON fv.id = vt.field_visit_id
-          WHERE vt.source_open_task_id = ttc_eff.id
-            AND fv.status IN ('scheduled', 'in_progress', 'ended', 'not_completed')
-            AND fv.scheduled_date < $4::date
-          LIMIT 1
-        ) unfinished_visit ON TRUE
-        WHERE c.do_not_contact = FALSE
-          AND (c.cooldown_until IS NULL OR c.cooldown_until < $4::date)
-          AND ${buildOwnershipScopePredicate('c')}
-          AND ttc_eff.id IS NOT NULL
-          AND unfinished_visit.has_unfinished_visit IS NULL
+        -- installed_device, never "latest device for customer".
+        LEFT JOIN installed_devices inst
+          ON inst.id = ot.device_id
+         AND ttc.location_basis IN ('contract', 'device')
+        WHERE ot.branch_id = $1
+          AND ${buildDeviceGatePredicate('ot', 'ttc', '$6', '$7')}
           AND (
-            -- DEC-005 §4: NOT EXISTS visits (legacy) removed; OR-branch kept so the
-            -- assigned-task scope still resolves the customer in the planning sub-query.
-            TRUE
-            OR EXISTS (
-              SELECT 1
-              FROM open_tasks ot_scope
-              INNER JOIN task_type_config ttc_scope ON ttc_scope.task_type = ot_scope.task_type
-              WHERE ot_scope.client_id = c.id
-                AND ot_scope.branch_id = $1
-                AND (
-                  (${buildOpenTaskEligibilityPredicate('ot_scope', 'ttc_scope', 'planning', '$4::date')}
-                   AND ${buildPlanningTaskAvailablePredicate('ot_scope', '$5', '$4')})
-                  OR (ot_scope.status = 'assigned' AND ot_scope.assigned_team_key = $5
-                      AND ttc_scope.is_active = TRUE
-                      AND ${buildPlanningTaskAvailablePredicate('ot_scope', '$5', '$4')})
-                )
+            -- Branch 1: unsynced — still in waiting phase
+            ${buildOpenTaskEligibilityPredicate('ot', 'ttc', 'planning', '$4::date')}
+            -- Branch 2: already synced to this team for D — still unprocessed
+            OR (
+              ot.status = 'assigned'
+              AND ot.assigned_team_key = $5
+              AND ot.assigned_for_date = $4::date
+              AND ttc.is_active = TRUE
+            )
+            -- Branch 3: ${TEAM_DAY_IN_PROGRESS_COMMENT}
+            OR (
+              ot.status IN (${TEAM_DAY_IN_PROGRESS_STATUSES_SQL})
+              AND ot.assigned_team_key = $5
+              AND ot.assigned_for_date = $4::date
             )
           )
+          AND ${buildPlanningTaskAvailablePredicate('ot', '$5', '$4')}
+          AND ${buildPlanningContactContextAvailablePredicate('ot', 'ttc', 'inst', '$5', '$4')}
+          AND (c.is_active IS NULL OR c.is_active = TRUE)
+          AND c.deleted_at IS NULL
+          AND c.do_not_contact = FALSE
+          AND (c.cooldown_until IS NULL OR c.cooldown_until < $4::date)
+          AND NOT EXISTS (
+            SELECT 1
+            FROM visit_tasks vt_uf
+            JOIN field_visits fv_uf ON fv_uf.id = vt_uf.field_visit_id
+            WHERE vt_uf.source_open_task_id = ot.id
+              AND fv_uf.status IN ('scheduled', 'in_progress', 'ended', 'not_completed')
+              AND fv_uf.scheduled_date < $4::date
+          )
+          AND ${buildOwnershipScopePredicate('c')}
       ) sub
       WHERE effective_zone = ANY($2::int[])
-      GROUP BY effective_zone
     `,
     [branchId, zoneIds, actorHrUserIds, date, teamKey, deviceScope.restricted, deviceScope.modelIds],
   );
 
+  const capability = applyTeamCapability(countTaskRows as any[], team.allowedTaskTypes, (r: any) => ({
+    clientId: Number(r.clientId),
+    zoneId: r.zoneId == null ? null : Number(r.zoneId),
+    taskType: String(r.taskType),
+    committedToTeam: r.committedToTeam === true,
+    excluded: false,
+  }));
+  const capabilityBlocked = summarizeBlocked(capability.blockedGrains);
+  const countedGrains = new Set((countTaskRows as any[]).map(r => grainKey(Number(r.clientId), r.zoneId == null ? null : Number(r.zoneId))));
+  const capableGrains = new Set<string>();
+  const clientsByZone = new Map<number, Set<number>>();
+  for (const row of capability.kept as any[]) {
+    const zoneId = Number(row.zoneId);
+    const clientId = Number(row.clientId);
+    capableGrains.add(grainKey(clientId, zoneId));
+    let clients = clientsByZone.get(zoneId);
+    if (!clients) clientsByZone.set(zoneId, (clients = new Set()));
+    clients.add(clientId);
+  }
   const countsByZoneMap = new Map<number, number>();
-  countsByZoneRows.forEach((row: any) => {
-    countsByZoneMap.set(Number(row.zoneId), Number(row.count));
-  });
+  clientsByZone.forEach((clients, zoneId) => countsByZoneMap.set(zoneId, clients.size));
   const countsByZone = zoneIds.map(zoneId => ({
     zoneId,
     count: countsByZoneMap.get(zoneId) ?? 0,
   }));
 
   if (countsOnly) {
-    // The counts query assigns each client to exactly one zone (DISTINCT ON c.id),
-    // so the per-zone sum is the number of distinct clients.
+    // Each zone counts its (client + location) grains, so the sum is the number
+    // of contact grains — a client with work at two locations counts twice.
     const total = countsByZone.reduce((sum, entry) => sum + entry.count, 0);
     return {
       teamKey,
@@ -737,6 +701,7 @@ export async function getPlanningMarketingTargets(params: {
       technicianHrUserId,
       companyHrUserIds,
       actorHrUserIds,
+      capabilityBlocked,
       reason: null,
     };
   }
@@ -827,16 +792,26 @@ export async function getPlanningMarketingTargets(params: {
       FROM clients c
       LEFT JOIN branches b ON b.id = c.branch_id
       ${buildCustomerOwnershipSql({ clientAlias: 'c', branchNameExpression: 'b.name' })}
-      LEFT JOIN contact_targets contact_target
-        ON contact_target.branch_id = $1
-       AND contact_target.target_type = 'client'
-       AND contact_target.target_id = c.id
-       -- DEC-005 D30: target_stage / source_type dropped (or pinned to 'lead'
-       -- via CHECK). The JOIN no longer references them.
-       AND contact_target.visit_type = 'marketing'
+      -- Contact targets are grained per (client + work location + D) and owned
+      -- by one team, for every visit type (DEC-005 D24). Scope to this team and
+      -- day and take one row, so a client with targets on other days, other
+      -- teams or other visit types neither multiplies nor mislabels the lead.
+      LEFT JOIN LATERAL (
+        SELECT ict.id, ict.status, ict.latest_call_outcome
+          FROM contact_targets ict
+         WHERE ict.branch_id = $1
+           AND ict.target_type = 'client'
+           AND ict.target_id = c.id
+           AND ict.team_key = $5
+           -- $4::text first: the task-list joins below compare $4 to varchar
+           -- columns, so the parameter must stay inferred as text.
+           AND ict.date = $4::text::date
+         ORDER BY ict.updated_at DESC
+         LIMIT 1
+      ) contact_target ON TRUE
       -- Plan 2026-06-10 Phase 2.2 — switched from telemarketing_appointments
       -- to field_visits (origin_type='telemarketing'). Mirrors the same
-      -- migration in routes/contactTargets.ts.
+      -- migration (legacy routes/contactTargets.ts, removed 2026-11-22).
       LEFT JOIN LATERAL (
         SELECT json_build_object(
           'id', fv.id,
@@ -855,10 +830,17 @@ export async function getPlanningMarketingTargets(params: {
         ON daily_tl.branch_id = $1
        AND daily_tl.date = $4
        AND daily_tl.team_key = $5
-      LEFT JOIN telemarketing_task_list_items daily_item
-        ON daily_item.task_list_id = daily_tl.id
-       AND daily_item.entity_type = 'client'
-       AND daily_item.entity_id = c.id
+      -- List items are per task, so a client with several tasks in today's
+      -- list has several items. One row per lead: take one item.
+      LEFT JOIN LATERAL (
+        SELECT item.id, item.status, item.call_outcome
+          FROM telemarketing_task_list_items item
+         WHERE item.task_list_id = daily_tl.id
+           AND item.entity_type = 'client'
+           AND item.entity_id = c.id
+         ORDER BY item.id
+         LIMIT 1
+      ) daily_item ON TRUE
       LEFT JOIN LATERAL (
         SELECT TRUE AS other_itemqueued, other_tl.team_key AS other_teamkeyqueued
         FROM telemarketing_task_list_items other_item
@@ -885,10 +867,13 @@ export async function getPlanningMarketingTargets(params: {
               ${buildOpenTaskEligibilityPredicate('ot_inner', 'ttc_inner', 'planning', '$4::date')}
               AND ${buildPlanningTaskAvailablePredicate('ot_inner', '$5', '$4')}
             )
-            -- Branch 2: already synced to this team (any sync date) — still unprocessed
+            -- Branch 2: already synced to this team FOR D — still unprocessed.
+            -- team_N is a different team every day, so another day's leftover
+            -- assignment must never count here (same rule as #2).
             OR (
               ot_inner.status = 'assigned'
               AND ot_inner.assigned_team_key = $5
+              AND ot_inner.assigned_for_date = $4::date
               AND ttc_inner.is_active = TRUE
               AND ${buildPlanningTaskAvailablePredicate('ot_inner', '$5', '$4')}
             )
@@ -958,10 +943,17 @@ export async function getPlanningMarketingTargets(params: {
     [branchId, zoneIds, actorHrUserIds, date, teamKey, deviceScope.restricted, deviceScope.modelIds],
   );
 
-  const leads = leadRows.map((row: any) => ({
-    ...row,
-    ownership: mapCustomerOwnership(row),
-  }));
+  // A lead is a (client + location) grain: drop the grains the capability
+  // rule removed from the count (D5/D6). A lead the count did not see stays as before.
+  const leads = leadRows
+    .filter((row: any) => {
+      const key = grainKey(Number(row.id), row.effectiveZoneId == null ? null : Number(row.effectiveZoneId));
+      return !countedGrains.has(key) || capableGrains.has(key);
+    })
+    .map((row: any) => ({
+      ...row,
+      ownership: mapCustomerOwnership(row),
+    }));
 
   return {
     teamKey,
@@ -982,6 +974,7 @@ export async function getPlanningMarketingTargets(params: {
     technicianHrUserId,
     companyHrUserIds,
     actorHrUserIds,
+    capabilityBlocked,
     reason: null,
   };
 }
@@ -1020,6 +1013,9 @@ export type WorkScopeTask = {
   exclusionReasonCode: string | null;
   exclusionReasonText: string | null;
   committedArtifact: boolean;
+  /** Current place (client address / device installation); differs from effectiveZoneId only for a committed artifact. */
+  currentZoneId: number | null;
+  currentZoneName: string | null;
 };
 
 export type WorkScopeResponse = {
@@ -1028,12 +1024,32 @@ export type WorkScopeResponse = {
   date: string;
   branchId: number;
   zoneIds: number[];
+  /** DEC-035 D1: zoneIds in the planner's saved order — sort by station with this. */
+  stationOrder: number[];
   tasks: WorkScopeTask[];
-  counts: { marketing: number; emergency: number; service: number; other: number; total: number };
+  /** Legacy buckets kept for older callers; byFamily is the type-agnostic count (task_family → n). */
+  counts: { marketing: number; emergency: number; service: number; other: number; total: number; byFamily: Record<string, number> };
   supervisorHrUserId: number | null;
   technicianHrUserId: number | null;
   actorHrUserIds: number[];
+  /**
+   * DEC-026 D6: grains in this team's zones it could partly do but left whole
+   * to a team that can do every task (clients = distinct clients among them).
+   */
+  capabilityBlocked: CapabilityBlockedSummary;
 };
+
+export type CapabilityBlockedSummary = { grains: number; clients: number; taskTypes: string[] };
+
+const NO_CAPABILITY_BLOCK: CapabilityBlockedSummary = { grains: 0, clients: 0, taskTypes: [] };
+
+function summarizeBlocked(blocked: BlockedGrain[]): CapabilityBlockedSummary {
+  return {
+    grains: blocked.length,
+    clients: new Set(blocked.map(g => g.clientId)).size,
+    taskTypes: [...new Set(blocked.flatMap(g => g.blockingTaskTypes))].sort(),
+  };
+}
 
 export async function getPlanningWorkScope(params: {
   date: string;
@@ -1056,19 +1072,9 @@ export async function getPlanningWorkScope(params: {
     db = pool,
   } = params;
 
-  const keyMatch = teamKey.match(/^(team|solo)_(\d+)$/);
-  if (!keyMatch) throw new Error('teamKey must be team_X or solo_X');
+  if (!TEAM_KEY_PATTERN.test(teamKey)) throw new Error('teamKey must be team_X or solo_X');
 
-  const teamIndex = Number(keyMatch[2]);
-  const { rows: scheduleRows } = await db.query(
-    'SELECT teams, solos FROM day_schedules WHERE date = $1',
-    [date],
-  );
-
-  const scheduleData = scheduleRows[0];
-  const teams = scheduleData?.teams ?? [];
-  const solos = scheduleData?.solos ?? [];
-  const teamEntry = keyMatch[1] === 'team' ? teams[teamIndex] : solos[teamIndex];
+  const teamEntry = await loadResolvedTeam(db, date, teamKey);
 
   const empty: WorkScopeResponse = {
     scopeId: null,
@@ -1076,37 +1082,37 @@ export async function getPlanningWorkScope(params: {
     date,
     branchId,
     zoneIds: [],
+    stationOrder: [],
     tasks: [],
-    counts: { marketing: 0, emergency: 0, service: 0, other: 0, total: 0 },
+    counts: { marketing: 0, emergency: 0, service: 0, other: 0, total: 0, byFamily: {} },
     supervisorHrUserId: null,
     technicianHrUserId: null,
     actorHrUserIds: [],
+    capabilityBlocked: NO_CAPABILITY_BLOCK,
   };
 
   if (!teamEntry) return empty;
 
-  const scope = await resolveTeamPlanningScope({
-    supervisor: teamEntry.supervisor,
-    technician: teamEntry.technician,
-    branchId,
-  });
+  const scope = await resolveTeamPlanningScopeForTeam(teamEntry, branchId);
 
   const { actorHrUserIds, supervisorHrUserId, technicianHrUserId } = scope;
 
   // Get zone IDs from route assignment
   const assignmentKey = `${date}_${teamKey}`;
   const { rows: assignmentRows } = await db.query(
-    'SELECT routes, extra_zones AS "extraZones" FROM route_assignments WHERE key = $1',
+    'SELECT routes, extra_zones AS "extraZones", station_order AS "stationOrder" FROM route_assignments WHERE key = $1',
     [assignmentKey],
   );
 
   let zoneIds: number[] = [];
+  let stationOrder: number[] = [];
   if (assignmentRows[0]) {
     zoneIds = await buildZoneIds(
       normalizeRoutes(assignmentRows[0].routes),
       normalizeExtraZones(assignmentRows[0].extraZones),
       db,
     );
+    stationOrder = normalizeStationOrder(normalizeSavedStationOrder(assignmentRows[0].stationOrder), zoneIds);
   }
 
   // Look up the work_scope record if it exists
@@ -1116,17 +1122,44 @@ export async function getPlanningWorkScope(params: {
   );
   const scopeId: number | null = scopeRows[0]?.id ?? null;
 
+  // No stations → the live branch of the task query below cannot match
+  // (`= ANY($2)` on an empty array); only tasks already committed to this
+  // team/day's contact targets can still appear. Skip the heavy query when
+  // there are none (2026-12-09: a team without a route cost ~18 s on staging
+  // to return zero rows).
+  if (zoneIds.length === 0) {
+    const { rowCount: committedCount } = includeCommittedSnapshot
+      ? await db.query(
+        `SELECT 1 FROM contact_target_open_tasks
+          WHERE branch_id = $1 AND date = $2::date AND team_key = $3
+          LIMIT 1`,
+        [branchId, date, teamKey],
+      )
+      : { rowCount: 0 };
+    if (!committedCount) {
+      return {
+        ...empty,
+        scopeId,
+        supervisorHrUserId,
+        technicianHrUserId,
+        actorHrUserIds,
+      };
+    }
+  }
+
   // Build task scope bottom-up from the task's actual execution location:
   //   1) client-basis task  -> clients.neighborhood
   //   2) device-basis task  -> open_tasks.device_id -> installed_devices.installation_geo_unit_id
   // Ownership is a separate eligibility condition; it must not replace the
   // task-location check.
-  // DEC-006 D31: solo teams (EmergencySlot) only carry emergency_maintenance.
-  const isSoloTeam = keyMatch[1] === 'solo';
+  // DEC-026 D5/D6/D7: the team type's allowed task types (the emergency type
+  // allows emergency_maintenance only — DEC-006 D31). Applied after the query
+  // by applyTeamCapability, which needs every eligible task of a grain.
+  const allowedTaskTypes = teamEntry.allowedTaskTypes;
   // DEC-009 لبنة 10 / R-10 — department gate for device tasks (empty dept = all branch).
   const deviceScope = await resolveSupervisorDeviceScope(supervisorHrUserId, db);
   const queryParams: any[] = [
-    branchId, zoneIds, actorHrUserIds, date, isSoloTeam, teamKey,
+    branchId, zoneIds, actorHrUserIds, date, allowedTaskTypes, teamKey,
     deviceScope.restricted, deviceScope.modelIds,
   ];
   const boundedTaskLimit = Number.isInteger(maxTasks) && Number(maxTasks) > 0
@@ -1154,6 +1187,7 @@ export async function getPlanningWorkScope(params: {
        ot.attempt_count    AS "attemptCount",
        ot.assigned_team_key AS "assignedTeamKey",
        ot.assigned_for_date::text AS "assignedForDate",
+       (ot.task_type = ANY($5::text[])) AS "typeAllowed",
        COALESCE(
          committed_snapshot.work_location_geo_unit_id,
          CASE
@@ -1163,6 +1197,16 @@ export async function getPlanningWorkScope(params: {
          END
        )                   AS "effectiveZoneId",
        (committed_snapshot.id IS NOT NULL) AS "committedArtifact",
+       -- Client-address decision 4: the CURRENT place, beside a committed
+       -- artifact's frozen one, so the dashboard can flag a changed address.
+       CASE
+         WHEN ttc.location_basis IN ('contract', 'device') THEN inst.installation_geo_unit_id
+         ELSE COALESCE(c.neighborhood, c.district)
+       END                 AS "currentZoneId",
+       (SELECT cur_gu.name FROM geo_units cur_gu WHERE cur_gu.id = CASE
+         WHEN ttc.location_basis IN ('contract', 'device') THEN inst.installation_geo_unit_id
+         ELSE COALESCE(c.neighborhood, c.district)
+       END)                AS "currentZoneName",
        CASE
          WHEN ot.excluded_for_date = $4::date THEN NULL
          ELSE planning_exclusion.id
@@ -1316,7 +1360,11 @@ export async function getPlanningWorkScope(params: {
                AND ot.assigned_for_date = $4::date
              )
            )
-           AND (${includeExcluded ? 'TRUE' : buildPlanningTaskAvailablePredicate('ot', '$6', '$4')})
+           AND (${includeExcluded
+             // DEC-033 D3: a refusal deferral is not a curation exclusion the
+             // manager can restore, so it stays out even in the review view.
+             ? buildRefusalDeferralClearPredicate('ot', '$4')
+             : buildPlanningTaskAvailablePredicate('ot', '$6', '$4')})
            AND (${includeExcluded
              ? `(
                  ${buildPlanningContactContextAvailablePredicate('ot', 'ttc', 'inst', '$6', '$4')}
@@ -1338,8 +1386,6 @@ export async function getPlanningWorkScope(params: {
                AND fv_uf.status IN ('scheduled', 'in_progress', 'ended', 'not_completed')
                AND fv_uf.scheduled_date < $4::date
            )
-           -- DEC-006 D31: EmergencySlot capability is exclusively emergency_maintenance
-           AND ($5::boolean = FALSE OR ot.task_type = 'emergency_maintenance')
            -- DEC-009 R-10 department gate. A committed snapshot bypasses current
            -- route/ownership eligibility but remains scoped by its branch/team/day artifact.
            AND (
@@ -1361,13 +1407,24 @@ export async function getPlanningWorkScope(params: {
     queryParams,
   );
 
+  // DEC-026 D5/D6/D7 — same rule as the count (#1).
+  const capability = applyTeamCapability(taskRows as any[], allowedTaskTypes, (r: any) => ({
+    clientId: Number(r.clientId),
+    zoneId: r.effectiveZoneId == null ? null : Number(r.effectiveZoneId),
+    taskType: String(r.taskType),
+    committedToTeam: r.committedArtifact === true
+      || (r.assignedTeamKey === teamKey && normalizePlanningDateOnly(r.assignedForDate) === date),
+    excluded: r.exclusionId != null || r.allTeamsDayExcluded === true || r.currentTeamDayExcluded === true,
+  }));
+  const capableRows = capability.kept;
+
   const companyOwnedSet = new Set(
-    taskRows
+    capableRows
       .filter((r: any) => r.ownershipType === 'company_branch')
       .map((r: any) => Number(r.clientId)),
   );
 
-  const tasks: WorkScopeTask[] = taskRows.map((r: any) => ({
+  const tasks: WorkScopeTask[] = capableRows.map((r: any) => ({
     openTaskId: r.openTaskId,
     clientId: r.clientId,
     clientName: r.clientName,
@@ -1403,6 +1460,8 @@ export async function getPlanningWorkScope(params: {
     exclusionReasonCode: r.exclusionReasonCode ?? null,
     exclusionReasonText: r.exclusionReasonText ?? null,
     committedArtifact: r.committedArtifact === true,
+    currentZoneId: r.currentZoneId != null ? Number(r.currentZoneId) : null,
+    currentZoneName: r.currentZoneName ?? null,
   }));
 
   const counts = tasks.reduce(
@@ -1411,10 +1470,14 @@ export async function getPlanningWorkScope(params: {
       else if (t.taskFamily === 'emergency') acc.emergency++;
       else if (t.taskFamily === 'service') acc.service++;
       else acc.other++;
+      // Type-agnostic: every family (delivery, collection, maintenance,
+      // warranty, …) is counted under its own key, nothing folds into "other".
+      const family = t.taskFamily || 'other';
+      acc.byFamily[family] = (acc.byFamily[family] ?? 0) + 1;
       acc.total++;
       return acc;
     },
-    { marketing: 0, emergency: 0, service: 0, other: 0, total: 0 },
+    { marketing: 0, emergency: 0, service: 0, other: 0, total: 0, byFamily: {} as Record<string, number> },
   );
 
   return {
@@ -1423,11 +1486,13 @@ export async function getPlanningWorkScope(params: {
     date,
     branchId,
     zoneIds,
+    stationOrder,
     tasks,
     counts,
     supervisorHrUserId,
     technicianHrUserId,
     actorHrUserIds,
+    capabilityBlocked: summarizeBlocked(capability.blockedGrains),
   };
 }
 
@@ -1450,26 +1515,14 @@ export async function getAssignedLeadsForTeam(params: {
   const { date, teamKey, branchId, db = pool } = params;
 
   // Resolve supervisor for contact-target creation (same as in getPlanningMarketingTargets)
-  const keyMatch = teamKey.match(/^(team|solo)_(\d+)$/);
-  if (!keyMatch || keyMatch[1] === 'solo') {
+  const team = TEAM_KEY_PATTERN.test(teamKey) ? await loadResolvedTeam(db, date, teamKey) : null;
+  if (!TEAM_KEY_PATTERN.test(teamKey) || (team && isEmergencyTeam(team))) {
     return { leads: [], supervisorHrUserId: null, reason: 'SOLO_HAS_NO_MARKETING_LOAD' };
   }
 
-  const teamIndex = Number(keyMatch[2]);
-  const { rows: scheduleRows } = await db.query(
-    'SELECT teams FROM day_schedules WHERE date = $1',
-    [date],
-  );
-  const teams = scheduleRows[0]?.teams;
-  const team = Array.isArray(teams) ? teams[teamIndex] : null;
-
   let supervisorHrUserId: number | null = null;
   if (team) {
-    const scope = await resolveTeamPlanningScope({
-      supervisor: team.supervisor,
-      technician: team.technician,
-      branchId,
-    });
+    const scope = await resolveTeamPlanningScopeForTeam(team, branchId);
     supervisorHrUserId = scope.supervisorHrUserId;
   }
 

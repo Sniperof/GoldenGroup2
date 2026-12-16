@@ -1,3 +1,4 @@
+import { confirmDialog } from './dialogs';
 import type {
   ClientReferrer,
   MarketingVisitCancelRequest,
@@ -8,9 +9,13 @@ import type {
   ZoneStudyResponse,
   ZoneMapResponse,
   ZoneMapWireResponse,
+  DaySchedule,
+  DayScheduleTeam,
+  TeamMovesView,
+  TeamTypeDef,
 } from '@golden-crm/shared';
 import { fromZoneMapWire } from '@golden-crm/shared';
-import { shouldAttachBranchContextHeader } from './branchContext';
+import { branchContextHeaderValue } from './branchContext';
 import { authFetch } from './authFetch';
 import { DEVICE_BLOCK_MESSAGE_KEY, deviceClassHeader, readDeviceBlock } from './deviceClass';
 
@@ -24,8 +29,14 @@ export interface AccountStatementEntry {
   source_type: string;
   source_id: number | null;
   contract_id: number | null;
+  /** Server-built البيان; contract payments carry their USD value + rate (migr 493/494). */
   description: string;
   reference_no: string | null;
+  /** Payment reference (migr 494): USD equivalent / rate; null for historical lines. */
+  usd_amount?: number | null;
+  exchange_rate?: number | null;
+  /** USD-linked collection: SYP actually received (the amount column is the credited original SYP). */
+  collected_syp?: number | null;
   debit_amount: number;
   credit_amount: number;
   running_balance: number;
@@ -37,6 +48,7 @@ export interface AccountStatementResponse {
     current_balance: number;     // المستحق الآن (حتى اليوم)
     total_paid: number;
     upcoming_total: number;      // الاستحقاقات القادمة
+    outstanding_total?: number;  // كل المتبقي على الزبون (يشمل الأقساط القادمة)
     overdue_amount: number;
   };
   entries: AccountStatementEntry[];
@@ -273,6 +285,8 @@ export interface PagedCandidatesParams {
   referralSheetId?: number;
   referralEntityId?: number;     // the referring entity (client id when referralType = Client)
   geoUnitId?: number;
+  /** Geo cascade subtree (CSV of geo-unit ids): the deepest selected level and everything under it. */
+  geoIds?: string;
   dateFrom?: string;             // YYYY-MM-DD
   dateTo?: string;               // YYYY-MM-DD (inclusive)
 }
@@ -284,6 +298,7 @@ export interface PagedClientsParams {
   search?: string;
   filterClass?: string;          // Lead | FOP | OP
   filterMediator?: string;       // Personal | Employee | Client
+  filterMediatorStage?: string;  // LEAD | FOP | OP — the client mediator's own stage
   filterReferrerName?: string;   // primary mediator name (partial); `search` does not match it
   // Enriched catalog (docs/engineering/api/clients-records-performance-and-filters.md §7)
   geoIds?: string;               // comma-joined subtree ids of the deepest selected geo level
@@ -530,6 +545,74 @@ export interface PagedInstalledDevicesResponse {
   limit: number;
 }
 
+/** DEC-031 — the state of a device's current periodic, or why it has none. */
+export type PeriodicTrackingState = 'outside' | 'within' | 'neutral' | 'no_periodic' | 'not_covered';
+export type PeriodicCommitmentStatus = 'neutral' | 'within' | 'outside';
+
+export interface PeriodicTrackingRow {
+  id: number;
+  deviceStatus: string;
+  branchId: number | null;
+  serialNumber: string | null;
+  deviceModelName: string | null;
+  customerId: number;
+  customerName: string | null;
+  branchName: string | null;
+  installationGeoUnitName: string | null;
+  isGoldenWarranty: boolean;
+  intervalDays: number | null;
+  currentTaskId: number | null;
+  currentTaskStatus: string | null;
+  originalDueDate: string | null;
+  expectedDate: string | null;
+  /** Today minus the original due date: negative = days left before it. */
+  daysFromDue: number | null;
+  state: PeriodicTrackingState;
+  lastExecutedTaskId: number | null;
+  lastExecutedDate: string | null;
+  lastExecutedState: PeriodicCommitmentStatus | null;
+  lastExecutedSource: 'execution' | 'backfill' | null;
+  executedNeutral: number;
+  executedWithin: number;
+  executedOutside: number;
+}
+
+/** DEC-031: the commitment label of a device in the devices table and the device page. */
+export interface PeriodicCommitmentLabel {
+  state: PeriodicTrackingState;
+  daysFromDue: number | null;
+  originalDueDate: string | null;
+  currentTaskId: number | null;
+  graceDays: number;
+  /** DEC-031 D11: shown beside the state; the count is unchanged. */
+  deviceFaulty: boolean;
+  executedNeutral: number;
+  executedWithin: number;
+  executedOutside: number;
+}
+
+export interface PeriodicTrackingParams {
+  branchId?: number | null;
+  search?: string;
+  state?: string;
+  deviceModel?: string;
+  goldenWarranty?: string;
+  geoIds?: string;
+  sortKey?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  limit?: number;
+}
+
+export interface PeriodicTrackingResponse {
+  items: PeriodicTrackingRow[];
+  total: number;
+  page: number;
+  limit: number;
+  counts: Record<PeriodicTrackingState, number>;
+  graceDays: number;
+}
+
 export interface PagedInstalledDevicesParams {
   branchId?: number | null;      // narrows a GLOBAL viewer to one branch (X-Branch-Id)
   customerId?: number;
@@ -594,6 +677,8 @@ export interface DashboardWidget {
 export interface EmergencyResultContext {
   visitId: number;
   visitTaskId: number;
+  /** After the visit completed: the editor's reason (owner decision 2026-12-03). */
+  editReason?: ResultReasonInput | null;
 }
 
 export type PlanningExclusionLayer =
@@ -627,6 +712,20 @@ export interface PlanningDashboardFilters {
   attemptsMin?: number;
   phoneState?: 'VALID' | 'MISSING';
   exclusionLayers?: Array<PlanningExclusionLayer | 'NONE'>;
+  /** Outcome code of the contact's latest call; 'NONE' = no call yet. */
+  lastCallOutcomes?: string[];
+  /** DEC-031: periodic tasks in these live commitment states (tracking permission only). */
+  periodicCommitmentStates?: Array<'neutral' | 'within' | 'outside'>;
+}
+
+export interface PlanningContactCall {
+  id: string;
+  outcome: string;
+  notes: string | null;
+  calledAt: string | null;
+  calledByName: string | null;
+  contactLabel: string | null;
+  contactNumber: string | null;
 }
 
 export type PlanningCurationSelector =
@@ -654,6 +753,8 @@ export interface PlanningCurationTask {
   createdAt: string;
   attemptCount: number;
   matchesTaskFilters: boolean;
+  /** DEC-031 live state of an open periodic task; null otherwise. */
+  periodicCommitmentState?: 'neutral' | 'within' | 'outside' | null;
   assignment: { teamKey: string | null; date: string | null; committed: boolean };
   blocks: {
     clientDoNotContact: boolean;
@@ -676,8 +777,15 @@ export interface PlanningCurationRow {
   ownerLabel: string;
   workLocationGeoUnitId: number | null;
   workLocationName: string | null;
+  /**
+   * Client-address decision 4: the row is a committed artifact frozen at
+   * workLocation*, and the client's current place differs. null otherwise.
+   */
+  addressChange?: { currentGeoUnitId: number | null; currentName: string | null } | null;
   lifecycleStatus: 'ready' | 'queued' | 'in_call_list' | 'contacted' | 'closed';
   contactTarget: { id: number; status: string; closingReason: string | null; attemptCount: number } | null;
+  lastCall: PlanningContactCall | null;
+  callHistory?: PlanningContactCall[];
   listState: { generated: boolean; itemCount: number; committedTaskCount: number };
   contactBlocks: { doNotContact: boolean; cooldownUntil: string | null };
   counts: { totalTasks: number; matchingTasks: number; actionableTasks: number };
@@ -714,6 +822,9 @@ export interface PlanningCurationDashboardResponse {
     taskTypes: Array<{ value: string; label: string; count: number }>;
     taskFamilies: Array<{ value: string; label: string; count: number }>;
     priorities: Array<{ value: string; label: string; count: number }>;
+    lastCallOutcomes?: Array<{ value: string; label: string; count: number }>;
+    /** DEC-031: contacts with ≥1 open periodic task per state; [] without the tracking permission. */
+    periodicCommitment?: Array<{ value: 'neutral' | 'within' | 'outside'; label: string; count: number }>;
   };
   queryFingerprint: string;
   cycle: PlanningDayCycle;
@@ -750,6 +861,107 @@ export interface ClientOwnershipOwner {
   /** How the ownership was acquired: the change_context of its latest «owner_added» log row ('backfill' = predates the log). */
   acquiredContext: string | null;
   acquiredReason: string | null;
+}
+
+export type ClientLifecycleCategory = 'entry' | 'tasks' | 'contracts' | 'devices' | 'money' | 'gifts' | 'requests' | 'complaints';
+
+/** One milestone of the client lifecycle timeline (derived on the server from each milestone's own table). */
+export interface ClientLifecycleEvent {
+  key: string;
+  category: ClientLifecycleCategory;
+  kind: string;
+  /** ISO timestamp, or YYYY-MM-DD when dateOnly. */
+  at: string;
+  dateOnly: boolean;
+  /** False for an implausible date (migrated data) or a fallback date. */
+  reliable: boolean;
+  title: string;
+  /** A task outcome: words it with taskDecisionLabel(code, taskType); `title` is then the task's name. */
+  decision?: { code: string; taskType: string };
+  detail: string | null;
+  actor: string | null;
+  link: { type: 'task' | 'visit' | 'contract' | 'device' | 'request' | 'complaint'; id: number; taskType?: string } | null;
+}
+
+export interface ClientLifecycleResponse {
+  events: ClientLifecycleEvent[];
+  /** Categories left out because the user cannot see their tab. */
+  hiddenCategories: ClientLifecycleCategory[];
+}
+
+/** One line of the client change timeline (migration 489). Values are readable text. */
+export interface ClientActivityEntry {
+  id: number;
+  eventType: 'created' | 'field_changed' | 'deleted' | 'restored';
+  fieldKey: string | null;
+  oldValue: string | null;
+  newValue: string | null;
+  changeContext: string | null;
+  reason: string | null;
+  role: string | null;
+  source: 'trigger' | 'backfill';
+  createdAt: string;
+  performedByName: string | null;
+}
+
+/** The indicator strip of the device page; a block the user may not see is null. */
+export interface DeviceOverview {
+  maintenance: {
+    next: { taskId: number; dueDate: string | null; status: string } | null;
+    lastDoneAt: string | null;
+  } | null;
+  warranty: { type: 'contract' | 'golden'; status: 'active' | 'pending'; endDate: string | null; daysLeft: number | null } | null;
+  balance: {
+    payerName: string | null;
+    contractRemaining: number;
+    contractOverdue: number;
+    warrantyRemaining: number;
+    warrantyOverdue: number;
+  } | null;
+  openTasks: { count: number; nearestDueDate: string | null } | null;
+  /** DEC-031: null when the user may not see periodic tracking on this branch. */
+  periodicCommitment: PeriodicCommitmentLabel | null;
+}
+
+/** One line of the installed-device change log (migration 498). Values are readable text. */
+export interface DeviceActivityEntry {
+  id: number;
+  eventType: 'created' | 'status_changed' | 'field_changed';
+  fieldKey: string | null;
+  oldValue: string | null;
+  newValue: string | null;
+  changeContext: string | null;
+  /** A visit result: the task type and the visit behind the change. */
+  taskType: string | null;
+  visitTaskId: number | null;
+  visitId: number | null;
+  reason: string | null;
+  role: string | null;
+  source: 'trigger' | 'backfill';
+  createdAt: string;
+  performedByName: string | null;
+}
+
+export type DeviceLifecycleCategory = 'entry' | 'status' | 'tasks' | 'contract' | 'warranties' | 'possession' | 'commitment';
+
+/** One milestone of the device lifecycle timeline (derived on the server). */
+export interface DeviceLifecycleEvent {
+  key: string;
+  category: DeviceLifecycleCategory;
+  kind: string;
+  at: string;
+  dateOnly: boolean;
+  reliable: boolean;
+  title: string;
+  decision?: { code: string; taskType: string };
+  detail: string | null;
+  actor: string | null;
+  link: { type: 'task' | 'visit' | 'contract' | 'client'; id: number; taskType?: string } | null;
+}
+
+export interface DeviceLifecycleResponse {
+  events: DeviceLifecycleEvent[];
+  hiddenCategories: DeviceLifecycleCategory[];
 }
 
 export interface ClientOwnershipLogEntry {
@@ -815,11 +1027,74 @@ export type ClientOwnershipOperation =
   | ({ action: 'transfer'; fromUserId: number; toUserId: number } & ClientOwnershipReason)
   | ({ action: 'release' } & ClientOwnershipReason);
 
+// ── «ذمم بلا مهمة تحصيل» (GET /receivables/uncovered) ─────────────────────
+export type UncoveredReceivableKind = 'contract' | 'maintenance' | 'warranty';
+export type UncoveredReceivableReason = 'never_created' | 'task_cancelled' | 'task_completed_with_balance';
+
+export interface UncoveredReceivablesParams {
+  /** Narrows a GLOBAL viewer to one branch; omit to let the server scope. */
+  branchId?: number | null;
+  kind?: UncoveredReceivableKind | '';
+  reason?: UncoveredReceivableReason | '';
+  overdueOnly?: boolean;
+  dueFrom?: string;
+  dueTo?: string;
+  search?: string;
+  clientId?: number | null;
+}
+
+export interface UncoveredReceivableRow {
+  kind: UncoveredReceivableKind;
+  installmentId: number;
+  installmentNumber: number;
+  dueDate: string;
+  overdueDays: number;
+  amountSyp: number;
+  remainingSyp: number;
+  clientId: number;
+  clientName: string | null;
+  clientMobile: string | null;
+  branchId: number | null;
+  branchName: string | null;
+  sourceType: 'contract' | 'maintenance_task' | 'golden_warranty';
+  sourceId: number;
+  sourceLabel: string;
+  contractId: number | null;
+  contractNumber: string | null;
+  deviceId: number | null;
+  reason: UncoveredReceivableReason;
+  lastTaskId: number | null;
+  lastTaskStatus: string | null;
+  lastTaskAt: string | null;
+  usdDue: { remainingUsd: number; dueTodaySyp: number | null; dayRate: number | null } | null;
+}
+
+export interface UncoveredReceivablesBucket { count: number; amountSyp: number; overdueCount: number; overdueAmountSyp: number }
+export interface UncoveredReceivablesSummary {
+  total: UncoveredReceivablesBucket;
+  byReason: Record<UncoveredReceivableReason, UncoveredReceivablesBucket>;
+  byKind: Record<UncoveredReceivableKind, UncoveredReceivablesBucket>;
+}
+
+function uncoveredReceivablesQuery(params: UncoveredReceivablesParams): string {
+  const q = new URLSearchParams();
+  Object.entries(params as Record<string, unknown>).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '' || value === false) return;
+    q.set(key, String(value));
+  });
+  const qs = q.toString();
+  return qs ? `?${qs}` : '';
+}
+
 function withEmergencyResultContext(path: string, context: EmergencyResultContext): string {
   const query = new URLSearchParams({
     visitId: String(context.visitId),
     visitTaskId: String(context.visitTaskId),
   });
+  if (context.editReason) {
+    query.set('editReasonId', String(context.editReason.reasonId));
+    if (context.editReason.reasonNote.trim()) query.set('editReasonNote', context.editReason.reasonNote.trim());
+  }
   return `${path}?${query.toString()}`;
 }
 
@@ -841,15 +1116,22 @@ function getToken(): string | null {
  * rejected. Global-only admin pages are excluded (shouldAttachBranchContextHeader).
  */
 function getBranchContextHeader(): string | null {
-  try {
-    if (!shouldAttachBranchContextHeader(window.location.pathname)) return null;
-    const raw = localStorage.getItem('hr_branch_context');
-    if (!raw) return null;
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? String(n) : null;
-  } catch {
-    return null;
-  }
+  // Effective branch for the current section (see lib/branchContext.ts).
+  return branchContextHeaderValue(window.location.pathname);
+}
+
+export interface CandidateBranchCoverage {
+  candidateId: number;
+  branchId: number | null;
+  branchName: string | null;
+  geoUnitId: number | null;
+  /** null = the name has no geo unit; false = its branch does not cover the address. */
+  inCoverage: boolean | null;
+  resolutionStatus: 'resolved' | 'ambiguous' | 'no_coverage' | 'missing_geo';
+  coveringBranches: Array<{ branchId: number; branchName: string }>;
+  blockedReason: 'terminal' | 'in_referral_sheet' | null;
+  canTransfer: boolean;
+  canChooseBranch: boolean;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -932,6 +1214,10 @@ function toQueryString(qs: URLSearchParams) {
   const value = qs.toString();
   return value ? `?${value}` : '';
 }
+
+/** A reason chosen from result_revert_reasons / result_correction_reasons (migr 521). */
+export interface ResultReasonInput { reasonId: number; reasonNote: string }
+export interface ResultReasonOption { id: number; value: string; label: string; requiresNote: boolean }
 
 export const api = {
   reports: {
@@ -1024,6 +1310,21 @@ export const api = {
         const suffix = query.toString() ? `?${query.toString()}` : '';
         return request<import('../data/gifts').GiftRecord[]>(`/gifts/records${suffix}`);
       },
+      /** GET /gifts/records/paged — server pagination for the central gifts screen. */
+      listPaged: (params?: Record<string, string | number | null | undefined>) => {
+        const query = new URLSearchParams();
+        Object.entries(params ?? {}).forEach(([key, value]) => {
+          if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+        });
+        const suffix = query.toString() ? `?${query.toString()}` : '';
+        return request<{
+          rows: import('../data/gifts').GiftRecord[];
+          total: number;
+          page: number;
+          pageSize: number;
+          kpis: { approvedForDelivery: number; deliveryTaskCreated: number; delivered: number; pendingCondition: number };
+        }>(`/gifts/records/paged${suffix}`);
+      },
       similar: (data: any) =>
         request<{ count: number }>('/gifts/records/similar', { method: 'POST', body: JSON.stringify(data) }),
       create: async (data: any) => {
@@ -1032,7 +1333,7 @@ export const api = {
         } catch (error: any) {
           if (error?.payload?.code !== 'similar_gift_promises') throw error;
           const count = Number(error.payload?.similarCount) || 0;
-          const proceed = window.confirm(
+          const proceed = await confirmDialog(
             `تنبيه: يوجد ${count} وعد/وعود غير منتهية مشابهة لهذا المستفيد. لا يمنع ذلك إنشاء وعد جديد مستقل. هل تريد المتابعة؟`,
           );
           if (!proceed) throw new Error('تم إيقاف الحفظ بعد تنبيه الوعود المشابهة');
@@ -1069,6 +1370,7 @@ export const api = {
       branchId != null ? { headers: { 'X-Branch-Id': String(branchId) } } : undefined,
     ),
     listReference: () => request<any[]>('/geo-units/reference'),
+    coveringBranches: (id: number) => request<{ branchId: number; branchName: string }[]>(`/geo-units/${id}/covering-branches`),
     // Global name map for DISPLAY (address labels) — all units, no branch scope.
     // Use this to resolve an existing record's address; use `list(branchId)` for form pickers.
     names: () => request<any[]>('/geo-units/names'),
@@ -1264,6 +1566,8 @@ export const api = {
       });
     },
     getOwnership: (id: number) => request<ClientOwnershipView>(`/clients/${id}/ownership`),
+    getActivity: (id: number) => request<ClientActivityEntry[]>(`/clients/${id}/activity`),
+    getLifecycle: (id: number) => request<ClientLifecycleResponse>(`/clients/${id}/lifecycle`),
     applyOwnershipOperation: (id: number, operation: ClientOwnershipOperation) =>
       request<ClientOwnershipView>(`/clients/${id}/ownership/operations`, {
         method: 'POST',
@@ -1274,9 +1578,10 @@ export const api = {
       request<any>(`/clients/${id}/rating-history`, { method: 'POST', body: JSON.stringify(data) }),
     getAccountStatement: (
       id: number,
-      params?: { from?: string; to?: string; types?: string },
+      params?: { from?: string; to?: string; types?: string; view?: 'due' | 'total' },
     ) => {
       const query = new URLSearchParams();
+      if (params?.view === 'total') query.set('view', 'total');
       if (params?.from) query.set('from', params.from);
       if (params?.to) query.set('to', params.to);
       if (params?.types) query.set('types', params.types);
@@ -1352,7 +1657,7 @@ export const api = {
       } catch (error: any) {
         if (error?.payload?.code !== 'similar_gift_promises' || !data?.giftPromise) throw error;
         const count = Number(error.payload?.similarCount) || 0;
-        const proceed = window.confirm(
+        const proceed = await confirmDialog(
           `تنبيه: يوجد ${count} وعد/وعود غير منتهية مشابهة لهذا الوسيط. هل تريد حفظ الاسم ووعد جديد مستقل؟`,
         );
         if (!proceed) throw new Error('تم إيقاف الحفظ بعد تنبيه الوعود المشابهة');
@@ -1380,6 +1685,19 @@ export const api = {
         body: JSON.stringify({ restrictedOtherBranch: true }),
       }),
     delete: (id: number) => request<any>(`/candidates/${id}`, { method: 'DELETE' }),
+    branchCoverage: (id: number) => request<CandidateBranchCoverage>(`/candidates/${id}/branch-coverage`),
+    transferToCoveringBranch: (id: number, branchId?: number | null) =>
+      request<{
+        candidateId: number;
+        fromBranchId: number | null;
+        fromBranchName: string | null;
+        toBranchId: number;
+        toBranchName: string;
+        resolution: 'auto_resolved' | 'operator_selected';
+      }>(`/candidates/${id}/transfer-to-covering-branch`, {
+        method: 'POST',
+        body: JSON.stringify(branchId == null ? {} : { branchId }),
+      }),
   },
   referralSheets: {
     // branchId narrows a GLOBAL viewer to one branch (X-Branch-Id); null lets the server scope.
@@ -1393,7 +1711,7 @@ export const api = {
       } catch (error: any) {
         if (error?.payload?.code !== 'similar_gift_promises' || !data?.giftPromise) throw error;
         const count = Number(error.payload?.similarCount) || 0;
-        const proceed = window.confirm(
+        const proceed = await confirmDialog(
           `تنبيه: يوجد ${count} وعد/وعود غير منتهية مشابهة لهذا الوسيط. هل تريد حفظ اللائحة ووعد جديد مستقل؟`,
         );
         if (!proceed) throw new Error('تم إيقاف الحفظ بعد تنبيه الوعود المشابهة');
@@ -1463,6 +1781,9 @@ export const api = {
       request<any>(`/contracts/${contractId}/installments`, { method: 'POST', body: JSON.stringify({ installments }) }),
     confirmInstallments: (contractId: number) =>
       request<any>(`/contracts/${contractId}/installments/confirm`, { method: 'POST' }),
+    /** D2: «إلغاء تأكيد الجدول» — draft only; clears the USD snapshot. */
+    unconfirmInstallments: (contractId: number) =>
+      request<any>(`/contracts/${contractId}/installments/unconfirm`, { method: 'POST' }),
     // تثبيت بيعة عقد التجربة: نداء واحد ذرّي يثبّت المالية ويقلب النوع الفرعي
     // ويجمّد ملحق تثبيت البيعة. يحل محل تسلسل PUT + دفعات + أقساط + تأكيد،
     // الذي كان يترك العقد نصف محوَّل عند فشل أي خطوة.
@@ -1543,6 +1864,11 @@ export const api = {
     addPayment: (warrantyId: number, data: any) => request<any>(`/device-warranties/${warrantyId}/payments`, { method: 'POST', body: JSON.stringify(data) }),
   },
   installedDevices: {
+    getActivity: (id: number) => request<DeviceActivityEntry[]>(`/installed-devices/${id}/activity`),
+    getOverview: (id: number) => request<DeviceOverview>(`/installed-devices/${id}/overview`),
+    getLifecycle: (id: number) => request<DeviceLifecycleResponse>(`/installed-devices/${id}/lifecycle`),
+    updateDetails: (id: number, data: { serialNumber: string; reason: string }) =>
+      request<{ ok: true; id: number; serialNumber: string }>(`/installed-devices/${id}/details`, { method: 'PATCH', body: JSON.stringify(data) }),
     list: (params?: { customerId?: number; branchId?: number; status?: string }) => {
       const qs = new URLSearchParams();
       if (params?.customerId) qs.set('customerId', String(params.customerId));
@@ -1564,10 +1890,31 @@ export const api = {
         branchId != null ? { headers: { 'X-Branch-Id': String(branchId) } } : undefined,
       );
     },
+    /** DEC-031: periodic maintenance tracking — one row per device, with per-state counts. */
+    listPeriodicTracking: (params: PeriodicTrackingParams = {}) => {
+      const { branchId, ...rest } = params;
+      const query = new URLSearchParams();
+      Object.entries(rest).forEach(([key, value]) => {
+        if (value !== undefined && value !== null && value !== '' && value !== 'all') {
+          query.set(key, String(value));
+        }
+      });
+      const suffix = query.size > 0 ? `?${query.toString()}` : '';
+      return request<PeriodicTrackingResponse>(
+        `/periodic-tracking${suffix}`,
+        branchId != null ? { headers: { 'X-Branch-Id': String(branchId) } } : undefined,
+      );
+    },
     get: (id: number) => request<any>(`/installed-devices/${id}`),
     deliverySuspensionHistory: (id: number) => request<any[]>(`/installed-devices/${id}/delivery-suspension-history`),
     suspendDelivery: (id: number, notes: string) => request<any>(`/installed-devices/${id}/suspend-delivery`, { method: 'POST', body: JSON.stringify({ notes }) }),
     resumeDelivery: (id: number, notes: string) => request<any>(`/installed-devices/${id}/resume-delivery`, { method: 'POST', body: JSON.stringify({ notes }) }),
+    externalOptions: (customerId: number, complete = false) => request<{
+      registrationBranch: number;
+      branches: { id: number; name: string; canAddAgreement: boolean }[];
+      geoUnits: any[];
+    }>(`/installed-devices/external/options?customerId=${customerId}&complete=${complete ? 1 : 0}`),
+    completeServiceData: (id: number, data: unknown) => request('/installed-devices/'+id+'/complete-service-data',{method:'POST', body:JSON.stringify(data)}),
     createExternal: (data: any) => request<any>('/installed-devices/external', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/installed-devices/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     createPeriodicMaintenance: (id: number, data: any) =>
@@ -1596,6 +1943,21 @@ export const api = {
     current:  (deviceId: number) => request<DevicePossessionEntry | null>(`/devices/${deviceId}/possession/current`),
     transfer: (deviceId: number, data: { holderType: string; holderId?: number | null; reason: string; notes?: string; transferAt?: string }) =>
       request<DevicePossessionEntry>(`/devices/${deviceId}/possession`, { method: 'POST', body: JSON.stringify(data) }),
+    /** New-holder search: same server-side lookup as the contract form, device branch scope. */
+    customerLookup: (deviceId: number, query: string, signal?: AbortSignal) => {
+      const qs = new URLSearchParams({ q: query });
+      return request<ContractCustomerLookupResponse>(`/devices/${deviceId}/possession/customer-lookup?${qs.toString()}`, { signal });
+    },
+    /** Administrative transfer to another client (migration 500). */
+    transferToClient: (deviceId: number, data: {
+      toClientId: number;
+      reasonCode: string;
+      notes?: string | null;
+      location?: { geoUnitId: number; addressText: string; lat?: number | null; lng?: number | null } | null;
+    }) => request<{
+      transferId: number; fromClientId: number | null; toClientId: number;
+      contractBalanceSyp: number; warrantyBalanceSyp: number; movedTaskIds: number[]; locationChanged: boolean;
+    }>(`/devices/${deviceId}/possession/transfer`, { method: 'POST', body: JSON.stringify(data) }),
   },
   deviceModels: {
     list: (params?: number | DeviceModelListOptions) => {
@@ -1637,11 +1999,9 @@ export const api = {
     getPrices: (id: number) => request<any[]>(`/spare-parts/${id}/prices`),
     createPrice: (id: number, data: any) => request<any>(`/spare-parts/${id}/prices`, { method: 'POST', body: JSON.stringify(data) }),
   },
-  maintenanceRequests: {
-    list: () => request<any[]>('/maintenance-requests'),
-    create: (data: any) => request<any>('/maintenance-requests', { method: 'POST', body: JSON.stringify(data) }),
-    update: (id: number, data: any) => request<any>(`/maintenance-requests/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
-  },
+  // maintenanceRequests removed 2026-12-09: the legacy /maintenance-requests API
+  // is retired (410). Maintenance goes through service requests and
+  // emergency-maintenance tasks.
   emergencyResult: {
     get:          (taskId: number)            => request<any>(`/emergency-result/${taskId}`),
     savePreState: (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/pre-state`, context),  { method: 'PUT', body: JSON.stringify(data) }),
@@ -1671,6 +2031,72 @@ export const api = {
     listByDevice: (deviceId: number) => request<any[]>(`/open-tasks/device/${deviceId}`),
     collectableInstallments: (clientId: number) => request<any[]>(`/open-tasks/client/${clientId}/collectable-installments`),
     get: (id: number) => request<any>(`/open-tasks/${id}`),
+    officeCollectionQuote: (id: number) =>
+      request<{ collectionDay: string; rate: number | null; usdDue: any | null; remainingBalance: number }>(
+        `/open-tasks/${id}/office-collection/quote`,
+      ),
+    recordOfficeCollection: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-collection`, { method: 'POST', body: JSON.stringify(data) }),
+    recordOfficeDelivery: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-delivery`, { method: 'POST', body: JSON.stringify(data) }),
+    recordOfficeGiftDelivery: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-gift-delivery`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeGiftDelivery: (id: number, resultId: number, reason: ResultReasonInput) =>
+      request<unknown>(`/open-tasks/${id}/office-gift-delivery/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify(reason),
+      }),
+    recordOfficeCardDelivery: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-card-delivery`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeCardDelivery: (id: number, resultId: number, reason: ResultReasonInput) =>
+      request<unknown>(`/open-tasks/${id}/office-card-delivery/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify(reason),
+      }),
+    recordOfficeGoldenOffer: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-golden-offer`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseOfficeGoldenOffer: (id: number, resultId: number, reason: ResultReasonInput) =>
+      request<unknown>(`/open-tasks/${id}/office-golden-offer/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify(reason),
+      }),
+    // DEC-027 D8: activation confirmed from the customer.
+    recordCustomerSelfActivation: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-activation`, { method: 'POST', body: JSON.stringify(data) }),
+    reverseCustomerSelfActivation: (id: number, resultId: number, reason: ResultReasonInput) =>
+      request<unknown>(`/open-tasks/${id}/office-activation/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify(reason),
+      }),
+    recordOfficeDemo: (id: number, data: unknown) =>
+      request<unknown>(`/open-tasks/${id}/office-demo`, { method: 'POST', body: JSON.stringify(data) }),
+    /** Owner decision 2026-12-02: the admin-managed reason lists for revert / correction. */
+    resultReasons: (kind: 'revert' | 'correction') =>
+      request<{ reasons: ResultReasonOption[] }>(`/open-tasks/result-reasons/${kind}`),
+    // DEC-023 D17: simple correction of a recorded result (visit or office).
+    resultCorrection: (id: number, resultId: number) =>
+      request<{
+        resultId: number; taskType: string; channel: string; allowed: boolean; blockedReason: string | null;
+        fields: Array<{ key: string; label: string; kind: 'text' | 'required_text' | 'choice';
+          options: Array<{ value: string; label: string }> | null; value: string | null }>;
+        reading: { id: number; values: Record<string, unknown> } | null;
+        /** The recorded result, for types whose own window shows it frozen (collection). */
+        saved: unknown | null;
+      }>(`/open-tasks/${id}/results/${resultId}/correction`),
+    correctResult: (id: number, resultId: number, data: {
+      reasonId: number; reasonNote: string; changes: Record<string, string>; reading: Record<string, unknown> | null;
+    }) =>
+      request<{ success: boolean; corrected: string[] }>(`/open-tasks/${id}/results/${resultId}/correction`, {
+        method: 'POST', body: JSON.stringify(data),
+      }),
+    reverseOfficeDemo: (id: number, resultId: number, reason: ResultReasonInput) =>
+      request<unknown>(`/open-tasks/${id}/office-demo/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify(reason),
+      }),
+    reverseOfficeDelivery: (id: number, resultId: number, reason: ResultReasonInput) =>
+      request<unknown>(`/open-tasks/${id}/office-delivery/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify(reason),
+      }),
+    reverseOfficeCollection: (id: number, resultId: number, reason: ResultReasonInput) =>
+      request<unknown>(`/open-tasks/${id}/office-collection/${resultId}/reverse`, {
+        method: 'POST', body: JSON.stringify(reason),
+      }),
     update: (id: number, data: any) => request<any>(`/open-tasks/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     cancel: (id: number, reasonId: number) =>
       request<{ task: any; cancellationReason: { id: number; category: string; value: string; label: string } }>(
@@ -1693,6 +2119,8 @@ export const api = {
       contactTargetId?: number | null;
       selectedOpenTasks?: Array<{ openTaskId: number; taskType: string }>;
       customerSnapshot?: Record<string, unknown> | null;
+      /** DEC-034 D3: saved on the client inside the booking transaction. */
+      waterSource?: string | null;
     }) => request<{ fieldVisitId: number; visitTaskIds: number[]; contactTargetId: number | null }>(
       `/open-tasks/${id}/schedule-from-expected`,
       { method: 'POST', body: JSON.stringify(data) },
@@ -1771,16 +2199,28 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data),
       }),
-    // DEC-005 D26: manual close of a contact_target with optional cooldown activation
-    close: (contactTargetId: number, data: {
-      closingReason?: string;
-      activateCooldown?: boolean;
-      cooldownReason?: string;
-      cooldownDays?: number;
-    }) => request<{ contactTarget: any; cooldown: any | null }>(`/contact-targets/${contactTargetId}/close`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
+    /** DEC-033 — "not interested": refusal of chosen tasks, one server transaction. */
+    recordRefusal: (taskListId: string, itemId: string, data: {
+      refusedTaskIds: number[];
+      reasonId: number;
+      reasonNote?: string;
+      contactId?: string | null;
+      contactNumber?: string | null;
+      contactLabel?: string | null;
+      /** DEC-034 D4: the fixed channel list; the server derives the reports' method. */
+      communicationChannel?: string | null;
+      notes?: string | null;
+    }) =>
+      request<{
+        telemarketingCallLogId: string;
+        customerCallId: string;
+        reasonLabel: string;
+        contactTargetClosed: boolean;
+        tasks: Array<{ taskId: number; effect: 'cancelled' | 'deferred'; deferredUntil: string | null }>;
+      }>(`/telemarketing/task-lists/${encodeURIComponent(taskListId)}/items/${encodeURIComponent(itemId)}/refusal`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
   },
   // Legacy `visits` wrapper removed 2026-06-10 — replaced by `fieldVisits`
   // (multi-stakeholder visits, FK-enforced, integer IDs). The single
@@ -1788,11 +2228,33 @@ export const api = {
   // `api.fieldVisits.list({ clientId })` in the same change.
 
   schedules: {
-    get: (date: string) => request<any>(`/schedules/${date}`),
-    save: (date: string, data: any) => request<any>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
+    get: (date: string) => request<DaySchedule>(`/schedules/${date}`),
+    officeCollectionNotices: (date: string) =>
+      request<Array<{ visitId: string; scheduledTime: string | null; cancelledAt: string }>>(
+        `/schedules/${date}/office-collection-notices`,
+      ),
+    save: (date: string, data: { teams: Array<Partial<DayScheduleTeam> & Record<string, unknown>>; revision?: string }) => request<DaySchedule>(`/schedules/${date}`, { method: 'PUT', body: JSON.stringify(data) }),
+    // DEC-028 D3: who may move to a new team now, and why not (computed, never stored).
+    teamMoves: (date: string) => request<TeamMovesView>(`/schedules/${date}/team-moves`),
+  },
+  // Team types catalog (DEC-026): company-wide; the branch picks which it schedules with.
+  teamTypes: {
+    list: (opts?: { includeInactive?: boolean }) =>
+      request<TeamTypeDef[]>(`/team-types${opts?.includeInactive ? '?includeInactive=1' : ''}`),
+    options: () => request<{
+      roles: Array<{ id: number; name: string; displayName: string; legacySlot: string | null }>;
+      taskTypes: Array<{ taskType: string; taskFamily: string; label: string; isActive: boolean }>;
+    }>('/team-types/options'),
+    create: (data: unknown) => request<TeamTypeDef>('/team-types', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id: number, data: unknown) => request<TeamTypeDef>(`/team-types/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    setActive: (id: number, isActive: boolean) =>
+      request<TeamTypeDef>(`/team-types/${id}/active`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+    branch: () => request<{ branchId: number; teamTypeIds: number[] }>('/team-types/branch'),
+    saveBranch: (teamTypeIds: number[]) =>
+      request<{ branchId: number; teamTypeIds: number[] }>('/team-types/branch', { method: 'PUT', body: JSON.stringify({ teamTypeIds }) }),
   },
   routeAssignments: {
-    list: () => request<Record<string, any>>('/route-assignments'),
+    list: (date?: string) => request<Record<string, any>>(date ? `/route-assignments?date=${encodeURIComponent(date)}` : '/route-assignments'),
     get: (key: string) => request<any>(`/route-assignments/${key}`),
     save: (key: string, data: any) => request<any>(`/route-assignments/${key}`, { method: 'PUT', body: JSON.stringify(data) }),
   },
@@ -1990,9 +2452,8 @@ export const api = {
     reassignTeamOptions: (id: number) =>
       request<any>(`/field-visits/${id}/reassign-team/options`),
     reassignTeam: (id: number, data: {
-      supervisorEmployeeId: number | null;
-      technicianEmployeeId: number | null;
-      traineeEmployeeId: number | null;
+      /** Travelling crew by slot of the visit's team type (DEC-026). */
+      slots: Record<string, number[]>;
       teamKey?: string | null;
       reasonId: number;
       note?: string | null;
@@ -2032,6 +2493,7 @@ export const api = {
       installmentAmount: number | string | null; installmentRemaining: number | string | null;
       expectedAmount: number | string | null; receivableLabel: string | null;
       taskAddress: string | null; taskGeoUnitId: number | null;
+      usdDue?: { dueTodaySyp: number | null; remainingUsd: number; dayRate: number | null } | null;
     }>>(`/field-visits/${id}/pullable-tasks`),
     /** DEC-010 D-PB8: undo a pull (pulled + pending only). */
     removePulledTask: (id: number, visitTaskId: number) =>
@@ -2065,6 +2527,9 @@ export const api = {
       `/field-visits/instant`,
       { method: 'POST', body: JSON.stringify(data) },
     ),
+    /** D5: USD-linked due + rate of the visit's collection day (re-read before submit). */
+    taskUsdDue: (visitId: number, taskId: number) =>
+      request<{ collectionDay: string; rate: number | null; usdDue: any | null }>(`/field-visits/${visitId}/tasks/${taskId}/usd-due`),
     recordTaskResult: (visitId: number, taskId: number, data: any) =>
       request<any>(`/field-visits/${visitId}/tasks/${taskId}/result`, {
         method: 'POST',
@@ -2122,6 +2587,23 @@ export const api = {
       request<{ success: boolean }>(
         `/field-visits/${id}/reopen`,
         { method: 'POST', body: JSON.stringify({ reason }) },
+      ),
+    /** DEC-023 D1/D2: the results «تراجع من هنا» will revert, newest first. */
+    revertChain: (visitId: number, visitTaskId: number) =>
+      request<{ chain: Array<{ visitTaskId: number; taskType: string; label: string | null; resultId: number; revertible: boolean }> }>(
+        `/field-visits/${visitId}/tasks/${visitTaskId}/revert-chain`,
+      ),
+    /** DEC-023: «تراجع من هنا» — revert a task result (and its chain) of a completed visit. */
+    revertTaskResult: (visitId: number, visitTaskId: number, reason: ResultReasonInput) =>
+      request<{ success: boolean; visitTaskResultId: number; operationId?: number; editSessionId: number }>(
+        `/field-visits/${visitId}/tasks/${visitTaskId}/revert`,
+        { method: 'POST', body: JSON.stringify(reason) },
+      ),
+    /** DEC-023 D6: leave edit mode once every task has a result again. */
+    finishEditSession: (visitId: number) =>
+      request<{ success: boolean }>(
+        `/field-visits/${visitId}/edit-session/finish`,
+        { method: 'POST', body: JSON.stringify({}) },
       ),
     /** DEC-006 D38: visits with active escalation alerts (scoped to caller's branch). */
     escalationAlerts: () => request<{
@@ -2264,6 +2746,10 @@ export const api = {
     clientDetails: (taskListId: string, itemId: string) => request<any>(
       `/telemarketing/task-lists/${encodeURIComponent(taskListId)}/items/${encodeURIComponent(itemId)}/client-details`,
     ),
+    /** The clients of one contact list (cards + details) — never the branch roster. */
+    taskListClients: (taskListId: string) => request<any[]>(
+      `/telemarketing/task-lists/${encodeURIComponent(taskListId)}/clients`,
+    ),
     // DEC-009 لبنة 8 — the blind DELETE+re-INSERT upsert path was removed; the live
     // flow uses generateTaskListFromPlan (idempotent merge that preserves call progress).
     generateTaskListFromPlan: (data: { date: string; teamKey: string }) => request<any>('/telemarketing/task-lists/generate-from-plan', { method: 'POST', body: JSON.stringify(data) }),
@@ -2282,10 +2768,16 @@ export const api = {
         items: any[];
       }>(`/telemarketing/customer/${customerId}/all-targets-today${qs}`);
     },
-    // createAppointment removed 2026-06-10 (Phase 1.2) — backend endpoint
-    // POST /telemarketing/appointments returns 410 Gone. All callers now go
-    // through bookVisit below per DEC-003 D2.
-    /** DEC-003 D2 canonical booking endpoint — creates field_visit directly. */
+    /** Batch form of customerTargetsToday: one request for a whole board. */
+    customersTargetsToday: (customerIds: number[], date: string) => request<{
+      date: string;
+      itemsByCustomer: Record<string, any[]>;
+    }>(`/telemarketing/customers/all-targets-today?ids=${customerIds.join(',')}&date=${encodeURIComponent(date)}`),
+    /**
+     * DEC-003 D2 canonical booking endpoint — creates field_visit directly.
+     * DEC-034 D8: from a call list it also records the booking call (`call`)
+     * and the water source in the same transaction.
+     */
     bookVisit: (data: {
       clientId?: number;
       date: string;
@@ -2293,7 +2785,10 @@ export const api = {
       teamKey: string;
       taskListId?: string;
       taskListItemId?: string;
+      /** Legacy only: a call saved beforehand. The workspace sends `call` instead. */
       callLogId?: string | number;
+      call?: BookingCallDetails | null;
+      waterSource?: string | null;
       selectedOpenTasks?: Array<{ openTaskId: number; taskType: string }>;
       customerSnapshot?: Record<string, unknown> | null;
       notes?: string | null;
@@ -2346,6 +2841,70 @@ export const api = {
       `/system-settings/${encodeURIComponent(key)}`,
       { method: 'PUT', body: JSON.stringify({ value }) },
     ),
+  },
+  // USD-linked installments (migr 493): central exchange rate (SYP per 1 USD).
+  exchangeRates: {
+    list: () => request<{
+      current: { id: number; rate: number; effectiveFrom: string } | null;
+      today: string;
+      roundingUnit: number;
+      history: Array<{ id: number; rate: number; effectiveFrom: string; note: string | null; createdAt: string; createdByName: string | null }>;
+    }>('/exchange-rates'),
+    current: () => request<{
+      current: { id: number; rate: number; effectiveFrom: string } | null;
+      roundingUnit: number;
+      /** Global switch (migr 497): new schedules fixed in USD at confirmation. */
+      usdLinkEnabled?: boolean;
+    }>('/exchange-rates/current'),
+    create: (data: { rate: number; effectiveFrom: string; note?: string | null }) =>
+      request<{ id: number; rate: number; effectiveFrom: string }>('/exchange-rates', {
+        method: 'POST', body: JSON.stringify(data),
+      }),
+  },
+  fxDifferences: {
+    list: (params: { branchId?: number | null; from?: string; to?: string }) => {
+      const q = new URLSearchParams();
+      if (params.branchId) q.set('branchId', String(params.branchId));
+      if (params.from) q.set('from', params.from);
+      if (params.to) q.set('to', params.to);
+      const qs = q.toString();
+      return request<{
+        rows: Array<{
+          id: number; branchId: number; branchName: string | null; sourceKind: string;
+          contractId: number | null; contractNumber: string | null; customerName: string | null;
+          installmentId: number | null; installmentNumber: number | null; paymentEntryId: number | null;
+          maintenanceInstallmentId?: number | null; openTaskId?: number | null;
+          contractRate: number; dayRate: number; usdSettled: number;
+          collectedSyp: number; settledSyp: number; differenceSyp: number;
+          occurredAt: string; recordedByName: string | null;
+        }>;
+        branches: Array<{ branchId: number; branchName: string | null; count: number; collectedSyp: number; settledSyp: number; balanceSyp: number }>;
+        balanceSyp: number;
+        truncated: boolean;
+      }>(`/fx-differences${qs ? `?${qs}` : ''}`);
+    },
+  },
+  // «ذمم بلا مهمة تحصيل» — installments with balance and no active collection task.
+  uncoveredReceivables: {
+    list: (params: UncoveredReceivablesParams & { page?: number; pageSize?: number; sortDir?: 'asc' | 'desc' }) =>
+      request<{
+        rows: UncoveredReceivableRow[];
+        total: number;
+        page: number;
+        pageSize: number;
+        summary: UncoveredReceivablesSummary;
+      }>(`/receivables/uncovered${uncoveredReceivablesQuery(params)}`),
+    summary: (params: UncoveredReceivablesParams) =>
+      request<UncoveredReceivablesSummary>(`/receivables/uncovered/summary${uncoveredReceivablesQuery(params)}`),
+    createTasks: (items: Array<{ kind: UncoveredReceivableKind; installmentId: number }>) =>
+      request<{
+        created: number;
+        skipped: number;
+        results: Array<{
+          kind: UncoveredReceivableKind; installmentId: number; status: 'created' | 'skipped';
+          taskId?: number; code?: string; message?: string; existingTaskId?: number | null;
+        }>;
+      }>('/receivables/uncovered/tasks', { method: 'POST', body: JSON.stringify({ items }) }),
   },
   departments: {
     // branchId narrows a GLOBAL viewer to one branch (sent as X-Branch-Id, the
@@ -2519,7 +3078,7 @@ export const api = {
         body: JSON.stringify(body),
       }),
     /**
-     * Promote returns 409 with { error:'merge_or_split_required',
+     * Promote returns 409 with { error:'merge_required',
      * existingOpenTaskId, installedDeviceId } on EM-UNIQ-01 collision.
      * Callers should catch and route to the MergeOrSplit modal.
      */
@@ -2534,7 +3093,7 @@ export const api = {
         body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 409 && data?.error === 'merge_or_split_required') {
+      if (res.status === 409 && data?.error === 'merge_required') {
         return { collision: data as { existingOpenTaskId: number; installedDeviceId: number } };
       }
       if (!res.ok) {
@@ -2547,10 +3106,10 @@ export const api = {
       }
       return { ok: data };
     },
-    merge: (id: number, existingOpenTaskId: number, note?: string | null) =>
+    merge: (id: number, existingOpenTaskId: number, note?: string | null, confirmed = false) =>
       request<any>(`/service-requests/${id}/merge`, {
         method: 'POST',
-        body: JSON.stringify({ existingOpenTaskId, note: note ?? null }),
+        body: JSON.stringify({ existingOpenTaskId, note: note ?? null, deviceLocationDecision: confirmed ? 'registered_location_confirmed' : null }),
       }),
     handoffWaterCheck: (
       id: number,
@@ -2663,3 +3222,13 @@ export const api = {
       ),
   },
 };
+
+/** DEC-034 D8: the call a booking records with the visit (POST /telemarketing/book-visit). */
+export interface BookingCallDetails {
+  contactId?: string | null;
+  contactLabel?: string | null;
+  contactNumber?: string | null;
+  communicationChannel?: string | null;
+  status?: string | null;
+  callDate?: string | null;
+}

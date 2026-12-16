@@ -1,3 +1,5 @@
+import { FIELD_VISIT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
+import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
@@ -7,7 +9,7 @@ import {
     Headphones, MessageSquare, Droplets, UserCheck,
     ShoppingCart, Smartphone, Wrench, Zap, Puzzle, Map as MapIcon,
     ClipboardCheck, ListPlus, Lock, Unlock, RefreshCw, FileText,
-    Repeat, XCircle, ChevronLeft,
+    Repeat, XCircle, ChevronLeft, RotateCcw, PencilLine,
 } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import type { VisitContractCreationContext } from '../../lib/api';
@@ -21,23 +23,27 @@ import VisitTaskResultModalHost, {
 } from '../../components/fieldVisits/VisitTaskResultModalHost';
 import ClientSnapshot from '../../components/ClientSnapshot';
 import MaintenanceFinanceBlock from '../../components/fieldVisits/MaintenanceFinanceBlock';
+import CorrectResultButton from '../../components/tasks/CorrectResultButton';
+import ResultReasonModal from '../../components/tasks/ResultReasonModal';
+import type { ResultReasonInput } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { taskDecisionLabel } from '../../lib/taskDecisionLabels';
+import { TeamSlotsCard, teamSlotsLabel, typedTeam } from '../../components/teams/TeamView';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 // DEC-004 D18: 7 canonical states + `closed`.
 const STATUS_LABELS: Record<string, { label: string; color: string; bg: string }> = {
-    scheduled:             { label: 'مجدولة',         color: 'text-slate-700',   bg: 'bg-slate-100'  },
-    in_progress:           { label: 'جارية',          color: 'text-blue-700',    bg: 'bg-blue-50'    },
-    ended:                 { label: 'انتهت ميدانياً', color: 'text-amber-700',   bg: 'bg-amber-50'   },
-    completed:             { label: 'مكتملة',         color: 'text-emerald-700', bg: 'bg-emerald-50' },
-    not_completed:         { label: 'لم تتم',         color: 'text-rose-700',    bg: 'bg-rose-50'    },
-    cancelled:             { label: 'ملغاة',          color: 'text-slate-500',   bg: 'bg-slate-100'  },
-    closed:                { label: 'مُقفلة إدارياً', color: 'text-slate-700',   bg: 'bg-slate-200'  },
-    postponed_by_company:  { label: 'مؤجلة (الشركة)', color: 'text-amber-700',   bg: 'bg-amber-50'   },
-    postponed_by_customer: { label: 'مؤجلة (الزبون)', color: 'text-orange-700',  bg: 'bg-orange-50'  },
-    needs_reschedule:      { label: 'تحتاج إعادة جدولة', color: 'text-yellow-700', bg: 'bg-yellow-50' },
+    scheduled:             { label: FIELD_VISIT_STATUS_LABELS.scheduled,         color: 'text-slate-700',   bg: 'bg-slate-100'  },
+    in_progress:           { label: FIELD_VISIT_STATUS_LABELS.in_progress,          color: 'text-blue-700',    bg: 'bg-blue-50'    },
+    ended:                 { label: FIELD_VISIT_STATUS_LABELS.ended, color: 'text-amber-700',   bg: 'bg-amber-50'   },
+    completed:             { label: FIELD_VISIT_STATUS_LABELS.completed,         color: 'text-emerald-700', bg: 'bg-emerald-50' },
+    not_completed:         { label: FIELD_VISIT_STATUS_LABELS.not_completed,         color: 'text-rose-700',    bg: 'bg-rose-50'    },
+    cancelled:             { label: FIELD_VISIT_STATUS_LABELS.cancelled,          color: 'text-slate-500',   bg: 'bg-slate-100'  },
+    closed:                { label: FIELD_VISIT_STATUS_LABELS.closed, color: 'text-slate-700',   bg: 'bg-slate-200'  },
+    postponed_by_company:  { label: FIELD_VISIT_STATUS_LABELS.postponed_by_company, color: 'text-amber-700',   bg: 'bg-amber-50'   },
+    postponed_by_customer: { label: FIELD_VISIT_STATUS_LABELS.postponed_by_customer, color: 'text-orange-700',  bg: 'bg-orange-50'  },
+    needs_reschedule:      { label: FIELD_VISIT_STATUS_LABELS.needs_reschedule, color: 'text-yellow-700', bg: 'bg-yellow-50' },
 };
 
 // VDP §1: who answered the booking call
@@ -296,7 +302,7 @@ export default function VisitDetailPage() {
             await api.fieldVisits.start(visitId, gps);
             await load();
         } catch (err: any) {
-            alert(err?.message ?? 'فشل في تسجيل بداية الزيارة');
+            void alertDialog(err?.message ?? 'فشل في تسجيل بداية الزيارة');
         } finally { setActionLoading(null); }
     };
 
@@ -311,30 +317,78 @@ export default function VisitDetailPage() {
             await api.fieldVisits.end(visitId, gps);
             await load();
         } catch (err: any) {
-            alert(err?.message ?? 'فشل في تسجيل نهاية الزيارة');
+            void alertDialog(err?.message ?? 'فشل في تسجيل نهاية الزيارة');
         } finally { setActionLoading(null); }
     };
 
     const handleClose = async () => {
-        if (!confirm('تأكيد إقفال الزيارة وكل مهامها؟ بعد الإقفال ستحتاج صلاحية فتح الزيارة للتعديل.')) return;
+        if (!await confirmDialog('تأكيد إقفال الزيارة وكل مهامها؟ بعد الإقفال ستحتاج صلاحية فتح الزيارة للتعديل.')) return;
         setActionLoading('close');
         try {
             await api.fieldVisits.close(visitId);
             await load();
         } catch (err: any) {
-            alert(err?.message ?? 'فشل في إقفال الزيارة');
+            void alertDialog(err?.message ?? 'فشل في إقفال الزيارة');
+        } finally { setActionLoading(null); }
+    };
+
+    // DEC-023: undo this task's result (and what it did), then enter it again.
+    const [revertTarget, setRevertTarget] = useState<{ task: any; message: string } | null>(null);
+    const [revertError, setRevertError] = useState('');
+    // Owner decision 2026-12-03: until the maintenance revert exists, its result is
+    // saved again after completion by the results editor, with a reason chosen first.
+    const [editReasonTask, setEditReasonTask] = useState<any | null>(null);
+    const [resultEditReason, setResultEditReason] = useState<ResultReasonInput | null>(null);
+
+    const handleRevert = async (task: any) => {
+        // D1/D2: show the chain the system will revert, newest first.
+        let chain: Array<{ label: string | null; taskType: string }> = [];
+        try { chain = (await api.fieldVisits.revertChain(visitId, Number(task.id))).chain; }
+        catch (err: any) { void alertDialog(err?.message ?? 'فشل تحميل سلسلة التراجع'); return; }
+        const chainText = chain.length > 1
+            ? `سيتراجع النظام بالترتيب: ${chain.map(link => link.label ?? link.taskType).join(' ← ')}. `
+            : '';
+        // The reason is chosen from its list (migr 521) in a window that shows the chain.
+        setRevertError('');
+        setRevertTarget({
+            task,
+            message: `${chainText}سيعكس النظام كل ما فعلته ${chain.length > 1 ? 'هذه النتائج' : 'هذه النتيجة'}، وتبقى المهام الموجودة قبل الزيارة فيها بانتظار نتيجة جديدة، والمهام التي أنشأتها النتائج تُلغى. النتائج القديمة تبقى في السجل.`,
+        });
+    };
+
+    const confirmRevert = async (reason: ResultReasonInput) => {
+        if (!revertTarget) return;
+        const task = revertTarget.task;
+        setActionLoading(`revert-${task.id}`);
+        setRevertError('');
+        try {
+            await api.fieldVisits.revertTaskResult(visitId, Number(task.id), reason);
+            setRevertTarget(null);
+            await load();
+        } catch (err: any) {
+            setRevertError(err?.message ?? 'فشل التراجع عن النتيجة');
+        } finally { setActionLoading(null); }
+    };
+
+    const handleFinishEdit = async () => {
+        setActionLoading('finish-edit');
+        try {
+            await api.fieldVisits.finishEditSession(visitId);
+            await load();
+        } catch (err: any) {
+            void alertDialog(err?.message ?? 'فشل إنهاء التعديل');
         } finally { setActionLoading(null); }
     };
 
     // DEC-010 D-PB8: undo a pulled task (pulled + still pending only).
     const handleRemovePulled = async (visitTaskId: number) => {
-        if (!confirm('إلغاء سحب هذه المهمة؟ ستعود لقائمة انتظار الزبون.')) return;
+        if (!await confirmDialog({ message: 'إلغاء سحب هذه المهمة؟ ستعود لقائمة انتظار الزبون.', tone: 'danger' })) return;
         setRemovingTaskId(visitTaskId);
         try {
             await api.fieldVisits.removePulledTask(visitId, visitTaskId);
             await load();
         } catch (err: any) {
-            alert(err?.message ?? 'فشل إلغاء سحب المهمة');
+            void alertDialog(err?.message ?? 'فشل إلغاء سحب المهمة');
         } finally { setRemovingTaskId(null); }
     };
 
@@ -356,7 +410,7 @@ export default function VisitDetailPage() {
         );
     }
 
-    const status = STATUS_LABELS[visit.status] ?? { label: visit.status, color: 'text-slate-700', bg: 'bg-slate-100' };
+    const status = STATUS_LABELS[visit.status] ?? { label: labelOf({}, visit.status), color: 'text-slate-700', bg: 'bg-slate-100' };
     const geo = visit.geo;
     const tasks: any[] = visit.tasks ?? [];
     const station: any[] = visit.station ?? [];
@@ -372,9 +426,19 @@ export default function VisitDetailPage() {
     const canManageReferral = visit.status === 'in_progress' || visit.status === 'ended';
     // Mirrors the POST /field-visits/:id/close guard: at least one task, and
     // every task has a result with a final decision (a bare result isn't enough).
-    const allTasksHaveFinalDecision = tasks.length > 0
-        && tasks.every((t: any) => t.result_id != null && t.final_decision != null);
-    const canCloseVisit = canExecute && visit.status === 'completed' && allTasksHaveFinalDecision;
+    // A task released by a revert (cancelled, no result) left the visit (DEC-023 D4).
+    const documentedTasks = tasks.filter((t: any) => !(t.status === 'cancelled' && t.result_id == null));
+    const allTasksHaveFinalDecision = documentedTasks.length > 0
+        && documentedTasks.every((t: any) => t.result_id != null && t.final_decision != null);
+    // DEC-023: result edit (revert + re-entry) on a completed visit, within its window.
+    const resultEdit = visit.resultEdit ?? null;
+    const canEditVisitResults = Boolean(resultEdit?.allowed && resultEdit?.open);
+    // Past the window an open session can still be completed, never extended (D8).
+    const canCompleteSession = Boolean(resultEdit?.allowed && (resultEdit?.open || resultEdit?.sessionOpen));
+    const windowOver = Boolean(resultEdit?.sessionOpen && !resultEdit?.open);
+    const inEditSession = resultEdit?.editSessionId != null;
+    const revertibleTypes: string[] = resultEdit?.revertibleTaskTypes ?? [];
+    const canCloseVisit = canExecute && visit.status === 'completed' && allTasksHaveFinalDecision && !inEditSession;
 
     // VDP §4 (term fixed 2026-10-11): after a change, the replacement crew —
     // «الفريق الرديف» — is the one responsible; the original is kept for reference.
@@ -383,19 +447,22 @@ export default function VisitDetailPage() {
     const replacedTeam = reassigned ? team.original : null;
     const teamChanges: any[] = Array.isArray(team.changes) ? team.changes : [];
     const canReassignTeam = hasPermission('field_visits.reassign_team') && visit.status === 'scheduled';
-    const teamMembersLabel = (t: any) => [
+    // DEC-026: a team is shown by its own slots; the fixed roles are for older snapshots.
+    const teamMembersLabel = (t: any) => typedTeam(t) ? teamSlotsLabel(typedTeam(t)!) : [
         t?.supervisor?.name ? `مشرف: ${t.supervisor.name}` : null,
         t?.technician?.name ? `فني: ${t.technician.name}` : null,
         t?.trainee?.name ? `متدرّب: ${t.trainee.name}` : null,
     ].filter(Boolean).join(' · ') || '—';
 
     const answeredByLabel = visit.answered_by
-        ? (ANSWERED_BY_LABELS[visit.answered_by] ?? visit.answered_by)
+        ? (labelOf(ANSWERED_BY_LABELS, visit.answered_by))
         : null;
 
     const gpsHref = gps?.lat && gps?.lng ? `https://www.google.com/maps?q=${gps.lat},${gps.lng}` : null;
 
     function TeamCard({ data, label, muted }: { data: any; label: string; muted?: boolean }) {
+        const typed = typedTeam(data);
+        if (typed) return <TeamSlotsCard team={typed} label={label} muted={muted} />;
         const roles = [
             { key: 'supervisor', title: 'المشرف', icon: UserCheck },
             { key: 'technician', title: 'الفني', icon: Wrench },
@@ -472,7 +539,7 @@ export default function VisitDetailPage() {
                         {visit.scheduled_date && <span className="text-xs text-slate-400">{formatDate(visit.scheduled_date)}</span>}
                         {visit.origin_type && (
                             <span className="text-xs text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                {ORIGIN_LABELS[visit.origin_type] ?? visit.origin_type}
+                                {labelOf(ORIGIN_LABELS, visit.origin_type)}
                             </span>
                         )}
                     </div>
@@ -529,11 +596,11 @@ export default function VisitDetailPage() {
                     {visit.status === 'closed' && canReopen && (
                         <button
                             onClick={async () => {
-                                const reason = window.prompt('سبب فتح الزيارة المُقفلة:');
+                                const reason = await promptDialog({ message: 'سبب فتح الزيارة المُقفلة:' });
                                 if (!reason || !reason.trim()) return;
                                 setReopening(true);
                                 try { await api.fieldVisits.reopen(visit.id, reason.trim()); await load(); }
-                                catch (e: any) { alert(e?.message ?? 'فشل الفتح'); }
+                                catch (e: any) { void alertDialog(e?.message ?? 'فشل الفتح'); }
                                 finally { setReopening(false); }
                             }}
                             disabled={reopening}
@@ -584,7 +651,13 @@ export default function VisitDetailPage() {
                         <p className="text-sm text-slate-400 mb-4">لم تُحدَّد المحطة بعد</p>
                     )}
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-y-4 gap-x-4">
-                        <Field icon={MapPin} label="العنوان التفصيلي" value={visit.client_detailed_address} full />
+                        {/* Client-address decision 5: a finished visit shows the address saved at booking. */}
+                        <Field
+                            icon={MapPin}
+                            label={visit.visit_address_saved ? 'العنوان وقت الحجز' : 'العنوان التفصيلي'}
+                            value={visit.visit_address_text ?? visit.client_detailed_address}
+                            full
+                        />
                         {gpsHref ? (
                             <div>
                                 <p className="text-xs text-slate-400 font-medium flex items-center gap-1"><Navigation className="w-3 h-3" /> الموقع على الخريطة</p>
@@ -684,9 +757,33 @@ export default function VisitDetailPage() {
                     )}
                 </Section>
 
+                {/* DEC-023 D6: edit mode banner */}
+                {inEditSession && (
+                    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
+                        <PencilLine className="h-5 w-5 shrink-0 text-amber-600" />
+                        <div className="flex-1 min-w-[12rem]">
+                            <p className="text-sm font-bold text-amber-800">الزيارة في وضع التعديل</p>
+                            <p className="text-xs text-amber-700">
+                                أعد إدخال نتيجة كل مهمة تراجعت عنها، ثم أنهِ التعديل.
+                                {windowOver
+                                    ? <> انتهت المهلة: أكمل هذه الجلسة فقط، ولا يمكن تراجع جديد.</>
+                                    : resultEdit?.windowEndsAt && <> المهلة تنتهي {new Date(resultEdit.windowEndsAt).toLocaleString('ar-SY-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' })}.</>}
+                            </p>
+                        </div>
+                        {canCompleteSession && (
+                            <button onClick={handleFinishEdit} disabled={actionLoading === 'finish-edit'}
+                                className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-sm font-bold text-white hover:bg-amber-500 disabled:opacity-60">
+                                {actionLoading === 'finish-edit' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                                إنهاء التعديل
+                            </button>
+                        )}
+                    </div>
+                )}
+
                 {/* ── ٦) مهام الزيارة ── */}
                 <Section icon={ClipboardList} title={`مهام الزيارة (${tasks.length})`} accent="text-indigo-600"
-                    action={visit.status === 'in_progress' ? (
+                    // DEC-023 D4/D6: in edit mode the editor pulls the task a re-entered result created.
+                    action={visit.status === 'in_progress' || (canCompleteSession && inEditSession) ? (
                         <button onClick={() => setPullOpen(true)}
                             className="flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-500">
                             <ListPlus className="w-3.5 h-3.5" /> سحب مهمة
@@ -695,7 +792,7 @@ export default function VisitDetailPage() {
                     {tasks.length === 0 && <p className="text-sm text-slate-400 text-center py-4">لا توجد مهام مرتبطة بهذه الزيارة</p>}
                     <div className="space-y-3">
                         {tasks.map((task: any) => {
-                            const ts = TASK_STATUS_LABELS[task.status] ?? { label: task.status, color: 'text-slate-500', bg: 'bg-slate-100' };
+                            const ts = TASK_STATUS_LABELS[task.status] ?? { label: labelOf({}, task.status), color: 'text-slate-500', bg: 'bg-slate-100' };
                             const hasResult = task.result_id != null;
                             // DEC-004 D15: task results may be recorded while the visit is
                             // `in_progress` (during the field work) and remain editable
@@ -706,7 +803,14 @@ export default function VisitDetailPage() {
                             const recordable = (visit.status === 'in_progress' || visit.status === 'ended') && !hasResult;
                             const canRecord = recordable && canRecordResults;
                             const canOpenResultModal = hasVisitTaskResultModal(task.task_type);
-                            const canEditResult = canRecordResults && visit.status === 'completed' && hasResult && canOpenResultModal;
+                            const revertible = revertibleTypes.includes(task.task_type);
+                            // A revertible result is corrected only by reverting it (DEC-023 §3).
+                            // Not revertible yet (maintenance): the editor saves it again, inside the window.
+                            const canEditResult = canEditVisitResults && visit.status === 'completed' && hasResult && canOpenResultModal && !revertible;
+                            const canRevert = canEditVisitResults && hasResult && revertible;
+                            // DEC-023 D4: a reverted task waits for its new result in the same visit.
+                            const canRedo = canCompleteSession && inEditSession && !hasResult
+                                && task.status !== 'cancelled' && canOpenResultModal;
                             const decisionMeta = getFinalDecisionMeta(task.final_decision, task.task_type);
                             const outcomeMeta = getDerivedOutcomeMeta(task);
                             return (
@@ -767,6 +871,23 @@ export default function VisitDetailPage() {
                                         </div>
                                     )}
 
+                                    {/* DEC-023 D5: النتائج المتراجَع عنها تبقى ظاهرة ولا تُحذف */}
+                                    {Array.isArray(task.revertedResults) && task.revertedResults.length > 0 && (
+                                        <div className="mt-3 space-y-1.5 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-2.5">
+                                            <p className="flex items-center gap-1 text-xs font-bold text-slate-500">
+                                                <RotateCcw className="h-3.5 w-3.5" /> نتائج متراجَع عنها ({task.revertedResults.length})
+                                            </p>
+                                            {task.revertedResults.map((old: any) => (
+                                                <div key={old.id} className="text-xs text-slate-500">
+                                                    <span className="font-semibold line-through">{taskDecisionLabel(old.finalDecision, task.task_type)}</span>
+                                                    {' · '}تراجع {old.revertedBy ?? '—'} في {new Date(old.revertedAt).toLocaleString('ar-SY-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' })}
+                                                    {old.operationId != null && <span className="text-slate-400"> · عملية #{old.operationId}</span>}
+                                                    {old.reason && <span> · السبب: {old.reason}</span>}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+
                                     {/* القطع والمبالغ لمهام الصيانة بهذه الزيارة */}
                                     {task.maintenanceFinance && <MaintenanceFinanceBlock finance={task.maintenanceFinance} />}
 
@@ -789,7 +910,7 @@ export default function VisitDetailPage() {
                                             </span>
                                         )}
                                         {canEditResult && (
-                                            <button onClick={() => setResultTask(task)}
+                                            <button onClick={() => setEditReasonTask(task)}
                                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100 transition-colors">
                                                 <ClipboardCheck className="w-3.5 h-3.5" /> تعديل النتيجة
                                             </button>
@@ -805,11 +926,32 @@ export default function VisitDetailPage() {
                                                 إنشاء عقد للزبون
                                             </button>
                                         )}
+                                        {/* D17: same permission and window as the revert, no edit mode. */}
+                                        {canRevert && task.result_id != null && task.source_open_task_id != null && (
+                                            <CorrectResultButton openTaskId={Number(task.source_open_task_id)}
+                                                resultId={Number(task.result_id)} onDone={() => void load()} />
+                                        )}
+                                        {canRevert && (
+                                            <button onClick={() => handleRevert(task)} disabled={actionLoading === `revert-${task.id}`}
+                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 disabled:opacity-60 transition-colors">
+                                                {actionLoading === `revert-${task.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />} تراجع من هنا
+                                            </button>
+                                        )}
+                                        {canRedo && (
+                                            <button onClick={() => setResultTask(task)}
+                                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-500 transition-colors">
+                                                <ClipboardCheck className="w-3.5 h-3.5" /> إعادة إدخال النتيجة
+                                            </button>
+                                        )}
+                                        {visit.status === 'completed' && !hasResult && !canRedo && task.status !== 'cancelled' && (
+                                            <span className="text-xs text-amber-700">بانتظار إعادة إدخال النتيجة</span>
+                                        )}
                                         {!canRecord && hasResult && !canEditResult && (
                                             <span className="text-xs text-emerald-600 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> النتيجة مسجّلة</span>
                                         )}
                                         {/* DEC-010 D-PB8: undo a pulled, still-pending task */}
-                                        {visit.status === 'in_progress' && task.added_via === 'pull' && !hasResult && (
+                                        {(visit.status === 'in_progress' || (canCompleteSession && inEditSession))
+                                            && task.added_via === 'pull' && !hasResult && task.status !== 'cancelled' && (
                                             <button onClick={() => handleRemovePulled(task.id)} disabled={removingTaskId === task.id}
                                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 disabled:opacity-60 transition-colors">
                                                 {removingTaskId === task.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <XCircle className="w-3.5 h-3.5" />} إلغاء السحب
@@ -886,14 +1028,26 @@ export default function VisitDetailPage() {
                         onClose={() => setPullOpen(false)} onPulled={() => { setPullOpen(false); load(); }} />
                 </>
             )}
+            <ResultReasonModal isOpen={revertTarget != null} kind="revert"
+                title={`التراجع عن نتيجة «${revertTarget?.task.arabic_label ?? revertTarget?.task.task_type ?? ''}»`}
+                description={revertTarget?.message} confirmLabel="تراجع" tone="danger"
+                busy={revertTarget != null && actionLoading === `revert-${revertTarget.task.id}`} error={revertError}
+                onCancel={() => setRevertTarget(null)} onConfirm={reason => void confirmRevert(reason)} />
+            <ResultReasonModal isOpen={editReasonTask != null} kind="revert"
+                title={`تعديل نتيجة «${editReasonTask?.arabic_label ?? editReasonTask?.task_type ?? ''}»`}
+                description="الزيارة مكتملة: كل حفظ في نافذة النتيجة يُسجَّل في سجل المهمة كتعديل مع هذا السبب."
+                confirmLabel="متابعة إلى النتيجة"
+                onCancel={() => setEditReasonTask(null)}
+                onConfirm={reason => { setResultEditReason(reason); setResultTask(editReasonTask); setEditReasonTask(null); }} />
             {resultTask && (
                 <VisitTaskResultModalHost
                     visit={visit}
                     task={resultTask}
                     primaryTeam={currentTeam}
                     backupTeam={replacedTeam}
-                    onClose={() => setResultTask(null)}
-                    onSaved={() => { setResultTask(null); load(); }}
+                    editReason={resultEditReason}
+                    onClose={() => { setResultTask(null); setResultEditReason(null); }}
+                    onSaved={() => { setResultTask(null); setResultEditReason(null); load(); }}
                 />
             )}
             <VisitReasonModal
@@ -914,7 +1068,7 @@ export default function VisitDetailPage() {
                         setGpsReasonAction(null);
                         await load();
                     } catch (err: any) {
-                        alert(err?.message ?? 'فشل حفظ سبب غياب GPS');
+                        void alertDialog(err?.message ?? 'فشل حفظ سبب غياب GPS');
                     } finally { setActionLoading(null); }
                 }}
             />
@@ -934,7 +1088,7 @@ export default function VisitDetailPage() {
                         setCancelOpen(false);
                         await load();
                     } catch (err: any) {
-                        alert(err?.message ?? 'فشل إلغاء الزيارة');
+                        void alertDialog(err?.message ?? 'فشل إلغاء الزيارة');
                     } finally { setActionLoading(null); }
                 }}
             />

@@ -225,7 +225,7 @@ export function buildDeviceFaultsQuery(
       LEFT JOIN employees repair_technician ON repair_technician.id = problem.repaired_by_employee_id
       LEFT JOIN visit_tasks resolution_task ON resolution_task.id = problem.resolution_visit_task_id
       LEFT JOIN field_visits resolution_visit ON resolution_visit.id = resolution_task.field_visit_id
-      LEFT JOIN visit_task_results resolution_result ON resolution_result.visit_task_id = resolution_task.id
+      LEFT JOIN visit_task_results resolution_result ON resolution_result.visit_task_id = resolution_task.id AND resolution_result.reverted_at IS NULL
       LEFT JOIN employees visit_technician ON visit_technician.id = ${VISIT_TECHNICIAN_ID_SQL}
       LEFT JOIN LATERAL (${GEO_LATERAL_SQL}
       ) geo ON TRUE

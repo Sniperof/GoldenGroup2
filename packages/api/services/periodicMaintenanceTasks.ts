@@ -98,7 +98,7 @@ export async function cancelUpcomingPeriodicMaintenanceForTransfer(
               SELECT 1
                 FROM visit_tasks vt
                 JOIN field_visits fv ON fv.id = vt.field_visit_id
-                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
                WHERE vt.source_open_task_id = ot.id
                  AND vt.status = 'in_progress'
                  AND fv.status IN ('in_progress', 'ended')
@@ -198,7 +198,7 @@ export async function cancelUpcomingPeriodicMaintenanceForContractCancel(
               SELECT 1
                 FROM visit_tasks vt
                 JOIN field_visits fv ON fv.id = vt.field_visit_id
-                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
                WHERE vt.source_open_task_id = ot.id
                  AND vt.status = 'in_progress'
                  AND fv.status IN ('in_progress', 'ended')
@@ -268,6 +268,81 @@ export async function cancelUpcomingPeriodicMaintenanceForContractCancel(
             transition.old_status,
             'cancelled',
             'contract_cancelled'
+       FROM unnest($1::int[], $2::text[]) AS transition(task_id, old_status)`,
+    [taskIds, previousStatuses, input.performedByUserId],
+  );
+
+  return taskIds;
+}
+
+/**
+ * DEC-031 D11 — a successful disconnection takes the device out of service, so
+ * its open periodic is no longer field work: cancel it with its visit tasks.
+ * Unlike the contract-cancel path this never blocks the disconnection result:
+ * a periodic already being executed is left alone. A re-installed device gets
+ * a fresh first periodic when it is activated again.
+ */
+export async function cancelOpenPeriodicMaintenanceForDisconnection(
+  db: Queryable,
+  input: {
+    installedDeviceId: number;
+    performedByUserId: number | null;
+  },
+): Promise<number[]> {
+  const { rows } = await db.query(
+    `SELECT ot.id, ot.status
+       FROM open_tasks ot
+      WHERE ot.task_type = 'periodic_maintenance'
+        AND ot.device_id = $1
+        AND ot.status = ANY($2::text[])
+        AND NOT EXISTS (
+          SELECT 1
+            FROM visit_tasks vt
+            JOIN field_visits fv ON fv.id = vt.field_visit_id
+            LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
+           WHERE vt.source_open_task_id = ot.id
+             AND vt.status = 'in_progress'
+             AND fv.status IN ('in_progress', 'ended')
+             AND vtr.final_decision IS NULL
+        )
+      ORDER BY ot.id
+      FOR UPDATE OF ot`,
+    [input.installedDeviceId, [...UPCOMING_PERIODIC_STATUSES]],
+  );
+  if (rows.length === 0) return [];
+
+  const taskIds = rows.map(row => Number(row.id));
+  const previousStatuses = rows.map(row => String(row.status));
+
+  await db.query(
+    `UPDATE open_tasks
+        SET status = 'cancelled',
+            cancellation_reason = 'فك الجهاز',
+            updated_at = NOW()
+      WHERE id = ANY($1::int[])`,
+    [taskIds],
+  );
+
+  await db.query(
+    `UPDATE visit_tasks
+        SET status = 'cancelled',
+            updated_at = NOW()
+      WHERE source_open_task_id = ANY($1::int[])
+        AND status NOT IN ('completed', 'cancelled')`,
+    [taskIds],
+  );
+
+  await db.query(
+    `INSERT INTO task_activity_log (
+       task_id, event_type, performed_by, role, old_value, new_value, reason
+     )
+     SELECT transition.task_id,
+            'status_change',
+            $3,
+            'system',
+            transition.old_status,
+            'cancelled',
+            'device_disconnected'
        FROM unnest($1::int[], $2::text[]) AS transition(task_id, old_status)`,
     [taskIds, previousStatuses, input.performedByUserId],
   );
@@ -354,6 +429,7 @@ function activeServiceAgreementJoin(alias = 'd') {
                  sa.end_date
             FROM service_agreements sa
            WHERE sa.installed_device_id = ${alias}.id
+             AND sa.customer_id = ${alias}.customer_id AND sa.branch_id = ${alias}.branch_id
              AND sa.status = 'active'
              AND (sa.start_date IS NULL OR sa.start_date <= CURRENT_DATE)
              AND (sa.end_date IS NULL OR sa.end_date >= CURRENT_DATE)
@@ -373,7 +449,10 @@ function resolvePeriodicPlanSource(row: any, defaultIntervalMonths: number): {
     return { ok: false, skippedReason: 'missing_customer_or_branch', intervalDays: null, contractId: null, serviceAgreementId: null };
   }
 
-  const contractId = row.contractId == null ? null : Number(row.contractId);
+  if (row.fieldReady === false) {
+    return { ok: false, skippedReason: 'device_fields_incomplete', intervalDays: null, contractId: null, serviceAgreementId: null };
+  }
+  const contractId = row.deviceSource === 'external' || row.contractId == null ? null : Number(row.contractId);
   if (Number.isInteger(contractId) && contractId > 0) {
     return {
       ok: true,
@@ -409,6 +488,19 @@ function resolvePeriodicPlanSource(row: any, defaultIntervalMonths: number): {
   return { ok: false, skippedReason: 'missing_active_service_agreement', intervalDays: null, contractId: null, serviceAgreementId: null };
 }
 
+// A skipped automatic cycle stays visible against its source. Retrying
+// generation uses the original activation / visit date, never today's date as a new anchor.
+export async function recordIncompletePeriodicSource(db: Queryable, taskId: number, deviceId: number,
+  userId: number | null, reason: string | null) {
+  if (reason !== 'device_fields_incomplete' && reason !== 'missing_customer_or_branch') return;
+  await db.query(
+    `INSERT INTO task_activity_log(task_id,event_type,performed_by,new_value,reason)
+     SELECT $1,'note_added',$2,$3,$4 WHERE NOT EXISTS (
+       SELECT 1 FROM task_activity_log WHERE task_id=$1 AND event_type='note_added' AND new_value=$3
+     )`, [taskId, userId, 'periodic_pending_device_' + deviceId,
+      'تعذر توليد الدورية للجهاز ' + deviceId + '. استكمل بياناته وراجع الاستحقاق من المهمة الأصلية.']);
+}
+
 export async function generateFirstPeriodicMaintenanceTask(
   db: Queryable,
   installedDeviceId: number,
@@ -430,6 +522,9 @@ export async function generateFirstPeriodicMaintenanceTask(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",
@@ -537,6 +632,75 @@ export async function generateFirstPeriodicMaintenanceTask(
 }
 
 /**
+ * DEC-031 D4/D5: freeze the commitment state a periodic was executed in —
+ * within from `graceDays` before its original due date to `graceDays` after
+ * it, neutral before that window, outside beyond it. The execution day is the latest visit of the task that did
+ * the work (the periodic itself, or the emergency that covered it); with no
+ * visit, the day the result is recorded. Already frozen → left as is, so a
+ * re-save or a later grace change never reclassifies it.
+ */
+export async function freezePeriodicCommitmentStatus(
+  db: Queryable,
+  periodicTaskId: number,
+  executedByTaskId: number,
+  graceDays: number,
+): Promise<void> {
+  await db.query(
+    `INSERT INTO open_task_periodic_payload (open_task_id)
+     SELECT id FROM open_tasks WHERE id = $1 AND task_type = 'periodic_maintenance'
+     ON CONFLICT (open_task_id) DO NOTHING`,
+    [periodicTaskId],
+  );
+  await db.query(
+    `UPDATE open_task_periodic_payload p
+        SET commitment_status = CASE
+              WHEN v.visit_date < p.original_due_date - $3::int THEN 'neutral'
+              WHEN v.visit_date <= p.original_due_date + $3::int THEN 'within'
+              ELSE 'outside'
+            END,
+            commitment_visit_date = v.visit_date,
+            commitment_grace_days = $3::int,
+            commitment_source = 'execution',
+            commitment_classified_at = NOW(),
+            updated_at = NOW()
+       FROM (
+         SELECT COALESCE(
+                  (SELECT fv.scheduled_date::date
+                     FROM visit_tasks vt
+                     JOIN field_visits fv ON fv.id = vt.field_visit_id
+                    WHERE vt.source_open_task_id = $2
+                    ORDER BY vt.id DESC
+                    LIMIT 1),
+                  CURRENT_DATE
+                ) AS visit_date
+       ) v
+      WHERE p.open_task_id = $1
+        AND p.commitment_status IS NULL
+        AND p.original_due_date IS NOT NULL`,
+    [periodicTaskId, executedByTaskId, Math.max(0, Math.floor(graceDays))],
+  );
+}
+
+/**
+ * A periodic result re-saved away from `performed` is no longer executed:
+ * its live-frozen state goes (a backfilled one is history and stays).
+ */
+export async function clearPeriodicCommitmentStatus(db: Queryable, periodicTaskId: number): Promise<void> {
+  await db.query(
+    `UPDATE open_task_periodic_payload
+        SET commitment_status = NULL,
+            commitment_visit_date = NULL,
+            commitment_grace_days = NULL,
+            commitment_source = NULL,
+            commitment_classified_at = NULL,
+            updated_at = NOW()
+      WHERE open_task_id = $1
+        AND commitment_source = 'execution'`,
+    [periodicTaskId],
+  );
+}
+
+/**
  * Eager next periodic task. The cycle restarts from the day the work was
  * actually EXECUTED (the date of the last visit that carried it), not from the
  * previous task's planned due date: a periodic done early or late shifts the
@@ -550,15 +714,18 @@ export async function generateNextPeriodicMaintenanceTask(
   executedByTaskId: number = completedPeriodicTaskId,
 ): Promise<PeriodicMaintenanceGenerationResult> {
   const settings = await getPeriodicMaintenanceSettings();
+  // Both execution paths (performed, covered within an emergency) end here, so
+  // the state is frozen here — even when generating the next one is switched off.
+  await freezePeriodicCommitmentStatus(db, completedPeriodicTaskId, executedByTaskId, settings.commitmentGraceDays);
   if (!settings.autoGenerateEnabled) {
     return { createdTaskId: null, skippedReason: 'auto_generation_disabled', dueDate: null, intervalDays: null };
   }
 
   const { rows } = await db.query(
     `SELECT ot.id,
-            ot.client_id AS "clientId",
-            ot.branch_id AS "branchId",
-            ot.contract_id AS "contractId",
+            d.customer_id AS "clientId",
+            d.branch_id AS "branchId",
+            d.contract_id AS "contractId",
             ot.device_id AS "installedDeviceId",
             ot.task_type AS "taskType",
             otp.interval_days_snapshot AS "intervalDaysSnapshot",
@@ -566,6 +733,9 @@ export async function generateNextPeriodicMaintenanceTask(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",
@@ -574,7 +744,7 @@ export async function generateNextPeriodicMaintenanceTask(
        FROM open_tasks ot
        LEFT JOIN open_task_periodic_payload otp ON otp.open_task_id = ot.id
        LEFT JOIN installed_devices d ON d.id = ot.device_id
-       LEFT JOIN contracts c ON c.id = ot.contract_id
+       LEFT JOIN contracts c ON c.id = d.contract_id
        ${activeServiceAgreementJoin('d')}
       WHERE ot.id = $1
       LIMIT 1`,
@@ -595,6 +765,7 @@ export async function generateNextPeriodicMaintenanceTask(
   }
   const plan = resolvePeriodicPlanSource(task, settings.defaultIntervalMonths);
   if (!plan.ok) {
+    await recordIncompletePeriodicSource(db, completedPeriodicTaskId, Number(task.installedDeviceId), createdByUserId, plan.skippedReason);
     return { createdTaskId: null, skippedReason: plan.skippedReason, dueDate: null, intervalDays: null };
   }
 
@@ -643,13 +814,15 @@ export async function generateNextPeriodicMaintenanceTask(
        task_type, task_family, reason,
        status, due_date, priority,
        source, creation_origin, origin,
-       notes, created_by
+       notes, created_by,
+       source_context_type, source_context_id
      ) VALUES (
        $1, $2, $3, $4,
        'periodic_maintenance', 'maintenance', 'other',
        'open', $5::date, 'medium',
        'system', 'system_trigger', 'system',
-       $6, $7
+       $6, $7,
+       'periodic_result', $8
      )
      ON CONFLICT DO NOTHING
      RETURNING id`,
@@ -661,6 +834,8 @@ export async function generateNextPeriodicMaintenanceTask(
       dueDate,
       `صيانة دورية تالية مولدة تلقائياً بعد تنفيذ المهمة #${completedPeriodicTaskId}. الفاصل: ${intervalDays} يوم.`,
       createdByUserId,
+      // The periodic whose «تمت» created it: an edit of that result finds it here.
+      completedPeriodicTaskId,
     ],
   );
 
@@ -709,6 +884,9 @@ export async function createManualPeriodicMaintenanceTask(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",
@@ -834,6 +1012,9 @@ export async function createPeriodicMaintenanceTaskFromServiceRequest(
             d.warranty_months AS "warrantyMonths",
             d.warranty_visits AS "warrantyVisits",
             c.maintenance_plan AS "maintenancePlan",
+            d.device_source AS "deviceSource",
+            (d.device_model_id IS NOT NULL AND NULLIF(trim(d.installation_address_text),'') IS NOT NULL
+              AND EXISTS(SELECT 1 FROM geo_units g WHERE g.id=d.installation_geo_unit_id AND g.level IN (3,4) AND g.status='active')) AS "fieldReady",
             sa.id AS "serviceAgreementId",
             sa.maintenance_plan AS "serviceAgreementMaintenancePlan",
             sa.visits_count AS "serviceAgreementVisitsCount",
@@ -1058,6 +1239,22 @@ export async function supersedePeriodicWithinEmergency(
     actorUserId?: number | null;
   },
 ): Promise<PeriodicSupersessionResult> {
+  // A re-save of the same emergency result: the periodic task is already closed
+  // by it, so it is no longer a candidate — nothing more to do (it used to fail
+  // with periodic_attachment_candidate_not_available, an HTTP 500).
+  const { rows: [already] } = await db.query(
+    `SELECT 1 FROM open_task_periodic_payload p
+       JOIN open_tasks ot ON ot.id = p.open_task_id
+      WHERE p.open_task_id = $1 AND p.superseded_by_open_task_id = $2
+        AND p.superseded_reason = 'superseded_within_emergency' AND ot.status = 'closed'`,
+    [input.periodicTaskId, input.emergencyTaskId],
+  );
+  if (already) {
+    return {
+      supersededTaskId: input.periodicTaskId,
+      nextPeriodicTask: { createdTaskId: null, skippedReason: 'already_superseded', dueDate: null, intervalDays: null },
+    };
+  }
   const candidate = await findPeriodicAttachmentCandidate(db, input.installedDeviceId);
   if (!candidate || candidate.taskId !== input.periodicTaskId) {
     throw new Error('periodic_attachment_candidate_not_available');

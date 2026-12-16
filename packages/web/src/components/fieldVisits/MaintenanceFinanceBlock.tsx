@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { Wrench, Wallet } from '../ui/icons';
 
 // Parts and money of one maintenance task inside a visit (GET /field-visits/:id →
@@ -18,7 +19,10 @@ export type MaintenanceFinance = {
   attempt: { charge: number; paid: number; paymentMethod: string | null };
   cumulative: { totalCost: number; totalPaid: number; remaining: number; attempts: number } | null;
   paymentType: string | null;
-  installments: Array<{ installmentNumber: number; dueDate: string; amount: number; paid: number; remaining: number; status: string }>;
+  installments: Array<{
+    installmentNumber: number; dueDate: string; amount: number; paid: number; remaining: number; status: string;
+    amountUsd?: number | null; remainingUsd?: number | null; dueTodaySyp?: number | null;
+  }>;
 };
 
 const EXECUTION_LABELS: Record<string, { label: string; cls: string }> = {
@@ -41,7 +45,7 @@ const INSTALLMENT_STATUS: Record<string, string> = {
 
 const money = (v: number) => `${Math.round(v).toLocaleString('ar-SY', { numberingSystem: 'latn' })} ل.س`;
 const methodLabel = (m: string | null) =>
-  m ? m.split('، ').map((x) => METHOD_LABELS[x] ?? x).join('، ') : null;
+  m ? m.split('، ').map((x) => labelOf(METHOD_LABELS, x)).join('، ') : null;
 // Parts that are not installed cost nothing (refused / unavailable / not replaced).
 const isCharged = (p: Part) => !p.executionStatus || ['replaced', 'delivered_to_customer_stock'].includes(p.executionStatus);
 
@@ -110,7 +114,12 @@ export default function MaintenanceFinanceBlock({ finance }: { finance: Maintena
               <div key={i.installmentNumber} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs">
                 <span className="font-bold text-slate-700">قسط {i.installmentNumber} · {String(i.dueDate).slice(0, 10)}</span>
                 <span className="text-slate-500">
-                  {money(i.amount)} · مدفوع {money(i.paid)} · <span className="font-bold">{INSTALLMENT_STATUS[i.status] ?? i.status}</span>
+                  {money(i.amount)} · مدفوع {money(i.paid)} · <span className="font-bold">{labelOf(INSTALLMENT_STATUS, i.status)}</span>
+                  {i.amountUsd != null && i.remaining > 0 && (
+                    <span className="mr-1 font-bold text-blue-700">
+                      · مستحق اليوم {i.dueTodaySyp != null ? money(i.dueTodaySyp) : '—'} ({'$' + Number(i.remainingUsd ?? 0).toFixed(2)})
+                    </span>
+                  )}
                 </span>
               </div>
             ))}

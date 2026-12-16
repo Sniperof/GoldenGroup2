@@ -12,6 +12,7 @@ function text(value: unknown, max: number): string | null {
 
 export async function createInternalPeriodicMaintenanceRequest(input: {
   db: PoolClient;
+  authContext: import('@golden-crm/shared').AuthContext;
   request: Record<string, unknown>;
   requesterClientId: number;
   beneficiaryClientId: number | null;
@@ -73,7 +74,7 @@ export async function createInternalPeriodicMaintenanceRequest(input: {
   let reportedDeviceSnapshot: Record<string, unknown>;
   let reportedDeviceModelId: number | null = null;
   let deviceSource: 'company_device' | 'external_device' = 'external_device';
-  let branchId: number | null = null;
+
 
   if (selection === 'registered_device') {
     if (!installedDeviceId) return { ok: false as const, code: 'installed_device_id_required' };
@@ -96,7 +97,7 @@ export async function createInternalPeriodicMaintenanceRequest(input: {
     if (effectiveBeneficiaryClientId != null && Number(device.customer_id) !== effectiveBeneficiaryClientId) {
       return { ok: false as const, code: 'installed_device_beneficiary_mismatch' };
     }
-    branchId = device.branch_id == null ? null : Number(device.branch_id);
+
     reportedDeviceModelId = device.device_model_id == null ? null : Number(device.device_model_id);
     deviceSource = device.device_source === 'external' ? 'external_device' : 'company_device';
     reportedDeviceSnapshot = {
@@ -137,14 +138,6 @@ export async function createInternalPeriodicMaintenanceRequest(input: {
       serialNumber: submittedSerial,
       source: 'submitted_free_text',
     };
-  }
-
-  if (branchId == null && effectiveBeneficiaryClientId != null) {
-    const { rows } = await db.query<{ branch_id: number | null }>(
-      'SELECT branch_id FROM clients WHERE id = $1 AND deleted_at IS NULL',
-      [effectiveBeneficiaryClientId],
-    );
-    branchId = rows[0]?.branch_id == null ? null : Number(rows[0].branch_id);
   }
 
   if (installedDeviceId != null) {
@@ -202,13 +195,10 @@ export async function createInternalPeriodicMaintenanceRequest(input: {
     safetyIndicatorCodes: [],
     serviceAddress,
     priority: null,
-    branchId,
-    branchResolutionStatus: branchId == null ? 'not_applicable' : 'resolved',
-    branchResolutionReason: branchId == null ? 'beneficiary_or_device_not_linked' : 'device_or_beneficiary_branch',
     sourceCallLogId: input.sourceCallLogId,
     actorUserId: input.actorUserId,
     actorRole: 'operator',
-  }, db);
+  }, db, input.authContext);
   if (result.ok !== true) return result;
 
   await db.query(

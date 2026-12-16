@@ -27,7 +27,8 @@ import DateField from '../../../components/ui/DateField';
 import { usePermissions } from '../../../hooks/usePermissions';
 import GeoSmartSearch, { type GeoSelection, deepestGeoId } from '../../../components/GeoSmartSearch';
 import ClientSearchPicker, { type PickedClient } from '../../../components/ClientSearchPicker';
-import { evaluateDeviceTaskEligibility } from '@golden-crm/shared';
+import { labelOf, evaluateDeviceTaskEligibility, taskCreatePermissionKey, taskFamilyLabel, taskTypeLabel } from '@golden-crm/shared';
+import { deviceStatusLabel } from '../../../components/devices/DeviceStatusBadge';
 
 interface Props {
   tasks: any[];
@@ -77,44 +78,13 @@ const TASK_OPTIONS = [
   { type: 'periodic_maintenance', label: 'صيانة دورية', Icon: CalendarClock },
 ] as const;
 
-const DEVICE_STATUS_LABELS: Record<string, string> = {
-  registered: 'مسجّل',
-  pending_delivery: 'بانتظار التوصيل',
-  delivery_suspended: 'معلّق',
-  delivered: 'تم التوصيل',
-  installed: 'مركّب',
-  active: 'نشط',
-  faulty: 'معطل',
-  in_workshop: 'في الورشة',
-  ready: 'جاهز',
-  out_of_service: 'خارج الخدمة',
-  retrieved: 'مستردة',
-  discarded: 'مهمل',
-};
-
-const TASK_LABELS: Record<string, string> = Object.fromEntries(
-  TASK_OPTIONS.map((item) => [item.type, item.label]),
-) as Record<string, string>;
-
-const TASK_FAMILY_LABELS: Record<string, string> = {
-  delivery: 'تسليم',
-  service: 'خدمة',
-  maintenance: 'صيانة',
-  sales: 'مبيعات',
-};
-
 const PRIORITY_OPTIONS = [
   { value: 'high' as const, label: 'عالية' },
   { value: 'medium' as const, label: 'متوسطة' },
   { value: 'low' as const, label: 'منخفضة' },
 ];
 
-function deviceStatusLabel(status?: string | null) {
-  if (!status) return 'غير محددة';
-  return DEVICE_STATUS_LABELS[String(status)] ?? String(status);
-}
-
-const FALLBACK_PERIODIC_CREATION_REASONS = [
+const FALLBACK_PERIODIC_CREATION_REASONS: CreationReasonOption[] = [
   { value: 'bootstrap جهاز قائم', label: 'bootstrap جهاز قائم' },
   { value: 'تصحيح جدول الصيانة', label: 'تصحيح جدول الصيانة' },
   { value: 'طلب زيارة خارج الدورة', label: 'طلب زيارة خارج الدورة' },
@@ -171,8 +141,12 @@ const FALLBACK_DISCONNECTION_CREATION_REASONS: CreationReasonOption[] = [
   { value: 'إنشاء يدوي', label: 'إنشاء يدوي', systemReason: 'other' },
 ];
 
-function normalizeCreationReasons(rows: any, fallback: CreationReasonOption[]) {
-  const items = Array.isArray(rows)
+// The admin's reference list is the source of truth. An empty result means the
+// admin disabled every reason, so the form offers none and creation is blocked
+// with a clear message. The built-in FALLBACK_* lists are used only when the
+// list could not be loaded at all (network/permission error).
+function normalizeCreationReasons(rows: any): CreationReasonOption[] {
+  return Array.isArray(rows)
     ? rows
         .filter((row: any) => row?.isActive !== false)
         .map((row: any) => ({
@@ -182,13 +156,18 @@ function normalizeCreationReasons(rows: any, fallback: CreationReasonOption[]) {
         }))
         .filter((item: CreationReasonOption) => item.value && item.label)
     : [];
-  return items.length > 0 ? items : fallback;
 }
 
-function creationOptionsFor(reasonCode: string, items: CreationReasonOption[], fallback: CreationReasonOption[]) {
-  const source = items.length > 0 ? items : fallback;
-  const matching = source.filter((item) => !item.systemReason || item.systemReason === reasonCode);
-  return matching.length > 0 ? matching : source;
+function creationOptionsFor(reasonCode: string, items: CreationReasonOption[]) {
+  const matching = items.filter((item) => !item.systemReason || item.systemReason === reasonCode);
+  return matching.length > 0 ? matching : items;
+}
+
+/** Why a reason could not be picked: still loading, or the list has no active reason. */
+function missingReasonMessage(loading: boolean, options: CreationReasonOption[], requiredMessage: string) {
+  if (loading) return 'جارٍ تحميل أسباب الإنشاء، حاول بعد لحظة';
+  if (options.length === 0) return 'لا يوجد سبب فعّال لإنشاء هذه المهمة. فعّل سبباً واحداً على الأقل من القوائم المرجعية.';
+  return requiredMessage;
 }
 
 function selectedCreationReason(current: string, options: CreationReasonOption[]) {
@@ -308,6 +287,11 @@ function taskAvailability(taskType: string, device: any, deviceTasks: any[]) {
 
 export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreated }: Props) {
   const { hasPermission } = usePermissions();
+  // DEC-032: the type's create key; the generic create path also needs
+  // open_tasks.edit, while the manual periodic path needs its type key alone (D3).
+  const canCreateType = (type: string) =>
+    hasPermission(taskCreatePermissionKey(type))
+    && (type === 'periodic_maintenance' || hasPermission('open_tasks.edit'));
   const [showDialog, setShowDialog] = useState(false);
   const [mode, setMode] = useState<'choose' | 'delivery' | 'installation' | 'activation' | 'disconnection' | 'emergency' | 'checkup' | 'retrieval' | 'return' | 'transfer' | 'periodic'>('choose');
   const [geoUnits, setGeoUnits] = useState<any[]>([]);
@@ -324,15 +308,16 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
   const [deliveryCreationReason, setDeliveryCreationReason] = useState(FALLBACK_DELIVERY_CREATION_REASONS[0].value);
   const [installationCreationReason, setInstallationCreationReason] = useState(FALLBACK_INSTALLATION_CREATION_REASONS[0].value);
   const [disconnectionCreationReason, setDisconnectionCreationReason] = useState(FALLBACK_DISCONNECTION_CREATION_REASONS[0].value);
-  const [retrievalCreationReasons, setRetrievalCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_RETRIEVAL_CREATION_REASONS);
-  const [returnCreationReasons, setReturnCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_RETURN_CREATION_REASONS);
-  const [checkupCreationReasons, setCheckupCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_CHECKUP_CREATION_REASONS);
-  const [transferCreationReasons, setTransferCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_TRANSFER_CREATION_REASONS);
-  const [deliveryCreationReasons, setDeliveryCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_DELIVERY_CREATION_REASONS);
-  const [installationCreationReasons, setInstallationCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_INSTALLATION_CREATION_REASONS);
-  const [disconnectionCreationReasons, setDisconnectionCreationReasons] = useState<CreationReasonOption[]>(FALLBACK_DISCONNECTION_CREATION_REASONS);
+  const [retrievalCreationReasons, setRetrievalCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [returnCreationReasons, setReturnCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [checkupCreationReasons, setCheckupCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [transferCreationReasons, setTransferCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [deliveryCreationReasons, setDeliveryCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [installationCreationReasons, setInstallationCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [disconnectionCreationReasons, setDisconnectionCreationReasons] = useState<CreationReasonOption[]>([]);
   const [periodicReason, setPeriodicReason] = useState('bootstrap جهاز قائم');
-  const [periodicCreationReasons, setPeriodicCreationReasons] = useState(FALLBACK_PERIODIC_CREATION_REASONS);
+  const [periodicCreationReasons, setPeriodicCreationReasons] = useState<CreationReasonOption[]>([]);
+  const [reasonsLoading, setReasonsLoading] = useState(false);
   const [periodicIntervalMonths, setPeriodicIntervalMonths] = useState('');
   const [transferKind, setTransferKind] = useState<'same_customer_new_address' | 'another_customer'>('same_customer_new_address');
   const [targetClient, setTargetClient] = useState<PickedClient | null>(null);
@@ -350,38 +335,23 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
     api.geoUnits.list()
       .then((rows) => setGeoUnits(Array.isArray(rows) ? rows : []))
       .catch(() => setGeoUnits([]));
-    api.systemLists.getItemsByCode('periodic_manual_creation_reasons')
-      .then((rows: any) => {
-        const items = Array.isArray(rows)
-          ? rows.map((row: any) => ({
-              value: String(row.value ?? '').trim(),
-              label: String(row.metadata?.label ?? row.value ?? '').trim(),
-            })).filter((item) => item.value && item.label)
-          : [];
-        setPeriodicCreationReasons(items.length > 0 ? items : FALLBACK_PERIODIC_CREATION_REASONS);
-      })
-      .catch(() => setPeriodicCreationReasons(FALLBACK_PERIODIC_CREATION_REASONS));
-    api.systemLists.getItemsByCode('device_retrieval_creation_reasons')
-      .then((rows: any) => setRetrievalCreationReasons(normalizeCreationReasons(rows, FALLBACK_RETRIEVAL_CREATION_REASONS)))
-      .catch(() => setRetrievalCreationReasons(FALLBACK_RETRIEVAL_CREATION_REASONS));
-    api.systemLists.getItemsByCode('device_return_creation_reasons')
-      .then((rows: any) => setReturnCreationReasons(normalizeCreationReasons(rows, FALLBACK_RETURN_CREATION_REASONS)))
-      .catch(() => setReturnCreationReasons(FALLBACK_RETURN_CREATION_REASONS));
-    api.systemLists.getItemsByCode('device_checkup_creation_reasons')
-      .then((rows: any) => setCheckupCreationReasons(normalizeCreationReasons(rows, FALLBACK_CHECKUP_CREATION_REASONS)))
-      .catch(() => setCheckupCreationReasons(FALLBACK_CHECKUP_CREATION_REASONS));
-    api.systemLists.getItemsByCode('device_transfer_creation_reasons')
-      .then((rows: any) => setTransferCreationReasons(normalizeCreationReasons(rows, FALLBACK_TRANSFER_CREATION_REASONS)))
-      .catch(() => setTransferCreationReasons(FALLBACK_TRANSFER_CREATION_REASONS));
-    api.systemLists.getItemsByCode('device_delivery_creation_reasons')
-      .then((rows: any) => setDeliveryCreationReasons(normalizeCreationReasons(rows, FALLBACK_DELIVERY_CREATION_REASONS)))
-      .catch(() => setDeliveryCreationReasons(FALLBACK_DELIVERY_CREATION_REASONS));
-    api.systemLists.getItemsByCode('device_installation_creation_reasons')
-      .then((rows: any) => setInstallationCreationReasons(normalizeCreationReasons(rows, FALLBACK_INSTALLATION_CREATION_REASONS)))
-      .catch(() => setInstallationCreationReasons(FALLBACK_INSTALLATION_CREATION_REASONS));
-    api.systemLists.getItemsByCode('device_disconnection_creation_reasons')
-      .then((rows: any) => setDisconnectionCreationReasons(normalizeCreationReasons(rows, FALLBACK_DISCONNECTION_CREATION_REASONS)))
-      .catch(() => setDisconnectionCreationReasons(FALLBACK_DISCONNECTION_CREATION_REASONS));
+    let active = true;
+    const load = (code: string, fallback: CreationReasonOption[], set: (items: CreationReasonOption[]) => void) =>
+      api.systemLists.getItemsByCode(code)
+        .then((rows: any) => { if (active) set(normalizeCreationReasons(rows)); })
+        .catch(() => { if (active) set(fallback); });
+    setReasonsLoading(true);
+    Promise.all([
+      load('periodic_manual_creation_reasons', FALLBACK_PERIODIC_CREATION_REASONS, setPeriodicCreationReasons),
+      load('device_retrieval_creation_reasons', FALLBACK_RETRIEVAL_CREATION_REASONS, setRetrievalCreationReasons),
+      load('device_return_creation_reasons', FALLBACK_RETURN_CREATION_REASONS, setReturnCreationReasons),
+      load('device_checkup_creation_reasons', FALLBACK_CHECKUP_CREATION_REASONS, setCheckupCreationReasons),
+      load('device_transfer_creation_reasons', FALLBACK_TRANSFER_CREATION_REASONS, setTransferCreationReasons),
+      load('device_delivery_creation_reasons', FALLBACK_DELIVERY_CREATION_REASONS, setDeliveryCreationReasons),
+      load('device_installation_creation_reasons', FALLBACK_INSTALLATION_CREATION_REASONS, setInstallationCreationReasons),
+      load('device_disconnection_creation_reasons', FALLBACK_DISCONNECTION_CREATION_REASONS, setDisconnectionCreationReasons),
+    ]).finally(() => { if (active) setReasonsLoading(false); });
+    return () => { active = false; };
   }, [showDialog, device?.branchId]);
 
   function openDialog() {
@@ -412,7 +382,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
   async function createDeliveryTask() {
     setError(null);
     const fallbackReason = device?.contractId ? 'sale_delivery' : 'manual_delivery';
-    const options = creationOptionsFor(fallbackReason, deliveryCreationReasons, FALLBACK_DELIVERY_CREATION_REASONS);
+    const options = creationOptionsFor(fallbackReason, deliveryCreationReasons);
     const selected = selectedCreationOption(deliveryCreationReason, options);
     const creationReason = selected?.value ?? '';
     const taskReason = selected?.systemReason || fallbackReason;
@@ -421,7 +391,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       return;
     }
     if (!creationReason) {
-      setError('سبب إنشاء مهمة التسليم مطلوب');
+      setError(missingReasonMessage(reasonsLoading, options, 'سبب إنشاء مهمة التسليم مطلوب'));
       return;
     }
     setBusy(true);
@@ -451,7 +421,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
 
   async function createInstallationTask() {
     setError(null);
-    const options = installationCreationReasons.length > 0 ? installationCreationReasons : FALLBACK_INSTALLATION_CREATION_REASONS;
+    const options = installationCreationReasons;
     const selected = selectedCreationOption(installationCreationReason, options);
     const creationReason = selected?.value ?? '';
     const geoUnitId = Number(device?.installationGeoUnitId);
@@ -461,7 +431,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       return;
     }
     if (!creationReason) {
-      setError('سبب إنشاء مهمة التركيب مطلوب');
+      setError(missingReasonMessage(reasonsLoading, options, 'سبب إنشاء مهمة التركيب مطلوب'));
       return;
     }
     if (!Number.isInteger(geoUnitId) || geoUnitId <= 0 || !addressText) {
@@ -534,7 +504,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
 
   async function createDisconnectionTask() {
     setError(null);
-    const options = disconnectionCreationReasons.length > 0 ? disconnectionCreationReasons : FALLBACK_DISCONNECTION_CREATION_REASONS;
+    const options = disconnectionCreationReasons;
     const selected = selectedCreationOption(disconnectionCreationReason, options);
     const creationReason = selected?.value ?? '';
     if (!dueDate) {
@@ -542,7 +512,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       return;
     }
     if (!creationReason) {
-      setError('سبب إنشاء مهمة الفك مطلوب');
+      setError(missingReasonMessage(reasonsLoading, options, 'سبب إنشاء مهمة الفك مطلوب'));
       return;
     }
     setBusy(true);
@@ -602,7 +572,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
   async function createRetrievalTask() {
     setError(null);
     const taskReason = retrievalPurpose === 'maintenance' ? 'device_retrieval_maintenance' : 'device_retrieval_replacement';
-    const creationOptions = creationOptionsFor(taskReason, retrievalCreationReasons, FALLBACK_RETRIEVAL_CREATION_REASONS);
+    const creationOptions = creationOptionsFor(taskReason, retrievalCreationReasons);
     const creationReason = selectedCreationReason(retrievalCreationReason, creationOptions);
     // Service branch = the device's own branch (enforced by the server too).
     const serviceBranchId = device?.branchId;
@@ -615,7 +585,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       return;
     }
     if (!creationReason) {
-      setError('سبب إنشاء مهمة السحب مطلوب');
+      setError(missingReasonMessage(reasonsLoading, creationOptions, 'سبب إنشاء مهمة السحب مطلوب'));
       return;
     }
     setBusy(true);
@@ -646,7 +616,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
 
   async function createReturnTask() {
     setError(null);
-    const creationOptions = returnCreationReasons.length > 0 ? returnCreationReasons : FALLBACK_RETURN_CREATION_REASONS;
+    const creationOptions = returnCreationReasons;
     const creationOption = selectedCreationOption(returnCreationReason, creationOptions);
     const creationReason = creationOption?.value ?? '';
     const taskReason = creationOption?.systemReason || 'device_return_after_maintenance';
@@ -655,7 +625,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       return;
     }
     if (!creationReason) {
-      setError('سبب إنشاء مهمة الإرجاع مطلوب');
+      setError(missingReasonMessage(reasonsLoading, creationOptions, 'سبب إنشاء مهمة الإرجاع مطلوب'));
       return;
     }
     setBusy(true);
@@ -684,7 +654,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
 
   async function createCheckupTask() {
     setError(null);
-    const creationOptions = checkupCreationReasons.length > 0 ? checkupCreationReasons : FALLBACK_CHECKUP_CREATION_REASONS;
+    const creationOptions = checkupCreationReasons;
     const creationOption = selectedCreationOption(checkupCreationReason, creationOptions);
     const creationReason = creationOption?.value ?? '';
     const taskReason = creationOption?.systemReason || 'device_checkup';
@@ -693,7 +663,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       return;
     }
     if (!creationReason) {
-      setError('سبب إنشاء مهمة التشييك مطلوب');
+      setError(missingReasonMessage(reasonsLoading, creationOptions, 'سبب إنشاء مهمة التشييك مطلوب'));
       return;
     }
     setBusy(true);
@@ -724,7 +694,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
     setError(null);
     const neighborhoodId = deepestGeoId(transferGeoSelection);
     const fallbackReason = transferKind === 'another_customer' ? 'device_transfer_another_customer' : 'device_transfer_same_customer_new_address';
-    const creationOptions = creationOptionsFor(fallbackReason, transferCreationReasons, FALLBACK_TRANSFER_CREATION_REASONS);
+    const creationOptions = creationOptionsFor(fallbackReason, transferCreationReasons);
     const creationOption = selectedCreationOption(transferCreationReason, creationOptions);
     const creationReason = creationOption?.value ?? '';
     const taskReason = creationOption?.systemReason || fallbackReason;
@@ -745,7 +715,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       return;
     }
     if (!creationReason) {
-      setError('سبب إنشاء مهمة النقل مطلوب');
+      setError(missingReasonMessage(reasonsLoading, creationOptions, 'سبب إنشاء مهمة النقل مطلوب'));
       return;
     }
     setBusy(true);
@@ -783,15 +753,16 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       setError('تاريخ الاستحقاق مطلوب');
       return;
     }
-    if (!periodicReason.trim()) {
-      setError('سبب الإنشاء اليدوي مطلوب');
+    const manualReason = selectedCreationReason(periodicReason, periodicCreationReasons).trim();
+    if (!manualReason) {
+      setError(missingReasonMessage(reasonsLoading, periodicCreationReasons, 'سبب الإنشاء اليدوي مطلوب'));
       return;
     }
     setBusy(true);
     try {
       await api.installedDevices.createPeriodicMaintenance(device.id, {
         dueDate,
-        manualReason: periodicReason.trim(),
+        manualReason,
         intervalMonths: periodicIntervalMonths ? Number(periodicIntervalMonths) : null,
         notes: notes.trim() || null,
       });
@@ -810,28 +781,28 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
       key: 'id', label: '#',
       render: t => <Link to={`/tasks/${t.id}`} className="font-mono text-sm text-slate-500 hover:text-sky-600 hover:underline">#{t.id}</Link>,
     },
-    { key: 'taskType', label: 'النوع', render: t => <span className="text-sm text-slate-700">{TASK_LABELS[t.taskType] ?? t.taskType}</span> },
-    { key: 'taskFamily', label: 'العائلة', render: t => <span className="text-sm text-slate-500">{TASK_FAMILY_LABELS[t.taskFamily] ?? t.taskFamily}</span> },
+    { key: 'taskType', label: 'النوع', render: t => <span className="text-sm text-slate-700">{taskTypeLabel(t.taskType)}</span> },
+    { key: 'taskFamily', label: 'العائلة', render: t => <span className="text-sm text-slate-500">{taskFamilyLabel(t.taskFamily)}</span> },
     { key: 'dueDate', label: 'تاريخ الاستحقاق', render: t => <span className="text-sm text-slate-700">{fmt(t.dueDate)}</span> },
     {
       key: 'status', label: 'الحالة',
       render: t => {
-        const st = STATUS_LABEL[t.status] ?? { cls: 'bg-slate-100 text-slate-600', label: t.status };
+        const st = STATUS_LABEL[t.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, t.status) };
         return <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${st.cls}`}>{st.label}</span>;
       },
     },
   ];
 
   const retrievalReasonCode = retrievalPurpose === 'maintenance' ? 'device_retrieval_maintenance' : 'device_retrieval_replacement';
-  const retrievalCreationOptions = creationOptionsFor(retrievalReasonCode, retrievalCreationReasons, FALLBACK_RETRIEVAL_CREATION_REASONS);
-  const returnCreationOptions = returnCreationReasons.length > 0 ? returnCreationReasons : FALLBACK_RETURN_CREATION_REASONS;
-  const checkupCreationOptions = checkupCreationReasons.length > 0 ? checkupCreationReasons : FALLBACK_CHECKUP_CREATION_REASONS;
+  const retrievalCreationOptions = creationOptionsFor(retrievalReasonCode, retrievalCreationReasons);
+  const returnCreationOptions = returnCreationReasons;
+  const checkupCreationOptions = checkupCreationReasons;
   const transferReasonCode = transferKind === 'another_customer' ? 'device_transfer_another_customer' : 'device_transfer_same_customer_new_address';
-  const transferCreationOptions = creationOptionsFor(transferReasonCode, transferCreationReasons, FALLBACK_TRANSFER_CREATION_REASONS);
+  const transferCreationOptions = creationOptionsFor(transferReasonCode, transferCreationReasons);
   const deliveryReasonCode = device?.contractId ? 'sale_delivery' : 'manual_delivery';
-  const deliveryCreationOptions = creationOptionsFor(deliveryReasonCode, deliveryCreationReasons, FALLBACK_DELIVERY_CREATION_REASONS);
-  const installationCreationOptions = installationCreationReasons.length > 0 ? installationCreationReasons : FALLBACK_INSTALLATION_CREATION_REASONS;
-  const disconnectionCreationOptions = disconnectionCreationReasons.length > 0 ? disconnectionCreationReasons : FALLBACK_DISCONNECTION_CREATION_REASONS;
+  const deliveryCreationOptions = creationOptionsFor(deliveryReasonCode, deliveryCreationReasons);
+  const installationCreationOptions = installationCreationReasons;
+  const disconnectionCreationOptions = disconnectionCreationReasons;
   const selectedRetrievalCreationReason = selectedCreationReason(retrievalCreationReason, retrievalCreationOptions);
   const selectedReturnCreationReason = selectedCreationReason(returnCreationReason, returnCreationOptions);
   const selectedCheckupCreationReason = selectedCreationReason(checkupCreationReason, checkupCreationOptions);
@@ -898,7 +869,8 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
                 <div className="grid gap-3 md:grid-cols-4">
                   {TASK_OPTIONS.map(({ type, label, Icon }) => {
                     const availability = taskAvailability(type, device, myTasks);
-                    const enabled = availability.allowed && (type !== 'periodic_maintenance' || hasPermission('tasks.periodic.create_manual'));
+                    const permitted = canCreateType(type);
+                    const enabled = availability.allowed && permitted;
                     return (
                       <button
                         key={type}
@@ -931,8 +903,8 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
                           {availability.allowed && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
                         </div>
                         <div className="mt-1 text-xs leading-relaxed">{availability.reason}</div>
-                        {availability.allowed && type === 'periodic_maintenance' && !hasPermission('tasks.periodic.create_manual') && (
-                          <div className="mt-2 text-xs font-bold text-amber-600">تحتاج صلاحية إنشاء دورية يدوياً</div>
+                        {availability.allowed && !permitted && (
+                          <div className="mt-2 text-xs font-bold text-amber-600">تحتاج صلاحية إنشاء هذا النوع من المهام</div>
                         )}
                       </button>
                     );
@@ -1058,11 +1030,11 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
                     <label className="space-y-1.5">
                       <span className="text-xs font-bold text-slate-500">سبب الإنشاء اليدوي</span>
                       <Select<string>
-                        value={periodicReason}
+                        value={selectedCreationReason(periodicReason, periodicCreationReasons)}
                         onChange={setPeriodicReason}
                         ariaLabel="سبب الإنشاء اليدوي"
                         className="w-full"
-                        options={periodicCreationReasons}
+                        options={periodicCreationReasons.map((item) => ({ value: item.value, label: item.label }))}
                       />
                     </label>
 

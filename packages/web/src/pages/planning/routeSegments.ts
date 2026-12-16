@@ -5,6 +5,8 @@
 // the persisted { routes, extraZones, stationOrder } shape and is rebuilt from
 // it, so the API contract is unchanged.
 
+import { normalizeStationOrder } from '@golden-crm/shared';
+
 export type SegmentZone = { id: number; name: string; level: number };
 
 export type SegmentRoute = {
@@ -35,14 +37,9 @@ export type Segment = RouteSegment | ZoneSegment;
 let segmentKeySeq = 0;
 export const newSegmentKey = () => `seg-${++segmentKeySeq}`;
 
-export function normalizeStationOrder(order: number[] | undefined, finalZoneIds: number[]): number[] {
-    const validIds = new Set(finalZoneIds);
-    const normalized = (order || []).filter(id => validIds.has(id));
-    finalZoneIds.forEach(id => {
-        if (!normalized.includes(id)) normalized.push(id);
-    });
-    return normalized;
-}
+// DEC-035 D1: one rule shared with the server readers (telemarketer list,
+// contact preparation), so the saved order means the same everywhere.
+export { normalizeStationOrder };
 
 export function routeStations(route: SegmentRoute, geoUnits: SegmentGeoUnit[]): SegmentZone[] {
     return [...route.points].sort((a, b) => a.order - b.order).map(p => {

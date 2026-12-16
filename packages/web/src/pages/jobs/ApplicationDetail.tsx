@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import type { JobApplicationDetail, AuditLog, ApplicationStage, ContactEntry, InterviewerOption } from '../../lib/types';
@@ -1496,7 +1497,7 @@ export default function ApplicationDetail() {
                         {t.deviceName && <p className="text-xs text-slate-400">الجهاز: {t.deviceName}</p>}
                       </div>
                       <span className={`shrink-0 text-xs px-2.5 py-1 rounded-full font-bold border ${statusColors[t.trainingStatus] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>
-                        {statusLabels[t.trainingStatus] || t.trainingStatus}
+                        {labelOf(statusLabels, t.trainingStatus)}
                       </span>
                     </div>
 
@@ -1516,7 +1517,7 @@ export default function ApplicationDetail() {
                       <span className="text-xs font-medium text-slate-500">نتيجة التدريب</span>
                       {t.result ? (
                         <span className={`text-sm font-bold px-3 py-1 rounded-full ${resultColors[t.result] || 'bg-slate-100 text-slate-600'}`}>
-                          {resultLabels[t.result] || t.result}
+                          {labelOf(resultLabels, t.result)}
                         </span>
                       ) : (
                         <span className="text-xs text-slate-400 italic">لم تُسجَّل النتيجة بعد</span>
@@ -1551,7 +1552,7 @@ export default function ApplicationDetail() {
               {auditLogs.map((log) => (
                 <div key={log.id} className="border border-slate-100 rounded-xl p-4 hover:bg-slate-50/50 transition-colors">
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-sm font-bold text-slate-700">{AUDIT_ACTION_LABELS[log.actionType] || log.actionType}</span>
+                    <span className="text-sm font-bold text-slate-700">{labelOf(AUDIT_ACTION_LABELS, log.actionType)}</span>
                     <span className="text-xs text-slate-400 flex items-center gap-1">
                       <Clock className="w-3 h-3" />
                       {new Date(log.timestamp).toLocaleString('ar-IQ')}
@@ -1561,12 +1562,12 @@ export default function ApplicationDetail() {
                     {log.performedByRole && (
                       <span className="flex items-center gap-1">
                         <span className="text-slate-400">بواسطة:</span>
-                        <span className="font-medium">{AUDIT_ROLE_LABELS[log.performedByRole] || log.performedByRole}</span>
+                        <span className="font-medium">{labelOf(AUDIT_ROLE_LABELS, log.performedByRole)}</span>
                       </span>
                     )}
                     {log.entityType && log.entityType !== 'application' && (
                       <span className="text-sky-600 font-medium">
-                        {AUDIT_ENTITY_LABELS[log.entityType] || log.entityType} #{log.entityId}
+                        {labelOf(AUDIT_ENTITY_LABELS, log.entityType)} #{log.entityId}
                       </span>
                     )}
                     {log.internalReason && (
@@ -2137,9 +2138,9 @@ function formatAuditJson(str: string, color: 'red' | 'emerald') {
   try {
     const obj = JSON.parse(str);
     return Object.entries(obj).map(([k, v]) => {
-      const label = AUDIT_KEY_LABELS[k] || k;
+      const label = labelOf(AUDIT_KEY_LABELS, k);
       const raw = String(v);
-      const value = AUDIT_VALUE_LABELS[raw] || raw;
+      const value = labelOf(AUDIT_VALUE_LABELS, raw);
       return (
         <div key={k} className="flex items-start gap-2 text-xs">
           <span className={`${labelClass} shrink-0`}>{label}:</span>

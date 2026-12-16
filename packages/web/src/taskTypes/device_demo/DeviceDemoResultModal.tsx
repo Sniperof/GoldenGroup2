@@ -7,16 +7,107 @@ import type {
   MarketingVisitTaskOutcomeRequest,
 } from '@golden-crm/shared';
 import { api } from '../../lib/api';
+import { createUiId } from '../../lib/uiId';
 import MarketingVisitOutcomeModal from '../../components/marketing-visits/MarketingVisitOutcomeModal';
+import { saveCorrection, type DetailCorrection } from '../../components/tasks/ResultCorrectionMode';
 
 interface Props {
-  visitId: number;
+  /** Null in office mode (DEC-027 D9). */
+  visitId: number | null;
+  /** Office mode: the not-started visit the user agreed to detach the task from. */
+  confirmedVisitId?: number | null;
   taskId: number;
   visit?: any | null;
   task?: any | null;
   preOffers?: any[];
   onClose: () => void;
   onSaved: () => void;
+  /** DEC-023 D17 phase 2: show the recorded result locked; only the notes stay open. */
+  correction?: DetailCorrection;
+}
+
+/**
+ * DEC-023 D17 phase 2: the wizard's input rebuilt from the result as recorded —
+ * the task offers and the customer's response to each (customer_device_pre_offers
+ * .response_state, in the effects journal), or the direct sale from the detail
+ * row — so the same wizard opens on it, locked except the notes.
+ */
+function buildCorrectionTask(taskId: number, correction: DetailCorrection): MarketingVisitTask {
+  const { saved } = correction;
+  const detail = saved.detail ?? {};
+  const journal = saved.journal ?? {};
+  const customerOffers: any[] = Array.isArray(journal.customerOffers?.after) ? journal.customerOffers.after : [];
+  const responseOf = (offer: any) => {
+    const source = customerOffers.find(row => Number(row.id) === Number(offer.source_customer_pre_offer_id));
+    const state = source?.response_state;
+    if (state === 'accepted' || state === 'rejected' || state === 'extension_requested') return state;
+    if (offer.sale_reference_number) return 'accepted';
+    if (offer.no_closing_reason) return 'rejected';
+    return null;
+  };
+  const expectedDate = journal.openTask?.after?.expected_date ?? null;
+  const taskOffers: any[] = Array.isArray(journal.taskOffers?.after) ? journal.taskOffers.after : [];
+  const offers = taskOffers.length > 0
+    ? taskOffers.map(offer => ({
+      deviceModelId: Number(offer.device_model_id),
+      offerType: offer.offer_type,
+      quantity: Number(offer.quantity ?? 1),
+      totalAmount: Number(offer.total_amount),
+      firstPaymentAmount: offer.first_payment_amount != null ? Number(offer.first_payment_amount) : null,
+      installmentMonths: offer.installment_months ?? null,
+      discountPercentage: offer.discount_percentage != null ? Number(offer.discount_percentage) : null,
+      appliedDeviceDiscountId: offer.applied_device_discount_id ?? null,
+      closedByEmployeeId: offer.closed_by_employee_id ?? null,
+      noClosingReason: offer.no_closing_reason ?? null,
+      customerResponse: responseOf(offer),
+      // The refusal reason is stored as its list value (noClosingReason); the wizard maps it back.
+      rejectionReasonId: null,
+      extensionReasonId: customerOffers.find(row => Number(row.id) === Number(offer.source_customer_pre_offer_id))
+        ?.extension_reason_id ?? null,
+      extensionDueDate: responseOf(offer) === 'extension_requested' ? expectedDate : null,
+      saleReferenceNumber: offer.sale_reference_number ?? null,
+      sourceCustomerPreOfferId: offer.source_customer_pre_offer_id ?? null,
+    }))
+    // A direct sale keeps its offer on the detail row.
+    : saved.decision === 'device_sold' && detail.offered_device_model_id
+      ? [{
+        deviceModelId: Number(detail.offered_device_model_id),
+        offerType: detail.offer_type,
+        quantity: 1,
+        totalAmount: Number(detail.offer_amount),
+        firstPaymentAmount: null,
+        installmentMonths: detail.installment_months ?? null,
+        discountPercentage: detail.discount_percentage != null ? Number(detail.discount_percentage) : null,
+        appliedDeviceDiscountId: null,
+        closedByEmployeeId: detail.closed_by_employee_id ?? null,
+        noClosingReason: null,
+        customerResponse: 'accepted',
+        rejectionReasonId: null,
+        extensionReasonId: null,
+        extensionDueDate: null,
+        saleReferenceNumber: detail.sale_reference_number ?? journal.saleReferenceNumber ?? null,
+        sourceCustomerPreOfferId: null,
+      }]
+      : [];
+  return {
+    id: String(taskId),
+    visitId: '',
+    taskType: 'device_demo',
+    status: 'completed',
+    result: saved.decision,
+    offers,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    outcome: saved.decision,
+    resultNotes: correction.fields.notes ?? null,
+    soldDeviceModelId: detail.offered_device_model_id ?? null,
+    closedByEmployeeId: detail.closed_by_employee_id ?? null,
+    cancellationReasonId: saved.decision === 'cancelled' ? detail.reason_code_id ?? null : null,
+    rescheduleReasonId: saved.decision === 'rescheduled' ? detail.reason_code_id ?? null : null,
+    followUpDueDate: expectedDate,
+    sourceOpenTaskId: taskId,
+    preOffers: [],
+  } as unknown as MarketingVisitTask;
 }
 
 function toNumber(value: any): number | null {
@@ -114,7 +205,7 @@ function buildWizardTask(taskId: number, task: any | null | undefined, preOffers
   } as MarketingVisitTask;
 }
 
-function buildWizardVisit(visitId: number, visit: any | null | undefined, task: any | null | undefined): MarketingVisit {
+function buildWizardVisit(visitId: number | null, visit: any | null | undefined, task: any | null | undefined): MarketingVisit {
   const clientId = toNumber(visit?.client_id ?? visit?.clientId ?? task?.clientId) ?? 0;
   const requestedDeviceModelId = toNumber(
     visit?.requestedDeviceModelId ??
@@ -124,7 +215,7 @@ function buildWizardVisit(visitId: number, visit: any | null | undefined, task: 
   );
 
   return {
-    id: String(visitId),
+    id: visitId == null ? 'office' : String(visitId),
     branchId: toNumber(visit?.branch_id ?? visit?.branchId ?? task?.branchId) ?? 0,
     clientId,
     visitType: 'marketing' as any,
@@ -203,6 +294,7 @@ function mapOutcomePayload(payload: MarketingVisitTaskOutcomeRequest) {
       closed_by_employee_id: offer.closedByEmployeeId ?? null,
       customer_response: offer.customerResponse ?? (payload.outcome === 'device_sold' ? 'accepted' : null),
       no_closing_reason: offer.noClosingReason ?? null,
+      extension_reason_id: offer.customerResponse === 'extension_requested' ? (offer as any).extensionReasonId ?? null : null,
       sale_reference_number: offer.saleReferenceNumber ?? null,
       source_customer_pre_offer_id: offer.sourceCustomerPreOfferId ?? null,
     }));
@@ -267,7 +359,11 @@ export default function DeviceDemoResultModal({
   preOffers = [],
   onClose,
   onSaved,
+  confirmedVisitId = null,
+  correction,
 }: Props) {
+  const office = visitId == null;
+  const [submissionKey] = useState(() => (office ? createUiId() : null));
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [deviceModels, setDeviceModels] = useState<DeviceModel[]>([]);
   const [saving, setSaving] = useState(false);
@@ -287,8 +383,8 @@ export default function DeviceDemoResultModal({
   }, []);
 
   const wizardTask = useMemo(
-    () => buildWizardTask(taskId, task, preOffers),
-    [taskId, task, preOffers],
+    () => (correction ? buildCorrectionTask(taskId, correction) : buildWizardTask(taskId, task, preOffers)),
+    [taskId, task, preOffers, correction],
   );
   const wizardVisit = useMemo(() => {
     const v = buildWizardVisit(visitId, visit, task);
@@ -302,13 +398,33 @@ export default function DeviceDemoResultModal({
       return;
     }
 
+    if (office && !['offer_presented', 'device_sold'].includes(body.final_decision)) {
+      setError('العرض الفني من المكتب يقبل تقديم العروض أو البيع المباشر فقط');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
-      await api.fieldVisits.recordTaskResult(visitId, taskId, body);
+      if (office) await api.openTasks.recordOfficeDemo(taskId, { ...body, submissionKey, confirmedVisitId });
+      else await api.fieldVisits.recordTaskResult(visitId, taskId, body);
       onSaved();
     } catch (err: any) {
       setError(err?.message ?? 'فشل تسجيل النتيجة');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // D17 phase 2: the wizard opens on the recorded result, locked except the notes.
+  const saveNotes = async (notes: string) => {
+    if (!correction) return;
+    setSaving(true);
+    setError('');
+    try {
+      await saveCorrection(correction, { notes });
+      onSaved();
+    } catch (err: any) {
+      setError(err?.message ?? 'فشل حفظ التصحيح');
     } finally {
       setSaving(false);
     }
@@ -325,6 +441,8 @@ export default function DeviceDemoResultModal({
       error={error}
       onClose={onClose}
       onSubmit={handleSubmit}
+      allowedOutcomes={office && !correction ? ['offer_presented', 'device_sold'] : undefined}
+      correction={correction ? { reasonLabel: correction.reasonLabel, onSave: saveNotes } : undefined}
     />
   );
 }

@@ -3,6 +3,9 @@ import { AlertCircle, CheckCircle2, Clock, Loader2, Repeat, X, XCircle } from '.
 import { api } from '../../lib/api';
 import DateField from '../../components/ui/DateField';
 import Checkbox from '../../components/ui/Checkbox';
+import {
+  CorrectionNotice, saveCorrection, type DetailCorrection, savedFollowUp,
+} from '../../components/tasks/ResultCorrectionMode';
 
 type TransferDecision =
   | 'transferred_successfully'
@@ -27,22 +30,35 @@ export default function DeviceTransferResultModal({
   task,
   onClose,
   onSaved,
+  correction,
 }: {
-  visitId: number;
+  visitId: number | null;
   taskId: number;
   task: any;
   onClose: () => void;
   onSaved: () => void;
+  /** DEC-023 D17: open the recorded result with only the notes editable. */
+  correction?: DetailCorrection;
 }) {
-  const transferKind: TransferKind = (task?.transfer_kind ?? task?.transferKind) === 'another_customer'
+  const correcting = correction != null;
+  const saved = correction?.saved.detail ?? null;
+  const transferKind: TransferKind = (saved?.transfer_kind ?? task?.transfer_kind ?? task?.transferKind) === 'another_customer'
     ? 'another_customer'
     : 'same_customer_new_address';
-  const [decision, setDecision] = useState<TransferDecision>('transferred_successfully');
-  const [customerAcknowledged, setCustomerAcknowledged] = useState(true);
-  const [targetCustomerAcknowledged, setTargetCustomerAcknowledged] = useState(transferKind === 'another_customer');
-  const [technicalNotes, setTechnicalNotes] = useState('');
-  const [expectedDate, setExpectedDate] = useState('');
-  const [expectedTime, setExpectedTime] = useState('');
+  const [decision, setDecision] = useState<TransferDecision>(
+    () => (correction?.saved.decision as TransferDecision | undefined) ?? 'transferred_successfully');
+  const [customerAcknowledged, setCustomerAcknowledged] = useState(saved ? saved.customer_acknowledged === true : true);
+  const [targetCustomerAcknowledged, setTargetCustomerAcknowledged] = useState(
+    saved ? saved.target_customer_acknowledged === true : transferKind === 'another_customer');
+  const [technicalNotes, setTechnicalNotes] = useState(correction?.fields.technical_notes ?? '');
+  // The window records one note (technical_notes), copied to the result notes since D19.
+  // Equal copies stay one field; a different result note (older results, other channels) gets its own box.
+  const [notes, setNotes] = useState(correction?.fields.notes ?? '');
+  const savedNotes = (correction?.fields.notes ?? '').trim();
+  const notesLinked = savedNotes !== '' && savedNotes === (correction?.fields.technical_notes ?? '').trim();
+  const showResultNotes = correcting && savedNotes !== '' && !notesLinked;
+  const [expectedDate, setExpectedDate] = useState(saved?.rescheduled_at ? String(saved.rescheduled_at).slice(0, 10) : '');
+  const [expectedTime, setExpectedTime] = useState(() => savedFollowUp(correction).time);
   const [refusalReasonId, setRefusalReasonId] = useState('');
   const [rescheduleReasonId, setRescheduleReasonId] = useState('');
   const [refusalReasons, setRefusalReasons] = useState<any[]>([]);
@@ -71,6 +87,22 @@ export default function DeviceTransferResultModal({
 
   async function submit() {
     setError(null);
+    if (correction) {
+      setSaving(true);
+      try {
+        await saveCorrection(correction, {
+          technical_notes: technicalNotes,
+          ...(notesLinked ? { notes: technicalNotes } : showResultNotes ? { notes } : {}),
+        });
+        onSaved();
+      } catch (err: any) {
+        setError(err?.message ?? 'فشل حفظ التصحيح');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (visitId == null) return;
     if (decision === 'transferred_successfully' && !customerAcknowledged) {
       setError('تأكيد الزبون مطلوب عند نجاح النقل');
       return;
@@ -126,7 +158,7 @@ export default function DeviceTransferResultModal({
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <div className="flex items-center gap-2">
             <Repeat className="h-5 w-5 text-slate-700" />
-            <h2 className="text-base font-black text-slate-900">تسجيل نتيجة نقل الجهاز</h2>
+            <h2 className="text-base font-black text-slate-900">{correcting ? 'تصحيح نتيجة نقل الجهاز' : 'تسجيل نتيجة نقل الجهاز'}</h2>
           </div>
           <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
             <X className="h-5 w-5" />
@@ -141,13 +173,19 @@ export default function DeviceTransferResultModal({
             </div>
           )}
 
+          {correction && (
+            <CorrectionNotice reasonLabel={correction.reasonLabel}
+              open={showResultNotes ? 'الملاحظات والملاحظات الفنية' : 'الملاحظات الفنية'} />
+          )}
+
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700">
             <div className="font-black">{transferKind === 'another_customer' ? 'نقل إلى زبون آخر' : 'نقل إلى عنوان جديد لنفس الزبون'}</div>
             {targetLabel && <div className="mt-1 text-xs text-slate-500">الزبون الجديد: {targetLabel}</div>}
           </div>
 
-          <div className="grid gap-3 md:grid-cols-3">
-            {DECISION_CARDS.map(({ value, title, desc, Icon, cls }) => {
+          <fieldset disabled={correcting} className="space-y-4">
+          <div className={`grid gap-3 ${correcting ? '' : 'md:grid-cols-3'}`}>
+            {DECISION_CARDS.filter(card => !correcting || card.value === decision).map(({ value, title, desc, Icon, cls }) => {
               const selected = decision === value;
               return (
                 <button
@@ -170,27 +208,37 @@ export default function DeviceTransferResultModal({
             <div className="grid gap-3 rounded-lg border border-amber-200 bg-amber-50/60 p-4 md:grid-cols-3">
               <label className="space-y-1.5 md:col-span-3">
                 <span className="text-xs font-bold text-slate-500">سبب إعادة الجدولة</span>
-                <select value={rescheduleReasonId} onChange={(e) => setRescheduleReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                  {rescheduleReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
-                </select>
+                {correcting ? (
+                  <input readOnly value={correction.saved.reasonLabels.reschedule_reason_id ?? correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+                ) : (
+                  <select value={rescheduleReasonId} onChange={(e) => setRescheduleReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                    {rescheduleReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
+                  </select>
+                )}
               </label>
               <label className="space-y-1.5">
                 <span className="text-xs font-bold text-slate-500">تاريخ الموعد الجديد</span>
                 <DateField value={expectedDate} onChange={setExpectedDate} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
               </label>
-              <label className="space-y-1.5">
-                <span className="text-xs font-bold text-slate-500">وقت الموعد</span>
-                <input type="time" value={expectedTime} onChange={(e) => setExpectedTime(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-              </label>
+              {!correcting && (
+                <label className="space-y-1.5">
+                  <span className="text-xs font-bold text-slate-500">وقت الموعد</span>
+                  <input type="time" value={expectedTime} onChange={(e) => setExpectedTime(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
+                </label>
+              )}
             </div>
           )}
 
           {decision === 'customer_refused_transfer' && (
             <label className="block space-y-1.5 rounded-lg border border-rose-200 bg-rose-50/60 p-4">
               <span className="text-xs font-bold text-slate-500">سبب رفض النقل</span>
-              <select value={refusalReasonId} onChange={(e) => setRefusalReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                {refusalReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
-              </select>
+              {correcting ? (
+                <input readOnly value={correction.saved.reasonLabels.refusal_reason_id ?? correction.saved.reasonLabel ?? '—'} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" />
+              ) : (
+                <select value={refusalReasonId} onChange={(e) => setRefusalReasonId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                  {refusalReasons.map((reason) => <option key={reason.id} value={reason.id}>{listLabel(reason)}</option>)}
+                </select>
+              )}
             </label>
           )}
 
@@ -206,11 +254,19 @@ export default function DeviceTransferResultModal({
               )}
             </div>
           )}
+          </fieldset>
 
           <label className="block space-y-1.5">
-            <span className="text-xs font-bold text-slate-500">ملاحظات فنية</span>
+            <span className="text-xs font-bold text-slate-500">ملاحظات فنية{correcting && <span className="text-sky-700"> — قابلة للتصحيح</span>}</span>
             <textarea value={technicalNotes} onChange={(e) => setTechnicalNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
+
+          {showResultNotes && (
+            <label className="block space-y-1.5">
+              <span className="text-xs font-bold text-slate-500">ملاحظات<span className="text-sky-700"> — قابلة للتصحيح</span></span>
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+            </label>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-4">
@@ -219,7 +275,7 @@ export default function DeviceTransferResultModal({
           </button>
           <button onClick={submit} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-60">
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            حفظ النتيجة
+            {correcting ? 'حفظ التصحيح' : 'حفظ النتيجة'}
           </button>
         </div>
       </div>

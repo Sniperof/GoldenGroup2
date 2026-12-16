@@ -235,6 +235,10 @@ export interface Employee {
     status: 'active' | 'vacation' | 'suspended' | 'terminated';
     canAppearInSchedule?: boolean;
     teamSlotType?: 'SUPERVISOR' | 'TECHNICIAN' | 'TRAINEE' | 'TELEMARKETER' | null;
+    /** Account role (hr_users.role_id); a schedule slot accepts a list of roles (DEC-026). */
+    roleId?: number | null;
+    /** Display name of that role (schedule pool only). */
+    roleName?: string | null;
     avatar?: string;
     jobTitle?: string | null;
     academicQualification?: string | null;
@@ -561,6 +565,8 @@ export interface Client {
     referrerType?: string;
     referrerId?: number;
     referrerName?: string;
+    /** Lifecycle stage of the mediator when it is a client (paged list only). */
+    referrerLifecycleStage?: 'OP' | 'FOP' | 'LEAD' | null;
     referralNotes?: string;
     referralEntityId?: number | null;
     referralDate?: string;
@@ -882,31 +888,88 @@ export interface MarketingVisitCancelRequest {
     taskUpdates: MarketingVisitLifecycleTaskUpdate[];
 }
 
-export interface TeamSlot {
-    supervisor: number | null;
-    technician: number | null;
-    telemarketers?: number[];
-    trainee?: number | null;
-    teamKey?: string;
-    teamLabel?: string;
-    supervisorName?: string | null;
+// ── Team types and the day schedule (DEC-026) ────────────────────────────────
+
+export type TeamSlotFunction = 'lead' | 'field' | 'caller';
+
+export interface TeamTypeSlotDef {
+    slotKey: string;
+    label: string;
+    slotFunction: TeamSlotFunction;
+    /** Clients personally owned by this slot's members enter the team load. */
+    countsOwnership: boolean;
+    minMembers: number;
+    maxMembers: number | null;
+    roleIds: number[];
 }
 
-export interface EmergencySlot {
-    technician: number | null;
-    trainee?: number | null;
-    telemarketers?: number[];
-    teamKey?: string;
-    teamLabel?: string;
-    technicianName?: string | null;
+export interface TeamTypeDef {
+    id: number;
+    key: string;
+    name: string;
+    description: string | null;
+    isSystem: boolean;
+    isActive: boolean;
+    sortOrder: number;
+    slots: TeamTypeSlotDef[];
+    taskTypes: string[];
 }
 
-/** @deprecated Use EmergencySlot */
-export type SoloSlot = EmergencySlot;
+/** A team of the day as returned by GET /api/schedules/:date. */
+export interface ScheduledTeamView {
+    key: string;
+    teamType: string;
+    teamTypeName?: string | null;
+    /** slot_key → employee ids */
+    members: Record<string, number[]>;
+    /** DEC-028: employee id → ISO time they joined this team after leaving another. Server-owned. */
+    joinedAt?: Record<string, string>;
+    /** DEC-028 D1: ISO time the team was first saved. Server-owned; null for teams saved before it was recorded. */
+    createdAt?: string | null;
+    leadEmployeeId?: number | null;
+    leadName?: string | null;
+    teamLabel?: string;
+    locked?: false;
+}
+
+/** DEC-028 D3: computed eligibility of one scheduled employee to move to a new team. */
+export interface TeamMoveEmployee {
+    employeeId: number;
+    teamKeys: string[];
+    eligible: boolean;
+    reasons: string[];
+    /** D1: when the employee became free to move; they join only a team created after it. */
+    freeSince?: string | null;
+}
+
+export interface TeamMovesView {
+    date: string;
+    /** Visible teams whose plan was ended («إنهاء الخطة»). */
+    closedTeamKeys: string[];
+    employees: TeamMoveEmployee[];
+}
+
+/** Another branch's team: hidden, kept so the editor never touches it. */
+export interface LockedTeamView {
+    key: string;
+    locked: true;
+}
+
+export type DayScheduleTeam = ScheduledTeamView | LockedTeamView;
 
 export interface DaySchedule {
-    teams: TeamSlot[];
-    solos: EmergencySlot[];
+    date?: string;
+    teams: DayScheduleTeam[];
+    /** Fingerprint of the visible teams; sent back on save so an outdated copy is refused. */
+    revision?: string;
+    /** Names of the visible teams' members, for people outside the schedule pool. */
+    memberNames?: Record<string, string>;
+    /** The types the visible teams use, inactive ones included (a stored team keeps its type). */
+    teamTypes?: TeamTypeDef[];
+}
+
+export function isLockedTeam(team: DayScheduleTeam | null | undefined): team is LockedTeamView {
+    return Boolean(team) && (team as LockedTeamView).locked === true;
 }
 
 export interface RouteComposition {
@@ -1022,7 +1085,7 @@ export type DeviceStatus =
 
 // Warranty status — per DEC-CT-05 (replaces is_active).
 export type WarrantyStatus = 'pending' | 'active' | 'cancelled' | 'expired';
-export type WarrantyCancellationReason = 'contract_cancelled' | 'device_retrieved' | 'manual';
+export type WarrantyCancellationReason = 'contract_cancelled' | 'device_retrieved' | 'manual' | 'result_reverted';
 
 // DEC-CT-02: independent service agreement for third-party devices we maintain.
 export type ServiceAgreementStatus = 'draft' | 'active' | 'cancelled' | 'completed' | 'discarded';
@@ -1068,6 +1131,9 @@ export interface DevicePossessionEntry {
   endAt: string | null;
   reason: PossessionReason;
   notes?: string | null;
+  /** Managed-list reason of an administrative transfer (migration 500). */
+  reasonCode?: string | null;
+  reasonLabel?: string | null;
   createdBy?: number | null;
   createdAt: string;
 }
@@ -1155,6 +1221,10 @@ export interface ContractInstallment {
     confirmed: boolean;
     /** DEC-CT-12 — per-installment collection owner. */
     collectionOwnerId?: number | null;
+    /** USD link (migr 493): fixed USD amount computed at schedule confirmation. Null = legacy SYP-only. */
+    amountUsd?: number | null;
+    /** USD still owed (amountUsd − Σ usd settled). Present only when amountUsd is set. */
+    remainingUsd?: number | null;
 }
 
 export interface Contract {
@@ -1352,6 +1422,11 @@ export interface TaskListItem {
     openTaskExpectedDate?: string | null;
     openTaskExpectedTime?: string | null;
     ownership?: CustomerOwnership | null;
+    /** DEC-031 live state of the item's open periodic task; absent without the tracking permission. */
+    periodicCommitmentState?: 'neutral' | 'within' | 'outside' | null;
+    /** Where the team goes NOW (client's current address / device installation); geoUnitId/addressText are the saved station. */
+    currentGeoUnitId?: number | null;
+    currentAddressText?: string | null;
 }
 
 export interface TaskList {
@@ -1363,6 +1438,8 @@ export interface TaskList {
     status?: 'open' | 'closed';
     closedAt?: string | null;
     closeReason?: string | null;
+    /** The team's stations (geo unit ids) in work-scope route order; [] without a route. */
+    stationOrder?: number[];
 }
 
 export interface CallLog {
@@ -1382,6 +1459,22 @@ export interface CallLog {
     taskListItemId?: string;
 }
 
+/** DEC-034 D1 — the rest of what POST /telemarketing/call-logs writes in its one transaction. */
+export interface CallLogRequestExtras {
+    contactId?: string | null;
+    /** D4: the fixed channel list; the server derives communicationMethod from it. */
+    communicationChannel?: 'cellular_call' | 'cellular_text' | 'whatsapp_call' | 'whatsapp_text' | null;
+    answeredBy?: string | null;
+    status?: 'pending' | 'completed';
+    callDate?: string | null;
+    /** Status written to the chosen number only (not-reached outcomes). */
+    phoneStatusUpdate?: string | null;
+    /** D2: follow-up outcomes — mandatory reason and the chosen tasks (at least one). */
+    followUp?: { reasonId: number; taskIds: number[]; dueDate?: string; priority?: 'high' | 'medium' | 'low' } | null;
+    /** The client's call log was already written (service request with call context). */
+    customerCallRecorded?: boolean;
+}
+
 export interface Appointment {
     id: string;
     entityType: 'candidate' | 'client';
@@ -1392,6 +1485,8 @@ export interface Appointment {
     workLocationGeoUnitId?: number | null;
     workLocationName?: string | null;
     workLocationPath?: string[];
+    /** Open visit whose current place (client address / device installation) left the team's route for its day. */
+    outsideRoute?: boolean;
     teamKey: string;
     date: string;
     timeSlot: string;
@@ -1696,7 +1791,10 @@ export type OpenTaskStatus =
 export type OpenTaskPhase = 'waiting' | 'planning' | 'execution' | 'closure';
 
 export type OpenTaskType = 'device_demo' | 'emergency_maintenance';
-export type OpenTaskFamily = 'marketing' | 'service' | 'maintenance' | 'warranty';
+// Mirror of the DB CHECK on open_tasks.task_family (8 families).
+export type OpenTaskFamily =
+  | 'marketing' | 'sales' | 'delivery' | 'maintenance'
+  | 'emergency' | 'collection' | 'service' | 'warranty';
 export type OpenTaskReason =
   | 'new_lead'
   | 'follow_up'
@@ -1730,7 +1828,11 @@ export type OpenTaskReason =
   | 'device_retrieval_replacement'
   | 'device_return_after_maintenance'
   | 'device_transfer_same_customer_new_address'
-  | 'device_transfer_another_customer';
+  | 'device_transfer_another_customer'
+  // Stored on tasks created for these types (seen in live data).
+  | 'device_demo'
+  | 'gift_delivery'
+  | 'device_retrieval_trial_return';
 
 // Task type configuration (see docs/constitution/standards/task-scheduling-patterns.md)
 export type TaskSchedulingPattern = 'immediate' | 'short_window' | 'long_window' | 'expected_window';
@@ -1834,6 +1936,18 @@ export function isHiddenOperationalTaskType(taskType: string | null | undefined)
   return taskType != null && (HIDDEN_OPERATIONAL_TASK_TYPES as readonly string[]).includes(taskType);
 }
 
+// DEC-032 — creating a task needs the path's general key AND the type's own
+// create key. Only user-initiated paths check it; system-generated tasks
+// (contract chain, next periodic, result-spawned tasks) do not.
+export const TASK_CREATE_PERMISSION_PREFIX = 'tasks.create.';
+
+export function taskCreatePermissionKey(taskType: string): string {
+  return `${TASK_CREATE_PERMISSION_PREFIX}${taskType}`;
+}
+
+/** DEC-032 D5 — general key of POST /emergency-tickets. */
+export const EMERGENCY_TICKET_CREATE_PERMISSION = 'emergency_tickets.create';
+
 export interface OpenTask {
   id: number;
   clientId: number;
@@ -1905,6 +2019,13 @@ export interface OpenTask {
     technician?: { id: number; name: string };
     trainee?: { id: number; name: string };
     assignedAt: string;
+  } | null;
+  /** DEC-026: the team by its own slots, names frozen at booking (lists; services/teamDisplay.ts). */
+  teamView?: {
+    typeKey: string;
+    typeName: string | null;
+    slots: Array<{ slotKey: string; label: string; slotFunction: 'lead' | 'field' | 'caller'; members: Array<{ id: number; name: string }> }>;
+    lead: { id: number; name: string } | null;
   } | null;
   // Joined fields (from API)
   clientName?: string;
@@ -1999,12 +2120,19 @@ export const OPEN_TASK_REASON_LABELS: Record<OpenTaskReason, string> = {
   device_return_after_maintenance: 'إرجاع بعد الصيانة',
   device_transfer_same_customer_new_address: 'نقل جهاز لنفس الزبون إلى عنوان جديد',
   device_transfer_another_customer: 'نقل جهاز إلى زبون آخر',
+  device_demo: OPEN_TASK_TYPE_LABELS.device_demo,
+  gift_delivery: OPEN_TASK_TYPE_LABELS.gift_delivery,
+  device_retrieval_trial_return: 'إرجاع جهاز تجربة',
 };
 
 export const OPEN_TASK_FAMILY_LABELS: Record<OpenTaskFamily, string> = {
   marketing: 'تسويق',
-  service: 'خدمة',
+  sales: 'مبيعات',
+  delivery: 'تسليم',
   maintenance: 'صيانة',
+  emergency: 'طوارئ',
+  collection: 'تحصيل',
+  service: 'خدمة',
   warranty: 'ضمان',
 };
 

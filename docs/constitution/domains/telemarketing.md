@@ -77,9 +77,13 @@
 | `communication_method`| `VARCHAR(30)`| ✅ | — | — | وسيلة الاتصال المعتمدة (هاتف، واتساب) | `"phone"` |
 | `contact_target_id`| `BIGINT`| ❌ 🆕 | — | `FK → contact_targets(id) ON DELETE RESTRICT` | معرف `contact_target` واحد محدد (DEC-006 D34 — كل مكالمة تربط بهدف واحد). الواجهة تُلزم اختياره قبل تسجيل النتيجة | `3042` |
 
+> **[DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D1، D4، D8:** المكالمة تُكتب على الخادم في معاملة واحدة مع `customer_call_logs` و`call_task_links`. `communication_method` يُشتق من القناة (`phone`، `cellular_text`، `whatsapp_text`، `whatsapp_voice`)، وأي قيمة غيرها تُرفض بـ `400`.
+
 ---
 
 ### 2.4 جدول مواعيد التسويق `telemarketing_appointments`
+
+> **مؤرشف ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D6، الهجرة 532):** أُعيدت تسمية الجدول إلى `_archived_telemarketing_appointments`، ولا يقرأه ولا يكتبه أي كود. الحجز يُنشئ زيارة في `field_visits` مربوطة بمكالمتها (`booking_call_log_id`). الجدول أدناه وصف تاريخي.
 
 يخزن المواعيد الجاري حجزها هاتفياً وتفاصيل الزيارات المبرمة.
 
@@ -166,9 +170,11 @@ UNIQUE (branch_id, target_id, work_location_geo_unit_id, date)
 التطبيق يوفر 16 نتيجة معيارية مقسمة لـ 5 مجموعات كبرى بالاتساق المطلق مع السيرفر و `telemarketingOutcomes.ts`:
 1. **لم يتم التواصل (`not_reached`):** `no_answer`, `busy`, `out_of_coverage`, `not_in_service`, `wrong_number`, `auto_disconnected`, `message_sent`.
 2. **تم التواصل - بدون موعد (`reached`):** `currently_busy`, `interrupted`, `not_interested` (موحّدة)، `address_updated`, `new_number`.
+   > **[DEC-033](../decisions/DEC-033-not-interested-task-refusal.md):** `not_interested` رفضٌ لمهام يختارها التيلماركتر، لا للزبون كله. مهام `marketing` تُلغى، ومهام `service`/`collection` تعود للانتظار مؤجلةً. السبب إلزامي، ويُسجَّل في `customer_call_logs` و`call_task_links` بمعاملة واحدة على الخادم.
 3. **تم التواصل - طلب خدمة (`service_request`):** `service_request`, `company_customer_missing_phone`.
 4. **حجز موعد (`booked`):** `booked_marketing_appointment` فقط.
 5. **وعد بمتابعة (`followup_promise`) 🆕 — D22:** `customer_requested_followup` — الزبون طلب اتصال/زيارة بموعد محدد. تتطلب `expected_date` + `expected_time` + سبب من `customer_followup_reasons`. تنقل `open_task` لـ `needs_follow_up`. `closesContactTarget = false`.
+   > **[DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D2:** المتابعة على مهام يختارها التيلماركتر، كلها محددة افتراضياً، ولا متابعة بلا مهمة. المحددة تصبح `needs_follow_up` بالتاريخ والأولوية والسبب، وغير المحددة لا تتغير، والجهة تبقى `contacted`.
 
 #### BR-1.5: فئات `system_lists` المرتبطة بـ outcomes (DEC-006 D39)
 
@@ -178,7 +184,7 @@ UNIQUE (branch_id, target_id, work_location_geo_unit_id, date)
 - `location_missing_reasons` — تُستخدم عند استثناء GPS أثناء الزيارة. إلزامية.
 - `cooldown_manual_reasons` — تُستخدم عند تفعيل cooldown يدوياً. إلزامية.
 - `visit_not_completed_reasons` — تُستخدم عند توثيق زيارة بنتيجة `not_completed`. إلزامية.
-- `not_interested_reasons` — تُستخدم اختياراً عند `not_interested` لأغراض التقارير. **اختيارية**.
+- `not_interested_reasons` — تُستخدم عند `not_interested`. ~~اختيارية~~ **إلزامية** منذ [DEC-033](../decisions/DEC-033-not-interested-task-refusal.md) D6؛ «أخرى» تُلزم بملاحظة.
 
 **فئات محذوفة من الكود الحالي:**
 - ⛔ `telemarketing_rejection_reason` — مغطاة بـ outcomes الجديدة المتمايزة. القيم الست تُهجَّر للحذف.
@@ -281,6 +287,8 @@ erDiagram
 
 #### قاعدة جوهرية (DEC-005 D26)
 
+**استثناء ([DEC-033](../decisions/DEC-033-not-interested-task-refusal.md) D5):** إذا شمل رفض `not_interested` كل مهام الجهة المفتوحة، تُغلق تلقائياً بسبب `closing_reason = 'all_tasks_refused'`. الرفض الجزئي يُبقيها مفتوحة وفق القاعدة أدناه.
+
 **لا إغلاق تلقائي على نتائج الرفض.** عند نتيجة `not_interested` أو `other_company_not_interested` أو `seen_offer_not_interested` أو أي نتيجة رفض أخرى، الـ contact_target يبقى مفتوحاً. السبب أن التيليماركتر قد تجرب رقم آخر للزبون. القرار النهائي بالإغلاق يدوي.
 
 ملاحظة على الكود: حقل `closesContactTarget` في `packages/shared/telemarketingOutcomes.ts` يصير `false` لكل النتائج باستثناء `booked_marketing_appointment` (الذي يُعالج بمنطق إنشاء الزيارة).
@@ -342,7 +350,9 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 
 ### حالات التفعيل التلقائي
 
-عند تسجيل نتيجة `not_interested` (الموحّدة بعد DEC-006 D39 — تستوعب كل أسباب عدم الاهتمام)، النظام يضع `cooldown_until = CURRENT_DATE + default_cooldown_days` تلقائياً. السبب اختياري من `not_interested_reasons` لأغراض التقارير.
+~~عند تسجيل نتيجة `not_interested` (الموحّدة بعد DEC-006 D39 — تستوعب كل أسباب عدم الاهتمام)، النظام يضع `cooldown_until = CURRENT_DATE + default_cooldown_days` تلقائياً. السبب اختياري من `not_interested_reasons` لأغراض التقارير.~~
+
+**أُلغي بـ [DEC-033](../decisions/DEC-033-not-interested-task-refusal.md) D3:** لا تهدئة تلقائية على الزبون. مهمة الخدمة أو التحصيل المرفوضة تحمل «مؤجلة حتى» = يوم المكالمة + `refused_task_deferral_days` (مبدئياً 7)، ولا تدخل الأهلية ما دام `D` ≤ ذلك التاريخ. التهدئة الكاملة تبقى يدوية عند إغلاق الهدف (أدناه).
 
 **فك cooldown اليدوي قبل المدة (DEC-006 D32):** صلاحية حصرية لـ **مدير الفرع** عبر `permissions.cooldown_unlock`. التيلماركتر والمشرف لا يملكان هذه الصلاحية. السبب: cooldown غالباً يُفعَّل بعد رفض صريح من الزبون أو قرار تشغيلي مدروس؛ فكّه قبل المدة يعني تجاوز قرار سابق. المشرف قد يُضغط لفك cooldown تحت تحقيق أهداف يومية.
 
@@ -392,8 +402,8 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 
 ## 6. صلاحيات الوصول (Permission Matrix)
 
-> [!CAUTION]
-> **ثغرة أمنية هيكلية (GAP-022):** مسار الأهداف الهاتفية المباشرة والمزامنة اليومية الميدانية للتحصيل بملف `routes/contactTargets.ts` يفتقر بالكامل لوجود بوابات التحقق من الصلاحيات المعيارية للفرع (`requirePermission`)، مما يسمح لأي مستخدم مصرح له بالدخول (حتى لو كان متدرباً) بالمزامنة وعرض كافة أهداف المبيعات والمتابعة الجغرافية.
+> [!NOTE]
+> **GAP-022 مغلقة:** المسار `routes/contactTargets.ts` حُذف كله في `383885b` (2026-11-22)، ومعه المفتاح `telemarketing.targets.view` ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D5).
 
 | المسار التشغيلي (Route Path) | المفتاح الفعلي المطلوب | النطاق المسموح (Scope) | الوصف والشرح بالعربية |
 |---|---|---|---|
@@ -401,8 +411,8 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 | `GET /api/telemarketing/task-lists/:taskListId/items/:itemId/client-details` | `telemarketing.lists.view` أو `telemarketing.lists.view_device_demo` | Subject قائمة الاتصال + الفرع + عضوية الفريق | قراءة تفاصيل الزبون من سياق بند ظاهر ومصرح به؛ لا تمنح تصفحاً عاماً للزبائن، وتعيد التحقق من شرط عرض الجهاز للصلاحية المقيّدة |
 | `POST /task-lists/upsert` | `telemarketing.lists.generate`| BRANCH / GLOBAL | إنشاء أو تحديث كشوف الاتصالات يدوياً |
 | `POST /task-lists/generate-from-plan`| `telemarketing.lists.generate`| BRANCH / GLOBAL | توليد بنود الكشوف بناء على الخطط |
-| `POST /api/telemarketing/call-logs`| `telemarketing.calls.create` | BRANCH / GLOBAL | تسجيل مكالمة هاتفية وتحديث المحصلة |
-| `POST /api/telemarketing/appointments`| `telemarketing.appointments.book`| BRANCH / GLOBAL | حجز موعد وتأكيد الزيارات الميدانية |
+| `POST /api/telemarketing/call-logs`| `telemarketing.calls.create` | BRANCH / GLOBAL | تسجيل المكالمة وآثارها في معاملة واحدة: الجدولان والروابط وحالة الرقم والمتابعة ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D1، D2). نتيجة الحجز تُرفض بـ `409 USE_BOOKING_ROUTE` |
+| `POST /api/telemarketing/book-visit`| `telemarketing.appointments.book`، ومع بند كشف بلا `callLogId` أيضاً `telemarketing.calls.create` | BRANCH / GLOBAL | حجز زيارة وتسجيل مكالمتها في معاملة واحدة ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D8) |
 | `GET /api/telemarketing/service-task-devices`| `telemarketing.calls.create` | ASSIGNED / BRANCH / GLOBAL | lookup تشغيلي محدود يعرض أجهزة الزبون في الفرع وأهلية كل جهاز لنوع المهمة المطلوب |
 | `POST /api/telemarketing/service-tasks`| `telemarketing.calls.create` | ASSIGNED / BRANCH / GLOBAL | تحويل طلب العميل إلى مهمة بعد تفويض سجل العميل وفرعه والتحقق من رابط الجهاز عند الحاجة |
 
@@ -414,6 +424,22 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 - baseline المعتمد: مشرفة خدمة الزبائن تملك الصلاحية المقيّدة بنطاق `ASSIGNED` فقط، والتيلماركتر تملك الصلاحية العامة بنطاق `BRANCH` فقط.
 - إذا اجتمعت الصلاحيتان استثنائياً لدور إداري، تتقدم الصلاحية العامة. لا يجوز جمعهما في الدورين التشغيليين السابقين.
 - تفاصيل الزبون داخل مساحة الاتصالات تُقرأ من بند قائمة الاتصال المصرّح نفسه. يمنع استخدام `/clients/:id` كاختصار لأن صلاحية القائمة المقيدة لا تعني إسناد سجل الزبون للمشرفة ولا تمنحها تصفح بقية الزبائن.
+
+### 6.2 من يرى كشف الفريق ([DEC-029](../decisions/DEC-029-shared-callers-across-teams.md) D4، D5)
+
+الصلاحية وحدها لا تكفي لرؤية كشف فريق بعينه. يجب أن يكون المستخدم واحداً من هؤلاء:
+
+| من يرى الكشف | الشرط |
+|---|---|
+| موظف اتصال في الفريق | موضوع في إحدى خانات الاتصال للفريق في جدول يوم الكشف المحفوظ |
+| رئيس الفريق | رئيس الفريق نفسه في جدول يوم الكشف |
+| مدير الفرع | دور `ADMIN` أو `BRANCH_MANAGER`، والكشف من فرعه |
+| صاحب النطاق العام | صلاحية عرض الكشوف بنطاق `GLOBAL`، أو مدير النظام |
+
+- الفريق الذي لا موظف اتصال فيه لا تُفتح كشوفه لموظفي الاتصال في الفرع. يضع المدير فيه موظف اتصال، ويجوز أن يكون موظفاً يخدم فرقاً أخرى في اليوم نفسه (DEC-029 D1).
+- العضوية تُقرأ من جدول اليوم المحفوظ عند كل طلب، والكشف لا يحفظ أسماء موظفي الاتصال. فمن يوضع في الفريق بعد توليد كشفه يراه فوراً.
+- لا يعتمد الوصول على العلامة القديمة `employees.role` (ألغي المجمع الاحتياطي الذي كان يقرأ `role = 'telemarketer'` في 2026-12-05).
+- التنفيذ: `canAccessTaskList` في `services/telemarketingScope.ts`، وحساب الفرق المتاحة في `GET /api/telemarketing/snapshot`.
 
 > **قيد سلامة DEF-004:** يسمح طلب الخدمة الهاتفي بالأنواع
 > `device_demo`, `golden_warranty_offer`, `emergency_maintenance`, و`periodic_maintenance` فقط.
@@ -435,16 +461,15 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 2. **`POST /api/telemarketing/call-logs`**
    - **الغرض:** تسجيل وتوثيق تفاصيل محاولة تواصل هاتفية وتحديث حالة بنود الكشف.
    - **المدخلات (Request Body):**
-     `{ "entityType": "client", "entityId": 1024, "outcome": "busy", "teamKey": "team_tele_damascus", "notes": "الرقم مشغول يرجى الإعادة" }`
+     `{ "taskListId": "tm_2026-12-17_team_1", "taskListItemId": "…", "outcome": "customer_requested_followup", "teamKey": "team_1", "contactId": "…", "contactLabel": "أساسي", "contactNumber": "0991234567", "communicationChannel": "cellular_call", "answeredBy": "customer", "status": "reached", "callDate": "2026-12-14T10:00:00Z", "notes": "…", "followUp": { "taskIds": [60679], "reasonId": 12, "dueDate": "2026-12-24", "priority": "normal" } }`
+   - **[DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D1:** الطلب الوحيد بعد المكالمة. يكتب في معاملة واحدة المكالمة في الجدولين، و`call_task_links`، وحالة الرقم المختار وحده في `clients.contacts`، والمتابعة على المهام المختارة (D2). القناة خارج القائمة ترد `400`، ونتيجة الحجز ترد `409 USE_BOOKING_ROUTE`، و«غير مهتم» ترد `USE_REFUSAL_ROUTE`.
 
-3. **`POST /api/telemarketing/appointments`**
-   - **الغرض:** حجز موعد زيارة وإطلاق سلسلة التكليف والمهام التلقائية ميدانياً.
-   - **المدخلات:**
-     `{ "entityType": "client", "entityId": 1024, "customerName": "أحمد", "date": "2026-05-26", "timeSlot": "10:00-11:00", "teamKey": "team_tele_damascus" }`
+3. **`POST /api/telemarketing/book-visit`**
+   - **الغرض:** حجز زيارة من بند كشف، وتسجيل مكالمة الحجز معها في معاملة واحدة ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D8).
+   - **المدخلات:** بيانات الحجز (`taskListId`، `taskListItemId`، `date`، `timeSlot`، `selectedOpenTasks`…)، ومعها `call { contactId, contactLabel, contactNumber, communicationChannel, status, callDate }` و`waterSource`. `callLogId` يبقى مقبولاً لتوافق الطلبات القديمة.
+   - **الأثر:** المكالمة في الجدولين مربوطة بالزيارة (`booking_call_log_id`)، والمهام المحجوزة روابط `is_primary`، وإغلاق الجهة بسبب `booked`، وبنود الكشف `booked`، ومصدر المياه على الزبون. فشل الحجز لا يترك مكالمة.
 
-4. **`GET /api/contact-targets/marketing`**
-   - **الغرض:** جلب قائمة أهداف المبيعات المفتوحة اليومية المخصصة للمتابعة بالفرع.
-   - **الرأس (Headers):** `X-Branch-Id` (معرف فرع التشغيل الجاري بصرامة).
+> مسار `POST /api/telemarketing/appointments` حُذف ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D7)، ومسار `GET /api/contact-targets/marketing` حُذف في `383885b`.
 
 ---
 
@@ -468,22 +493,30 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 
 تم رصد عدد من الثغرات والعيوب الهيكلية الحرجة التي تهدد كفاءة وحماية الكيانات الهاتفية:
 
-### 🚨 9.1 الثغرة الأولى: غياب أمني كامل للتحقق بصلاحيات أهداف الاتصال (Missing Branch Sync Auth Scopes on Contact Targets)
+### ✅ 9.1 الثغرة الأولى: غياب أمني كامل للتحقق بصلاحيات أهداف الاتصال (Missing Branch Sync Auth Scopes on Contact Targets)
+> **مغلقة:** المسار حُذف كله في `383885b` (2026-11-22) ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D5).
+
 - **التضارب:** مسار الأهداف الهاتفية الميدانية والمزامنة اليومية الميدانية للتحصيل بملف `routes/contactTargets.ts` يفتقر بالكامل لوجود بوابات التحقق من الصلاحيات المعيارية للفرع (`requirePermission`)، مما يسمح لأي مستخدم مصرح له بالدخول (حتى لو كان متدرباً) بالمزامنة وعرض كافة أهداف المبيعات والمتابعة الجغرافية.
 - **الأثر التشغيلي:** إمكانية تسريب بيانات المبيعات الحساسة للفروع المنافسة أو العبث غير المحسوب بمعدلات ومؤشرات أهداف الفرع ومزامنتها.
 - **التوصية:** إدراج بوابات الأمان `requirePermission('contact_targets.view')` و `requirePermission('contact_targets.manage')` للمسارات فوراً وتصفية البيانات بصرامة.
 
-### ⚠️ 9.2 الثغرة الثانية: انعدام مسارات التعديل أو التحديث للمواعيد المحجوزة (No PUT/PATCH Endpoints for Appointments)
+### ✅ 9.2 الثغرة الثانية: انعدام مسارات التعديل أو التحديث للمواعيد المحجوزة (No PUT/PATCH Endpoints for Appointments)
+> **لم تعد قائمة:** الجدول مؤرشف ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D6)، والحجز زيارة في `field_visits`.
+
 - **التضارب:** لا يوجد أي مسار برمجي مخصص لتحديث أو تعديل أو إعادة جدولة مواعيد التسويق المحجوزة (`telemarketing_appointments`).
 - **الأثر التشغيلي:** في حال رغبة العميل بتأجيل الموعد أو تعديل شريحة الوقت، يضطر الموظف لإنشاء موعد حجز جديد بالكامل مما يخلق مواعيد مكررة وتضارب بيانات مهول وأجهزة تابعة "تائهة" لعدم وجود آلية للتعديل المباشر.
 - **التوصية:** بناء وإتاحة مسار تعديل صريح `PATCH /api/telemarketing/appointments/:id` لتحديث التواريخ والشرائح والمزامنة التشغيلية.
 
-### ⚠️ 9.3 الثغرة الثالثة: غياب فحص قيود وسيلة الاتصال وتوحيدها (Unconstrained Communication Method Values)
+### ✅ 9.3 الثغرة الثالثة: غياب فحص قيود وسيلة الاتصال وتوحيدها (Unconstrained Communication Method Values)
+> **محلولة بـ [DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D4:** الخادم يتحقق من القناة ويشتق منها `communication_method`. توحيد المفردتين في عمود واحد قرار لاحق.
+
 - **التضارب:** حقل وسيلة الاتصال الموثق بـ `telemarketing_call_logs.communication_method` نوعه `VARCHAR(30)` ولكنه يفتقر بالكامل لوجود قيد فحص `CHECK constraint` بالـ DB أو Server Validation بالـ Controller.
 - **الأثر التشغيلي:** إدخال بيانات عشوائية أو مشوهة إملائياً من الواجهات (مثل `phone`, `Phone`, `واتس اب`, `whatsapp`) مما يعطل كفاءة إعداد تقارير الأداء وتتبع قنوات التواصل.
 - **التوصية:** إرساء قيد فحص صارم ومحدد بالقيم المقبولة حصرياً (`'phone', 'whatsapp', 'sms'`).
 
-### ⚠️ 9.4 الثغرة الرابعة: تضارب لقطات خصائص المياه مع الجدول المحدث للعملاء (Water Source Snapshot Inconsistency)
+### ✅ 9.4 الثغرة الرابعة: تضارب لقطات خصائص المياه مع الجدول المحدث للعملاء (Water Source Snapshot Inconsistency)
+> **لم تعد قائمة:** الجدول مؤرشف، ومصدر المياه يُكتب على الزبون في معاملة الحجز ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) D3، D8).
+
 - **التضارب:** يقوم جدول مواعيد التسويق بأخذ لقطة فورية لمصدر المياه الخاص بالعميل وتخزينه في `water_source` كعمود نصي، على الرغم من قيام قاعدة البيانات مؤخراً بفصل خصائص المياه وجعلها حقولاً إدارية متغيرة بالكامل، مما يفرغ الحقل المسجل من معناه ويسجله كـ `null` دائماً.
 - **الأثر التشغيلي:** تزويد الفنيين الميدانيين بمعلومات ناقصة أو مشوهة وغير موحدة حول عينات فحص المياه المطلوبة للزبائن الجدد.
 - **التوصية:** توحيد قراءة مصادر المياه وربطها بالهيكلية الجديدة لخصائص الزبون وقت الحفظ.
@@ -520,3 +553,5 @@ cooldown يحجب الزبون من كل contact_targets بغض النظر عن 
 | **2026-05** | `151_contact_targets_add_date.sql`| الانتقال لنمط الأهداف اليومية وإضافة حقل التاريخ وتثبيت راية المفتاح الفريد الموحد يومياً للعميل. |
 | **2026-05** | `154_contact_targets_zone_unique.sql`| ترقية القيد الفريد للأهداف ليشمل المعرف الجغرافي للمنطقة `zone_id` تفادياً للتعارضات وتكامل التحضير. |
 | **2026-05** | `166_answered_by_and_visit_referral_sheets.sql`| إضافة حقل تدوين اسم مجيب الاتصال `answered_by` لجدول مواعيد التسويق لرفع دقة التوثيق. |
+| **2026-12** | `531_call_followup_reason.sql`| سبب المتابعة على المكالمة: `customer_call_logs.followup_reason_id` و`followup_reason_label` ([DEC-034](../decisions/DEC-034-telemarketing-server-call-writes.md) §6). |
+| **2026-12** | `532_telemarketing_legacy_cleanup.sql`| حذف المفاتيح الأربعة غير المستعملة ومنحها (D5)، وإعادة تسمية `telemarketing_appointments` إلى `_archived_telemarketing_appointments` (D6). |

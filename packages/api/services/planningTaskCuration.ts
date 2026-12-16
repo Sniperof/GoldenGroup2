@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { AuthContext } from '@golden-crm/shared';
+import { getOutcomeMeta } from '@golden-crm/shared';
 import pool from '../db.js';
 import { JWT_SECRET } from '../config/env.js';
 import { authorize } from './authorizationService.js';
@@ -48,6 +49,24 @@ export type PlanningDashboardFilters = {
   attemptsMin?: number;
   phoneState?: 'VALID' | 'MISSING';
   exclusionLayers?: Array<PlanningExclusionLayer | 'NONE'>;
+  /** Outcome code of the contact's latest call; 'NONE' = no call yet. */
+  lastCallOutcomes?: string[];
+  /**
+   * DEC-031: periodic tasks whose live commitment state is one of these. Only
+   * honoured for a user holding the tracking permission on the branch.
+   */
+  periodicCommitmentStates?: OpenPeriodicCommitmentState[];
+};
+
+/** One telemarketing call on a contact target (telemarketing_call_logs). */
+export type PlanningContactCall = {
+  id: string;
+  outcome: string;
+  notes: string | null;
+  calledAt: string | null;
+  calledByName: string | null;
+  contactLabel: string | null;
+  contactNumber: string | null;
 };
 
 export type PlanningCurationSelector =
@@ -75,6 +94,8 @@ export type PlanningContactTask = {
   createdAt: string;
   attemptCount: number;
   matchesTaskFilters: boolean;
+  /** DEC-031 live state of an open periodic task; null otherwise or without the tracking permission. */
+  periodicCommitmentState: OpenPeriodicCommitmentState | null;
   assignment: {
     teamKey: string | null;
     date: string | null;
@@ -106,6 +127,11 @@ export type PlanningContactRow = {
   ownerLabel: string;
   workLocationGeoUnitId: number | null;
   workLocationName: string | null;
+  /**
+   * Client-address decision 4: the row is a committed artifact frozen at
+   * workLocation*, and the client's current place differs. null otherwise.
+   */
+  addressChange: { currentGeoUnitId: number | null; currentName: string | null } | null;
   lifecycleStatus: PlanningLifecycleStatus;
   contactTarget: {
     id: number;
@@ -113,6 +139,10 @@ export type PlanningContactRow = {
     closingReason: string | null;
     attemptCount: number;
   } | null;
+  /** Latest call on this contact target, for the manager's review. */
+  lastCall: PlanningContactCall | null;
+  /** Every call, newest first. Filled only on the rows of the returned page. */
+  callHistory?: PlanningContactCall[];
   listState: {
     generated: boolean;
     itemCount: number;
@@ -165,6 +195,9 @@ export type PlanningDashboardResponse = {
     taskTypes: Array<{ value: string; label: string; count: number }>;
     taskFamilies: Array<{ value: string; label: string; count: number }>;
     priorities: Array<{ value: string; label: string; count: number }>;
+    lastCallOutcomes: Array<{ value: string; label: string; count: number }>;
+    /** DEC-031: contacts with ≥1 open periodic task per state; [] without the tracking permission. */
+    periodicCommitment: Array<{ value: OpenPeriodicCommitmentState; label: string; count: number }>;
   };
   queryFingerprint: string;
 };
@@ -201,6 +234,7 @@ type ContactTargetMeta = {
   itemCount: number;
   committedTaskCount: number;
   attemptCount: number;
+  lastCall: PlanningContactCall | null;
 };
 
 type BuiltDashboard = Omit<PlanningDashboardResponse, 'rows' | 'pagination'> & {
@@ -229,6 +263,12 @@ export class PlanningCurationError extends Error {
   }
 }
 
+import { findTeam, loadResolvedTeam, loadScheduledTeams, teamDisplayLabel } from './daySchedule.js';
+import {
+  loadOpenPeriodicTaskStates,
+  PERIODIC_TRACKING_PERMISSION,
+  type OpenPeriodicCommitmentState,
+} from './periodicCommitmentLabels.js';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TEAM_RE = /^(team|solo)_\d+$/;
 const EXCLUDABLE_STATES = new Set(['open', 'needs_follow_up', 'assigned']);
@@ -245,30 +285,21 @@ const CURATION_TOKEN_AUDIENCE = 'planning-curation-apply';
 const CURATION_TOKEN_ISSUER = 'golden-crm-planning';
 const DASHBOARD_SCOPE_TASK_LIMIT = 20_000;
 
-export function resolvePlanningTeamLabel(
-  teamKey: string,
-  snapshot: Record<string, unknown>,
-): string {
-  const explicitLabel = typeof snapshot.teamLabel === 'string'
-    ? snapshot.teamLabel.trim()
-    : '';
-  if (explicitLabel) return explicitLabel;
-
-  const isEmergencyTeam = teamKey.startsWith('solo_');
-  const responsibleName = isEmergencyTeam
-    ? snapshot.technicianName
-    : snapshot.supervisorName;
-  if (typeof responsibleName === 'string' && responsibleName.trim()) {
-    return isEmergencyTeam
-      ? `طوارئ: ${responsibleName.trim()}`
-      : `فريق ${responsibleName.trim()}`;
+/**
+ * The screen's team name — the same one the day schedule and plan overview
+ * show (teamDisplayLabel: «فريق فلان» / «طوارئ: فلان» / «<النوع>: فلان»).
+ * Kept out of the team snapshot, which stays identity-only (teamIdentity,
+ * query fingerprint).
+ */
+async function loadPlanningTeamLabel(db: Queryable, date: string, teamKey: string): Promise<string> {
+  const team = await loadResolvedTeam(db as any, date, teamKey);
+  if (!team) return teamDisplayLabel({ key: teamKey, teamType: '' }, null);
+  let leadName: string | null = null;
+  if (team.leadEmployeeId != null) {
+    const { rows } = await db.query('SELECT name FROM employees WHERE id = $1', [team.leadEmployeeId]);
+    leadName = typeof rows[0]?.name === 'string' ? rows[0].name : null;
   }
-
-  const index = Number(teamKey.split('_')[1]);
-  const displayNumber = Number.isInteger(index) ? index + 1 : null;
-  return isEmergencyTeam
-    ? `فريق طوارئ${displayNumber == null ? '' : ` رقم ${displayNumber}`}`
-    : `الفريق${displayNumber == null ? '' : ` رقم ${displayNumber}`}`;
+  return teamDisplayLabel(team, leadName, team.type?.name);
 }
 
 function uniquePositiveIntegers(values: unknown): number[] {
@@ -308,10 +339,15 @@ export function normalizePlanningDashboardFilters(
   const phoneState = ['VALID', 'MISSING'].includes(String(filters.phoneState))
     ? filters.phoneState
     : undefined;
+  const lastCallOutcomes = uniqueStrings(filters.lastCallOutcomes)
+    .filter(value => /^[a-z_]{1,50}$/.test(value) || value === 'NONE')
+    .slice(0, 50);
   const lifecycleStatuses = uniqueStrings(filters.lifecycleStatuses)
     .filter(value => ['ready', 'queued', 'in_call_list', 'contacted', 'closed'].includes(value)) as PlanningLifecycleStatus[];
   const exclusionLayers = uniqueStrings(filters.exclusionLayers)
     .filter(value => ['TEAM_DAY', 'ALL_TEAMS_DAY', 'CLIENT_DO_NOT_CONTACT', 'NONE'].includes(value)) as Array<PlanningExclusionLayer | 'NONE'>;
+  const periodicCommitmentStates = uniqueStrings(filters.periodicCommitmentStates)
+    .filter(value => ['neutral', 'within', 'outside'].includes(value)) as OpenPeriodicCommitmentState[];
 
   return {
     ...(q ? { q } : {}),
@@ -352,6 +388,8 @@ export function normalizePlanningDashboardFilters(
       : {}),
     ...(phoneState ? { phoneState } : {}),
     ...(exclusionLayers.length ? { exclusionLayers } : {}),
+    ...(lastCallOutcomes.length ? { lastCallOutcomes } : {}),
+    ...(periodicCommitmentStates.length ? { periodicCommitmentStates } : {}),
   };
 }
 
@@ -503,6 +541,7 @@ function makeTask(
     createdAt: task.createdAt,
     attemptCount: task.attemptCount,
     matchesTaskFilters: true,
+    periodicCommitmentState: null,
     assignment: {
       teamKey: task.assignedTeamKey,
       date: task.assignedForDate,
@@ -539,6 +578,13 @@ async function loadContactTargetMeta(
        ct.closing_reason AS "closingReason",
        COUNT(DISTINCT tli.id)::int AS "itemCount",
        COUNT(DISTINCT call_log.id)::int AS "attemptCount",
+       last_call.id AS "lastCallId",
+       last_call.outcome AS "lastCallOutcome",
+       last_call.notes AS "lastCallNotes",
+       last_call.called_at AS "lastCallAt",
+       last_call.called_by_name AS "lastCallByName",
+       last_call.contact_label AS "lastCallContactLabel",
+       last_call.contact_number AS "lastCallContactNumber",
        COUNT(DISTINCT ctot.open_task_id) FILTER (
          WHERE ot.status IN (
            'in_scheduling', 'scheduled', 'waiting_execution',
@@ -550,6 +596,14 @@ async function loadContactTargetMeta(
        ON tli.contact_target_id = ct.id
      LEFT JOIN telemarketing_call_logs call_log
        ON call_log.contact_target_id = ct.id
+     LEFT JOIN LATERAL (
+       SELECT ${CALL_SUMMARY_COLUMNS}
+         FROM telemarketing_call_logs l
+         ${CALL_SUMMARY_JOINS}
+        WHERE l.contact_target_id = ct.id
+        ORDER BY l.timestamp DESC NULLS LAST, l.id DESC
+        LIMIT 1
+     ) last_call ON TRUE
      LEFT JOIN contact_target_open_tasks ctot
        ON ctot.contact_target_id = ct.id
       AND ctot.date = $2::date
@@ -560,7 +614,8 @@ async function loadContactTargetMeta(
        AND ct.team_key = $3
        AND ct.target_type = 'client'
        AND ct.target_id = ANY($4::int[])
-     GROUP BY ct.id
+     GROUP BY ct.id, last_call.id, last_call.outcome, last_call.notes, last_call.called_at,
+              last_call.called_by_name, last_call.contact_label, last_call.contact_number
      ORDER BY ct.updated_at DESC, ct.id DESC`,
     [branchId, date, teamKey, clientIds],
   );
@@ -582,7 +637,105 @@ async function loadContactTargetMeta(
       itemCount: Number(row.itemCount ?? 0),
       committedTaskCount: Number(row.committedTaskCount ?? 0),
       attemptCount: Number(row.attemptCount ?? 0),
+      lastCall: row.lastCallId == null
+        ? null
+        : toContactCall({
+          id: row.lastCallId,
+          outcome: row.lastCallOutcome,
+          notes: row.lastCallNotes,
+          calledAt: row.lastCallAt,
+          calledByName: row.lastCallByName,
+          contactLabel: row.lastCallContactLabel,
+          contactNumber: row.lastCallContactNumber,
+        }),
     });
+  }
+  return result;
+}
+
+// Who called is hr_users.id (telemarketing.ts getCallerId); the name is the
+// linked employee's, else the login name.
+const CALL_SUMMARY_COLUMNS = `
+  l.id,
+  l.outcome,
+  NULLIF(BTRIM(l.notes), '') AS notes,
+  l.timestamp AS called_at,
+  COALESCE(caller_emp.name, caller_user.name, caller_user.username) AS called_by_name,
+  l.contact_label,
+  l.contact_number`;
+const CALL_SUMMARY_JOINS = `
+  LEFT JOIN hr_users caller_user ON caller_user.id = l.called_by
+  LEFT JOIN employees caller_emp ON caller_emp.id = caller_user.employee_id`;
+
+function toContactCall(row: any): PlanningContactCall {
+  return {
+    id: String(row.id),
+    outcome: String(row.outcome),
+    notes: row.notes ?? null,
+    calledAt: row.calledAt == null ? null : new Date(row.calledAt).toISOString(),
+    calledByName: row.calledByName ?? null,
+    contactLabel: row.contactLabel ?? null,
+    contactNumber: row.contactNumber ?? null,
+  };
+}
+
+const PERIODIC_COMMITMENT_FACET: Array<{ value: OpenPeriodicCommitmentState; label: string }> = [
+  { value: 'outside', label: 'خارج الالتزام' },
+  { value: 'within', label: 'ضمن الالتزام' },
+  { value: 'neutral', label: 'حيادي' },
+];
+
+/** Contacts holding at least one open periodic task in each state. */
+function periodicCommitmentFacet(rows: PlanningContactRow[]) {
+  return PERIODIC_COMMITMENT_FACET.map(({ value, label }) => ({
+    value,
+    label,
+    count: rows.filter(row => row.tasks.some(task => task.periodicCommitmentState === value)).length,
+  }));
+}
+
+function lastCallOutcomeFacet(rows: PlanningContactRow[]) {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const value = row.lastCall?.outcome ?? 'NONE';
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([value, count]) => ({
+      value,
+      label: value === 'NONE' ? 'لا يوجد اتصال' : getOutcomeMeta(value).label,
+      count,
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/** Full call history for the contact targets of one page, in one query. */
+async function loadCallHistory(
+  db: Queryable,
+  contactTargetIds: number[],
+): Promise<Map<number, PlanningContactCall[]>> {
+  const result = new Map<number, PlanningContactCall[]>();
+  if (contactTargetIds.length === 0) return result;
+  const { rows } = await db.query(
+    `SELECT l.contact_target_id AS "contactTargetId", ${CALL_SUMMARY_COLUMNS}
+       FROM telemarketing_call_logs l
+       ${CALL_SUMMARY_JOINS}
+      WHERE l.contact_target_id = ANY($1::bigint[])
+      ORDER BY l.timestamp DESC NULLS LAST, l.id DESC`,
+    [contactTargetIds],
+  );
+  for (const row of rows) {
+    const key = Number(row.contactTargetId);
+    if (!result.has(key)) result.set(key, []);
+    result.get(key)!.push(toContactCall({
+      id: row.id,
+      outcome: row.outcome,
+      notes: row.notes,
+      calledAt: row.called_at,
+      calledByName: row.called_by_name,
+      contactLabel: row.contact_label,
+      contactNumber: row.contact_number,
+    }));
   }
   return result;
 }
@@ -592,6 +745,7 @@ function matchesTaskFilters(
   filters: PlanningDashboardFilters,
   date: string,
   contextSearchMatch: boolean,
+  periodicCommitmentState: OpenPeriodicCommitmentState | null,
 ): boolean {
   const q = filters.q?.toLocaleLowerCase('ar');
   if (q && !contextSearchMatch) {
@@ -611,6 +765,11 @@ function matchesTaskFilters(
   if (filters.priorities?.length && !filters.priorities.includes(task.priority ?? '')) return false;
   if (filters.attemptsMin != null && task.attemptCount < filters.attemptsMin) return false;
   if (filters.dueState && dueState(task, date) !== filters.dueState) return false;
+  // DEC-031: only open periodic tasks carry a state; any other task fails the filter.
+  if (
+    filters.periodicCommitmentStates?.length
+    && (periodicCommitmentState == null || !filters.periodicCommitmentStates.includes(periodicCommitmentState))
+  ) return false;
   return true;
 }
 
@@ -633,14 +792,35 @@ function sortRows(
   rows: PlanningContactRow[],
   sortBy: string,
   sortDir: 'asc' | 'desc',
+  stationOrder: number[] = [],
 ): PlanningContactRow[] {
   const direction = sortDir === 'desc' ? -1 : 1;
+
+  // Station sort follows the order the planner saved (station_order, DEC-035
+  // D1 — the telemarketer list uses the same), not the station name. Stations
+  // outside the scope (committed rows whose station left it, or no location)
+  // stay last in both directions; ties keep the client-name order.
+  if (sortBy === 'station') {
+    const position = new Map(stationOrder.map((geoUnitId, index) => [geoUnitId, index]));
+    const rank = (row: PlanningContactRow) =>
+      (row.workLocationGeoUnitId != null ? position.get(row.workLocationGeoUnitId) : undefined);
+    return [...rows].sort((left, right) => {
+      const a = rank(left);
+      const b = rank(right);
+      if (a !== b) {
+        if (a == null) return 1;
+        if (b == null) return -1;
+        return (a - b) * direction;
+      }
+      return left.clientName.localeCompare(right.clientName, 'ar', { numeric: true });
+    });
+  }
+
   const value = (row: PlanningContactRow): string | number => {
     if (sortBy === 'taskCount') return row.counts.totalTasks;
     if (sortBy === 'attemptCount') {
       return row.tasks.reduce((sum, task) => sum + task.attemptCount, 0);
     }
-    if (sortBy === 'station') return row.workLocationName ?? '';
     if (sortBy === 'status') return row.lifecycleStatus;
     if (sortBy === 'clientId') return row.clientId;
     return row.clientName;
@@ -678,7 +858,7 @@ async function buildDashboard(params: {
   await assertPlanningSubject(authContext, date, teamKey, branchId, db);
   const filters = normalizePlanningDashboardFilters(params.filters);
 
-  const [{ rows: listRows }, scope, teamSnapshot] = await Promise.all([
+  const [{ rows: listRows }, scope, teamSnapshot, teamLabel] = await Promise.all([
     db.query(
       `SELECT id, created_at AS "createdAt"
          FROM telemarketing_task_lists
@@ -700,6 +880,7 @@ async function buildDashboard(params: {
       db,
     }),
     loadTeamSnapshot(db, date, teamKey),
+    loadPlanningTeamLabel(db, date, teamKey),
   ]);
   if (scope.tasks.length > DASHBOARD_SCOPE_TASK_LIMIT) {
     throw new PlanningCurationError(
@@ -719,6 +900,18 @@ async function buildDashboard(params: {
     if (!tasksByContext.has(key)) tasksByContext.set(key, []);
     tasksByContext.get(key)!.push(task);
   }
+
+  // DEC-031 (D9): the periodic commitment state is shown and filtered only for
+  // a holder of the tracking permission on this branch; otherwise the filter is
+  // dropped so it cannot reveal the state.
+  const canSeeCommitment = authorize(authContext, { permission: PERIODIC_TRACKING_PERMISSION, branchId }).allowed;
+  if (!canSeeCommitment) delete filters.periodicCommitmentStates;
+  const commitmentByTask = canSeeCommitment
+    ? await loadOpenPeriodicTaskStates(
+      scope.tasks.filter(task => task.taskType === 'periodic_maintenance').map(task => Number(task.openTaskId)),
+      db,
+    )
+    : new Map<number, OpenPeriodicCommitmentState>();
 
   const clientIds = Array.from(new Set(scope.tasks.map(task => Number(task.clientId))));
   const targetByContext = await loadContactTargetMeta(
@@ -753,7 +946,10 @@ async function buildDashboard(params: {
 
     const tasks = contextTasks.map(task => {
       const mapped = makeTask(task, date);
-      mapped.matchesTaskFilters = matchesTaskFilters(task, filters, date, contextSearchMatch);
+      mapped.periodicCommitmentState = commitmentByTask.get(Number(task.openTaskId)) ?? null;
+      mapped.matchesTaskFilters = matchesTaskFilters(
+        task, filters, date, contextSearchMatch, mapped.periodicCommitmentState,
+      );
       return mapped;
     });
     const activeCooldown = isCooldownActive(first.clientCooldownUntil, date)
@@ -769,6 +965,12 @@ async function buildDashboard(params: {
       ownerLabel: first.ownerLabel,
       workLocationGeoUnitId: first.effectiveZoneId,
       workLocationName: first.effectiveZoneName ?? first.clientNeighborhood,
+      addressChange: (() => {
+        const moved = contextTasks.find(task => task.committedArtifact
+          && task.currentZoneId != null
+          && task.currentZoneId !== task.effectiveZoneId);
+        return moved ? { currentGeoUnitId: moved.currentZoneId, currentName: moved.currentZoneName } : null;
+      })(),
       lifecycleStatus,
       contactTarget: target
         ? {
@@ -778,6 +980,7 @@ async function buildDashboard(params: {
             attemptCount: target.attemptCount,
           }
         : null,
+      lastCall: target?.lastCall ?? null,
       listState: {
         generated: target != null && target.itemCount > 0,
         itemCount: target?.itemCount ?? 0,
@@ -817,11 +1020,17 @@ async function buildDashboard(params: {
     if (filters.minTaskCount != null && row.counts.totalTasks < filters.minTaskCount) continue;
     if (filters.maxTaskCount != null && row.counts.totalTasks > filters.maxTaskCount) continue;
     if (!matchesExclusionFilter(row, filters)) continue;
+    if (
+      filters.lastCallOutcomes?.length
+      && !filters.lastCallOutcomes.includes(row.lastCall?.outcome ?? 'NONE')
+    ) {
+      continue;
+    }
     if (row.counts.matchingTasks === 0) continue;
     filteredRows.push(row);
   }
 
-  const sortedRows = sortRows(filteredRows, sortBy, sortDir);
+  const sortedRows = sortRows(filteredRows, sortBy, sortDir, scope.stationOrder);
   const queryFingerprint = hashValue({
     branchId,
     date,
@@ -870,7 +1079,7 @@ async function buildDashboard(params: {
   return {
     date,
     teamKey,
-    teamLabel: resolvePlanningTeamLabel(teamKey, teamSnapshot),
+    teamLabel,
     planState,
     generatedAt,
     allRows,
@@ -928,6 +1137,8 @@ async function buildDashboard(params: {
       priorities: [...priorityFacetMap.entries()]
         .map(([value, rows]) => ({ value, label: value, count: rows.size }))
         .sort((a, b) => a.label.localeCompare(b.label, 'ar')),
+      lastCallOutcomes: lastCallOutcomeFacet(allRows),
+      periodicCommitment: canSeeCommitment ? periodicCommitmentFacet(allRows) : [],
     },
     queryFingerprint,
   };
@@ -952,6 +1163,16 @@ export async function getPlanningCurationDashboard(params: {
   const totalPages = Math.max(1, Math.ceil(totalContacts / limit));
   const safePage = Math.min(page, totalPages);
   const offset = (safePage - 1) * limit;
+  const pageRows = built.filteredRows.slice(offset, offset + limit);
+  // Call history only for this page's rows, in one query (never per row).
+  const calledTargetIds = pageRows
+    .filter(row => row.contactTarget && row.contactTarget.attemptCount > 0)
+    .map(row => row.contactTarget!.id);
+  const historyByTarget = await loadCallHistory(pool, calledTargetIds);
+  const rows = pageRows.map(row => ({
+    ...row,
+    callHistory: row.contactTarget ? historyByTarget.get(row.contactTarget.id) ?? [] : [],
+  }));
 
   return {
     date: built.date,
@@ -959,7 +1180,7 @@ export async function getPlanningCurationDashboard(params: {
     teamLabel: built.teamLabel,
     planState: built.planState,
     generatedAt: built.generatedAt,
-    rows: built.filteredRows.slice(offset, offset + limit),
+    rows,
     pagination: {
       page: safePage,
       limit,
@@ -1504,22 +1725,18 @@ async function loadTeamSnapshot(
   date: string,
   teamKey: string,
 ): Promise<Record<string, unknown>> {
-  const match = teamKey.match(/^(team|solo)_(\d+)$/);
-  if (!match) throw new PlanningCurationError('teamKey غير صالح', 400, 'INVALID_TEAM_KEY');
-  const { rows } = await db.query(
-    'SELECT teams, solos FROM day_schedules WHERE date = $1',
-    [date],
-  );
-  const slots = match[1] === 'team' ? rows[0]?.teams : rows[0]?.solos;
-  const slot = Array.isArray(slots) ? slots[Number(match[2])] : null;
-  if (!slot || typeof slot !== 'object') {
+  if (!TEAM_RE.test(teamKey)) throw new PlanningCurationError('teamKey غير صالح', 400, 'INVALID_TEAM_KEY');
+  // The team's identity (type + members) is stored with a TEAM_DAY exclusion;
+  // the schedule save compares it to keep the team frozen (teamIdentity).
+  const team = findTeam(await loadScheduledTeams(db as any, date), teamKey);
+  if (!team) {
     throw new PlanningCurationError(
       'الفريق غير موجود في جدول هذا اليوم',
       409,
       'TEAM_SUBJECT_CHANGED',
     );
   }
-  return JSON.parse(JSON.stringify(slot)) as Record<string, unknown>;
+  return { key: team.key, teamType: team.teamType, members: team.members };
 }
 
 async function loadLockedSelectionState(

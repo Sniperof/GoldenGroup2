@@ -141,7 +141,7 @@ export function buildTechnicianWorkQuery(
              result.closed_at,
              ${VISIT_TECHNICIAN_ID_SQL} AS technician_id
         FROM visit_tasks task
-        JOIN visit_task_results result ON result.visit_task_id = task.id
+        JOIN visit_task_results result ON result.visit_task_id = task.id AND result.reverted_at IS NULL
         JOIN field_visits visit ON visit.id = task.field_visit_id
        WHERE result.closed_at >= ${fromStampSql}
          AND result.closed_at < ${toStampSql}

@@ -1,4 +1,6 @@
+import { CONTRACT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useChoosesBranches } from '../../hooks/useChoosesBranches';
 import { FileText, Plus, Eye, Loader2, Building2, Search, SlidersHorizontal, ChevronDown, X, XCircle } from '../../components/ui/icons';
 import SmartTable from '../../components/SmartTable';
 import type { ColumnDef } from '../../components/SmartTable';
@@ -21,11 +23,11 @@ import { useDidUpdateEffect, useScrollRestoration, useSessionState } from '../..
 // خمس حالات في قيد قاعدة البيانات لا أربع. `discarded` تُكتب عند رفض المسودة
 // (POST /contracts/:id/reject)، وكان غيابها من هذه الخريطة يُسقط الصفحة كلها.
 const statusConfig: Record<string, { label: string; style: string }> = {
-    draft: { label: 'مسودة', style: 'bg-slate-50 text-slate-600 border-slate-200' },
-    active: { label: 'فعال', style: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-    completed: { label: 'مكتمل', style: 'bg-blue-50 text-blue-700 border-blue-200' },
-    cancelled: { label: 'ملغي', style: 'bg-red-50 text-red-600 border-red-200' },
-    discarded: { label: 'مرفوض', style: 'bg-orange-50 text-orange-700 border-orange-200' },
+    draft: { label: CONTRACT_STATUS_LABELS.draft, style: 'bg-slate-50 text-slate-600 border-slate-200' },
+    active: { label: CONTRACT_STATUS_LABELS.active, style: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+    completed: { label: CONTRACT_STATUS_LABELS.completed, style: 'bg-blue-50 text-blue-700 border-blue-200' },
+    cancelled: { label: CONTRACT_STATUS_LABELS.cancelled, style: 'bg-red-50 text-red-600 border-red-200' },
+    discarded: { label: CONTRACT_STATUS_LABELS.discarded, style: 'bg-orange-50 text-orange-700 border-orange-200' },
 };
 
 // حالة غير معروفة تُعرض كما هي بشارة محايدة. صفّ واحد لا يجوز أن يُسقط الصفحة،
@@ -39,7 +41,6 @@ function statusChipOf(status: string | null | undefined): { label: string; style
 const paymentLabels: Record<string, string> = { cash: 'نقدي', installment: 'أقساط' };
 
 const formatDate = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('ar-SY', { month: 'short', day: 'numeric' });
-const formatPrice = (n: number) => String(n) + ' ل.س';
 
 // SmartTable column key → server sort key. Columns not listed are non-sortable
 // (subquery-derived names / branch), so a header click never silently no-ops.
@@ -54,7 +55,9 @@ const SORT_KEY_MAP: Record<string, string> = {
 
 const SALE_TYPE_LABELS: Record<string, string> = { tradein: 'استبدال', retention: 'احتفاظ', direct: 'بيع مباشر' };
 const SALE_SUBTYPE_LABELS: Record<string, string> = { definitive: 'نهائي', temporary: 'مؤقت', free: 'مجاني' };
-const STATUS_LABELS: Record<string, string> = { draft: 'مسودة', active: 'فعال', completed: 'مكتمل', cancelled: 'ملغي', discarded: 'مرفوض' };
+const STATUS_LABELS: Record<string, string> = Object.fromEntries(
+    ['draft', 'active', 'completed', 'cancelled', 'discarded'].map(key => [key, CONTRACT_STATUS_LABELS[key]]),
+);
 
 // Labeled slot inside the unified filter panel.
 function FilterField({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
@@ -255,14 +258,29 @@ export default function ContractList() {
         },
         {
             key: 'finalPrice', label: 'المبلغ', sortable: true,
-            render: (c) => (
-                <div className="text-left" dir="ltr">
-                    <span className="text-sm font-bold text-slate-800">{formatPrice(c.finalPrice)}</span>
-                    <span className={`mr-1.5 px-1.5 py-0.5 rounded text-xs font-medium ${c.paymentType === 'cash' ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'}`}>
-                        {paymentLabels[c.paymentType]}
-                    </span>
-                </div>
-            ),
+            // Two lines: the amount, then ONE chip for how it is paid —
+            // نقدي / أقساط · بالدولار $ / أقساط · بالليرة / أقساط (schedule not confirmed yet).
+            render: (c) => {
+                const currency = (c as any).installmentCurrency as 'USD' | 'SYP' | null | undefined;
+                const chip = c.paymentType === 'cash'
+                    ? { text: paymentLabels.cash, cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' }
+                    : currency === 'USD'
+                        ? { text: `${paymentLabels.installment} · بالدولار $`, cls: 'border-blue-200 bg-blue-50 text-blue-700' }
+                        : currency === 'SYP'
+                            ? { text: `${paymentLabels.installment} · بالليرة`, cls: 'border-slate-200 bg-slate-50 text-slate-600' }
+                            : { text: labelOf(paymentLabels, c.paymentType), cls: 'border-amber-200 bg-amber-50 text-amber-700' };
+                return (
+                    <div className="flex flex-col items-start gap-1">
+                        <span className="whitespace-nowrap text-sm font-bold text-slate-800">
+                            <span dir="ltr">{Number(c.finalPrice || 0).toLocaleString('en-US')}</span>
+                            <span className="mr-1 text-xs font-medium text-slate-400">ل.س</span>
+                        </span>
+                        <span className={`inline-flex w-fit whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-bold ${chip.cls}`}>
+                            {chip.text}
+                        </span>
+                    </div>
+                );
+            },
         },
         {
             key: 'saleOwnerName', label: 'صاحب البيعة', sortable: false,
@@ -285,6 +303,9 @@ export default function ContractList() {
         },
     ];
 
+    // Must stay above the early return below (Rules of Hooks).
+    const choosesBranches = useChoosesBranches();
+
     if (initialLoad) {
         return (
             <div className="flex items-center justify-center h-64">
@@ -293,7 +314,7 @@ export default function ContractList() {
         );
     }
 
-    const mustPickBranch = isGlobalView && contextBranchId == null;
+    const mustPickBranch = (isGlobalView || choosesBranches) && contextBranchId == null;
 
     const clearAllFilters = () => {
         setSearchTerm(''); setFilterStatus('all'); setFilterPaymentType('all');
@@ -304,11 +325,11 @@ export default function ContractList() {
 
     type Chip = { key: string; label: string; value: string; onRemove: () => void };
     const filterChips: Chip[] = [];
-    if (filterStatus !== 'all') filterChips.push({ key: 'status', label: 'الحالة', value: STATUS_LABELS[filterStatus] ?? filterStatus, onRemove: () => setFilterStatus('all') });
+    if (filterStatus !== 'all') filterChips.push({ key: 'status', label: 'الحالة', value: labelOf(STATUS_LABELS, filterStatus), onRemove: () => setFilterStatus('all') });
     if (filterPaymentType !== 'all') filterChips.push({ key: 'payment', label: 'الدفع', value: filterPaymentType === 'cash' ? 'نقدي' : 'أقساط', onRemove: () => setFilterPaymentType('all') });
-    if (filterSaleType !== 'all') filterChips.push({ key: 'saleType', label: 'نوع البيع', value: SALE_TYPE_LABELS[filterSaleType] ?? filterSaleType, onRemove: () => setFilterSaleType('all') });
+    if (filterSaleType !== 'all') filterChips.push({ key: 'saleType', label: 'نوع البيع', value: labelOf(SALE_TYPE_LABELS, filterSaleType), onRemove: () => setFilterSaleType('all') });
     if (filterOldDeviceCondition !== 'all') filterChips.push({ key: 'oldDeviceCondition', label: 'حالة الجهاز المستبدل', value: filterOldDeviceCondition === 'good' ? 'جيد' : 'تالف', onRemove: () => setFilterOldDeviceCondition('all') });
-    if (filterSaleSubtype !== 'all') filterChips.push({ key: 'saleSubtype', label: 'النوع الفرعي', value: SALE_SUBTYPE_LABELS[filterSaleSubtype] ?? filterSaleSubtype, onRemove: () => setFilterSaleSubtype('all') });
+    if (filterSaleSubtype !== 'all') filterChips.push({ key: 'saleSubtype', label: 'النوع الفرعي', value: labelOf(SALE_SUBTYPE_LABELS, filterSaleSubtype), onRemove: () => setFilterSaleSubtype('all') });
     if (filterSaleOwner !== 'all') filterChips.push({ key: 'owner', label: 'صاحب البيعة', value: employeeOptions.find((e) => String(e.id) === filterSaleOwner)?.name ?? filterSaleOwner, onRemove: () => setFilterSaleOwner('all') });
     if (filterClosingEmployee !== 'all') filterChips.push({ key: 'closer', label: 'موظف التسكير', value: closerOptions.find((e) => String(e.id) === filterClosingEmployee)?.name ?? filterClosingEmployee, onRemove: () => setFilterClosingEmployee('all') });
     if (filterDeviceModel !== 'all') filterChips.push({ key: 'model', label: 'الموديل', value: deviceModelOptions.find((m) => String(m.id) === filterDeviceModel)?.name ?? filterDeviceModel, onRemove: () => setFilterDeviceModel('all') });

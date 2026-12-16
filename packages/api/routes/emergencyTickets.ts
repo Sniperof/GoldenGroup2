@@ -1,6 +1,12 @@
+import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { persistOpenTaskSnapshots } from './openTasks.js';
+import { requirePermission } from '../middleware/permission.js';
+import { authorize } from '../services/authorizationService.js';
+import { EMERGENCY_TICKET_CREATE_PERMISSION, taskCreatePermissionKey } from '@golden-crm/shared';
+
+const EMERGENCY_TASK_CREATE_PERMISSION = taskCreatePermissionKey('emergency_maintenance');
 
 const router = Router();
 
@@ -216,7 +222,17 @@ router.get('/', async (req, res) => {
  *       500:
  *         description: Server error
  */
-router.post('/', async (req, res) => {
+// DEC-032 D5: emergency_tickets.create, together with the emergency-maintenance
+// type key, both checked again on the client's branch below.
+router.post('/', requirePermission(EMERGENCY_TICKET_CREATE_PERMISSION), async (req, res) => {
+  if (!authorize(req.authContext!, { permission: EMERGENCY_TASK_CREATE_PERMISSION }).allowed) {
+    res.status(403).json({
+      code: 'TASK_TYPE_CREATE_FORBIDDEN',
+      message: 'ليس لديك صلاحية إنشاء مهمة صيانة طارئة',
+      error: 'ليس لديك صلاحية إنشاء مهمة صيانة طارئة',
+    });
+    return;
+  }
   const ticket = req.body;
   const db = await pool.connect();
 
@@ -250,40 +266,40 @@ router.post('/', async (req, res) => {
     );
 
     const createdTicketId = rows[0].id;
-    const { rows: clientRows } = await db.query(
-      'SELECT branch_id FROM clients WHERE id = $1',
-      [ticket.clientId],
-    );
-
-    if (clientRows.length === 0) {
-      await db.query('ROLLBACK');
-      res.status(400).json({ message: 'الزبون غير موجود' });
-      return;
-    }
-
-    const branchId = clientRows[0].branch_id ?? req.authContext?.actingBranchId ?? req.user?.branchId ?? null;
+    const device = await lockMaintenanceDevice(db, Number(ticket.clientId),
+      Number(ticket.installedDeviceId ?? ticket.deviceId) || null, Number(ticket.contractId) || null);
+    const branchId = device?.branch_id;
     if (!branchId) {
       await db.query('ROLLBACK');
-      res.status(400).json({ message: 'يجب تحديد الفرع لإنشاء مهمة الصيانة الطارئة' });
+      res.status(400).json({ message: 'حدّد جهازاً مؤهلاً ومكتمل البيانات أو سجّل طلب صيانة للمراجعة' });
+      return;
+    }
+    if (
+      !authorize(req.authContext!, { permission: EMERGENCY_TICKET_CREATE_PERMISSION, branchId }).allowed
+      || !authorize(req.authContext!, { permission: EMERGENCY_TASK_CREATE_PERMISSION, branchId }).allowed
+    ) {
+      await db.query('ROLLBACK');
+      const message = 'ليس لديك صلاحية فتح بلاغ طوارئ ضمن فرع الجهاز';
+      res.status(403).json({ code: 'TASK_TYPE_CREATE_FORBIDDEN', message, error: message });
       return;
     }
 
     const { rows: taskRows } = await db.query(
       `INSERT INTO open_tasks (
-        client_id, branch_id, contract_id, task_type, task_family, reason, status, source, notes, created_by
+        client_id, branch_id, contract_id, task_type, task_family, reason, status, source, notes, created_by, device_id
       )
-      VALUES ($1, $2, $3, 'emergency_maintenance', 'emergency', 'service_request', 'open', 'emergency_ticket', $4, $5)
+      VALUES ($1, $2, $3, 'emergency_maintenance', 'emergency', 'service_request', 'open', 'emergency_ticket', $4, $5, $6)
       RETURNING id`,
       [
         ticket.clientId,
         branchId,
-        ticket.contractId || null,
+        device.contract_id,
         ticket.problemDescription,
-        req.user?.id ?? null,
+        req.user?.id ?? null, device.id,
       ],
     );
 
-    await persistOpenTaskSnapshots(db, taskRows[0].id, ticket.clientId, ticket.contractId || null);
+    await persistOpenTaskSnapshots(db, taskRows[0].id, ticket.clientId, device.contract_id, device.id);
 
     const { rows: updatedRows } = await db.query(
       `UPDATE emergency_tickets
@@ -298,6 +314,9 @@ router.post('/', async (req, res) => {
     res.json(hydratedTicket);
   } catch (err) {
     await db.query('ROLLBACK');
+    if ((err as any)?.constraint === 'open_tasks_unique_active_emergency_per_device') {
+      return res.status(409).json({ error: 'توجد طارئة نشطة للجهاز. سجّل البلاغ عبر الطلبات.' });
+    }
     throw err;
   } finally {
     db.release();

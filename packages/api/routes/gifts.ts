@@ -2,6 +2,10 @@ import { Router } from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getOrBuildAuthContext, requirePermission } from '../middleware/permission.js';
+import { authorize } from '../services/authorizationService.js';
+import { taskCreatePermissionKey } from '@golden-crm/shared';
+
+const GIFT_DELIVERY_CREATE_PERMISSION = taskCreatePermissionKey('gift_delivery');
 import { canAccessGift, getGiftListAccessPlan, giftContractLinkSql } from '../policies/giftPolicy.js';
 import { canEditCandidate } from '../policies/candidatePolicy.js';
 import { canEditReferralSheet } from '../policies/referralSheetPolicy.js';
@@ -15,6 +19,7 @@ import {
   updateReferralGiftPromise,
 } from '../services/referralGiftPromises.js';
 import { loadGiftSourceStatus } from '../services/referralCredit.js';
+import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -468,18 +473,23 @@ router.post('/records/similar', requirePermission('contract_gifts.manage'), asyn
   res.json({ count: records.length });
 });
 
-router.get('/records', requirePermission('contract_gifts.view'), async (req, res) => {
-  const authContext = await getOrBuildAuthContext(req as any);
-  const accessPlan = getGiftListAccessPlan(authContext, 'contract_gifts.view');
-  if (accessPlan.scope === 'NONE') {
-    return res.status(403).json({ error: 'غير مسموح' });
-  }
-
+/**
+ * Shared WHERE builder for the gift-record lists (`/records` and `/records/paged`):
+ * query filters + the caller's access-plan scope. `skipStatusFilters` lets the
+ * paged endpoint compute its KPI tiles over the same scope without the
+ * status/condition dropdowns narrowing them.
+ */
+function buildGiftRecordListWhere(
+  req: any,
+  accessPlan: ReturnType<typeof getGiftListAccessPlan>,
+  options: { skipStatusFilters?: boolean } = {},
+) {
   const conditions: string[] = [];
   const params: any[] = [];
   const branchId = normalizePositiveInt(req.query.branchId);
-  const status = normalizeText(req.query.status);
-  const conditionStatus = normalizeText(req.query.conditionStatus);
+  const status = options.skipStatusFilters ? '' : normalizeText(req.query.status);
+  const conditionStatus = options.skipStatusFilters ? '' : normalizeText(req.query.conditionStatus);
+  const search = normalizeText(req.query.search);
   const clientId = normalizePositiveInt(req.query.clientId);
   const employeeId = normalizePositiveInt(req.query.employeeId);
   const contractId = normalizePositiveInt(req.query.contractId);
@@ -543,6 +553,20 @@ router.get('/records', requirePermission('contract_gifts.view'), async (req, res
     )`);
   }
 
+  if (search) {
+    params.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
+    const searchParam = params.length;
+    const numeric = /^\d+$/.test(search) ? Number(search) : null;
+    params.push(numeric);
+    const idParam = params.length;
+    conditions.push(`(
+      gr.beneficiary_name_snapshot ILIKE $${searchParam}
+      OR c.contract_number ILIKE $${searchParam}
+      OR gd.name ILIKE $${searchParam}
+      OR ($${idParam}::int IS NOT NULL AND gr.id = $${idParam}::int)
+    )`);
+  }
+
   if (accessPlan.scope === 'BRANCH') {
     params.push(accessPlan.allowedBranchIds);
     conditions.push(`(gr.source_branch_id = ANY($${params.length}::int[]) OR gr.responsible_branch_id = ANY($${params.length}::int[]))`);
@@ -585,21 +609,99 @@ router.get('/records', requirePermission('contract_gifts.view'), async (req, res
     )`);
   }
 
-  const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const { rows } = await pool.query(
-    `SELECT ${recordSelect}
+  return {
+    whereClause: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '',
+    params,
+  };
+}
+
+const recordListFrom = `
        FROM gift_records gr
        JOIN gift_definitions gd ON gd.id = gr.gift_definition_id
        LEFT JOIN contracts c ON c.id = gr.contract_id
        LEFT JOIN branches sb ON sb.id = gr.source_branch_id
        LEFT JOIN branches rb ON rb.id = gr.responsible_branch_id
-       LEFT JOIN hr_users au ON au.id = gr.assigned_user_id
+       LEFT JOIN hr_users au ON au.id = gr.assigned_user_id`;
+
+router.get('/records', requirePermission('contract_gifts.view'), async (req, res) => {
+  const authContext = await getOrBuildAuthContext(req as any);
+  const accessPlan = getGiftListAccessPlan(authContext, 'contract_gifts.view');
+  if (accessPlan.scope === 'NONE') {
+    return res.status(403).json({ error: 'غير مسموح' });
+  }
+
+  const { whereClause, params } = buildGiftRecordListWhere(req, accessPlan);
+  const { rows } = await pool.query(
+    `SELECT ${recordSelect}
+      ${recordListFrom}
       ${whereClause}
       ORDER BY gr.created_at DESC, gr.id DESC
       LIMIT 500`,
     params,
   );
   res.json(rows.map(mapRecord));
+});
+
+/**
+ * GET /gifts/records/paged — server-paginated companion to `/records` for the
+ * central gifts screen. Same filters + scope; adds `search`, `page`, `pageSize`.
+ * `kpis` cover the whole scoped set (ignoring status/condition dropdowns).
+ */
+router.get('/records/paged', requirePermission('contract_gifts.view'), async (req, res) => {
+  const authContext = await getOrBuildAuthContext(req as any);
+  const accessPlan = getGiftListAccessPlan(authContext, 'contract_gifts.view');
+  if (accessPlan.scope === 'NONE') {
+    return res.status(403).json({ error: 'غير مسموح' });
+  }
+  // The switcher's branch (?branchId) narrows the list like the task tables do;
+  // a branch outside a BRANCH/ASSIGNED holder's reach is refused, not ignored.
+  const view = resolveBranchView(authContext, 'contract_gifts.view', readRequestedBranchId(req.query.branchId));
+  if (!view.ok) return sendBranchViewRefusal(res, view);
+
+  const pageSize = Math.min(100, normalizePositiveInt(req.query.pageSize) ?? 25);
+  const page = normalizePositiveInt(req.query.page) ?? 1;
+
+  const filtered = buildGiftRecordListWhere(req, accessPlan);
+  const scoped = buildGiftRecordListWhere(req, accessPlan, { skipStatusFilters: true });
+
+  const [rowsResult, countResult, kpiResult] = await Promise.all([
+    pool.query(
+      `SELECT ${recordSelect}
+        ${recordListFrom}
+        ${filtered.whereClause}
+        ORDER BY gr.created_at DESC, gr.id DESC
+        LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      filtered.params,
+    ),
+    pool.query(
+      `SELECT COUNT(*)::int AS total
+        FROM gift_records gr
+        JOIN gift_definitions gd ON gd.id = gr.gift_definition_id
+        LEFT JOIN contracts c ON c.id = gr.contract_id
+        ${filtered.whereClause}`,
+      filtered.params,
+    ),
+    pool.query(
+      `SELECT
+          COUNT(*) FILTER (WHERE gr.status = 'approved_for_delivery')::int AS "approvedForDelivery",
+          COUNT(*) FILTER (WHERE gr.status = 'delivery_task_created')::int AS "deliveryTaskCreated",
+          COUNT(*) FILTER (WHERE gr.status IN ('delivered', 'delivered_manually'))::int AS delivered,
+          COUNT(*) FILTER (WHERE gr.condition_status = 'pending' AND gr.status NOT IN ('cancelled', 'refused'))::int AS "pendingCondition"
+        FROM gift_records gr
+        JOIN gift_definitions gd ON gd.id = gr.gift_definition_id
+        LEFT JOIN contracts c ON c.id = gr.contract_id
+        ${scoped.whereClause}`,
+      scoped.params,
+    ),
+  ]);
+
+  res.json({
+    rows: rowsResult.rows.map(mapRecord),
+    total: countResult.rows[0]?.total ?? 0,
+    page,
+    pageSize,
+    kpis: kpiResult.rows[0],
+  });
 });
 
 router.get('/promise-conditions', requirePermission('contract_gifts.view'), async (_req, res) => {
@@ -876,6 +978,13 @@ async function createDeliveryTaskForGiftRecords(req: any, res: any, ids: number[
   }
 
   const authContext = await getOrBuildAuthContext(req);
+  // DEC-032 D1: the gift-delivery type key alongside contract_gifts.create_delivery_task.
+  if (!authorize(authContext, { permission: GIFT_DELIVERY_CREATE_PERMISSION }).allowed) {
+    return res.status(403).json({
+      code: 'TASK_TYPE_CREATE_FORBIDDEN',
+      error: 'ليس لديك صلاحية إنشاء مهمة تسليم هدية',
+    });
+  }
   for (const id of ids) {
     const subject = await loadRecordSubject(id, authContext.userId, req.user?.employeeId ?? null);
     if (!subject) return res.status(404).json({ error: `سجل الهدية ${id} غير موجود` });
@@ -996,6 +1105,13 @@ async function createDeliveryTaskForGiftRecords(req: any, res: any, ids: number[
         'كل سجلات مهمة التسليم يجب أن تتبع فرع مسؤولية واحداً',
         400,
         'GIFT_DELIVERY_BRANCH_MISMATCH',
+      );
+    }
+    if (!authorize(authContext, { permission: GIFT_DELIVERY_CREATE_PERMISSION, branchId }).allowed) {
+      throw new GiftDeliveryTaskCreationError(
+        'ليس لديك صلاحية إنشاء مهمة تسليم هدية ضمن هذا الفرع',
+        403,
+        'TASK_TYPE_CREATE_FORBIDDEN',
       );
     }
     const giftLabel = lockedRows.length === 1

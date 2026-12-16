@@ -182,7 +182,7 @@ export function buildCustomerCallsQuery(
       SELECT resolved.branch_id, resolved.employee_id, resolved.task_id, resolved.task_type,
              EXISTS (
                SELECT 1 FROM visit_tasks visit_task
-                 JOIN visit_task_results result ON result.visit_task_id = visit_task.id
+                 JOIN visit_task_results result ON result.visit_task_id = visit_task.id AND result.reverted_at IS NULL
                 WHERE visit_task.source_open_task_id = resolved.task_id
              ) AS executed,
              EXISTS (
@@ -193,7 +193,7 @@ export function buildCustomerCallsQuery(
              ) AS sold,
              EXISTS (
                SELECT 1 FROM visit_tasks visit_task
-                 JOIN visit_task_results result ON result.visit_task_id = visit_task.id
+                 JOIN visit_task_results result ON result.visit_task_id = visit_task.id AND result.reverted_at IS NULL
                  JOIN visit_task_installment_collection_results collection
                    ON collection.visit_task_result_id = result.id
                 WHERE visit_task.source_open_task_id = resolved.task_id

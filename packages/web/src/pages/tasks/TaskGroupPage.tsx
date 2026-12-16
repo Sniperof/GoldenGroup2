@@ -9,7 +9,7 @@ import DateField from '../../components/ui/DateField';
 import PageHeader from '../../components/ui/PageHeader';
 import SmartTable from '../../components/SmartTable';
 import type { ColumnDef } from '../../components/SmartTable';
-import {
+import { FIELD_VISIT_STATUS_LABELS, labelOf,
   OPEN_TASK_STATUS_LABELS,
   OPEN_TASK_PHASE_LABELS,
   OPEN_TASK_PHASE_COLORS,
@@ -21,6 +21,7 @@ import {
 import { getExpectedDateStatus, getDueDateStatus } from '../../lib/taskDateStatus';
 import { getGeoUnits, type GeoUnit } from '../../lib/geoUnitsCache';
 import BranchScopeIndicator from '../../components/BranchScopeIndicator';
+import InstallmentCurrencyBadge from '../../components/contracts/InstallmentCurrencyBadge';
 
 // ============================================================
 // TaskGroupPage — Unified tasks list for all 6 display_groups.
@@ -225,16 +226,7 @@ const TASK_STATUS_COLORS: Record<string, string> = {
   cancelled: 'bg-slate-200 text-slate-600 border border-slate-300',
 };
 
-const VISIT_STATUS_LABELS: Record<string, string> = {
-  scheduled: 'مجدول',
-  in_progress: 'جارٍ',
-  completed: 'مكتمل',
-  not_completed: 'لم يكتمل',
-  postponed_by_company: 'مؤجل (شركة)',
-  postponed_by_customer: 'مؤجل (زبون)',
-  cancelled: 'ملغى',
-  needs_reschedule: 'يحتاج إعادة جدولة',
-};
+const VISIT_STATUS_LABELS = FIELD_VISIT_STATUS_LABELS;
 
 const VISIT_STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-emerald-50 text-emerald-700 border border-emerald-100',
@@ -371,12 +363,26 @@ function getLocation(row: any, geoMap: Map<number, GeoUnit>): string {
   if (row.taskType === 'device_disconnection') {
     return currentDeviceGeoLabel || '—';
   }
-  const snap = row.clientSnapshot?.address;
-  const hierarchy = snap
-    ? [snap.governorate, snap.district, snap.subArea, snap.neighborhood]
-    : [row.clientGovernorate, row.clientDistrict, row.clientNeighborhood];
+  // The client's CURRENT address, never the task's saved copy: the task is
+  // planned and executed there (PL-R013). Name and mobile stay on the copy (DEC-030 D1).
+  const hierarchy = [row.clientGovernorate, row.clientDistrict, row.clientNeighborhood];
   const location = buildCompactCustomerLocation(hierarchy, geoMap);
-  return location || '—';
+  // Most migrated clients carry no structured geo, only the legacy free-text
+  // address — fall back to it like the clients list does.
+  return location || compactDetailedAddress(row.clientDetailedAddress) || '—';
+}
+
+/** First segment of a free-text address, without the migration's "LEGACY:" tag. */
+function compactDetailedAddress(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/^\s*LEGACY:\s*/i, '').split('|')[0].trim();
+}
+
+function fullDetailedAddress(row: any): string | undefined {
+  const text = typeof row.clientDetailedAddress === 'string'
+    ? row.clientDetailedAddress.replace(/^\s*LEGACY:\s*/i, '').trim()
+    : '';
+  return text || undefined;
 }
 
 function getTaskTypeLabel(taskType: string): string {
@@ -567,6 +573,11 @@ export default function TaskGroupPage() {
         </span>
       ),
     },
+    // «مهام تسديد الذمم»: which currency the collected installment was fixed in (migr 493/497).
+    ...(group === 'collection' ? [{
+      key: 'installmentCurrency', label: 'عملة القسط',
+      render: (row: any) => <InstallmentCurrencyBadge currency={row.installmentCurrency} compact />,
+    } as ColumnDef<any>] : []),
     { key: 'branch', label: 'الفرع', render: (row) => <span className="text-slate-600">{getBranchLabel(row)}</span> },
     {
       key: 'name', label: 'اسم الزبون الكامل',
@@ -585,7 +596,7 @@ export default function TaskGroupPage() {
       },
     },
     { key: 'classification', label: 'تصنيف الزبون', render: (row) => <ClientClassificationCell value={row.clientClassification} /> },
-    { key: 'location', label: 'العنوان', render: (row) => <span className="text-slate-600 whitespace-nowrap">{getLocation(row, geoMap)}</span> },
+    { key: 'location', label: 'العنوان', render: (row) => <span className="text-slate-600 whitespace-nowrap" title={fullDetailedAddress(row)}>{getLocation(row, geoMap)}</span> },
     { key: 'mobile', label: 'رقم الموبايل الأساسي', render: (row) => <span className="text-slate-600" dir="ltr">{getPrimaryMobile(row)}</span> },
     { key: 'ownership', label: 'الملكية', render: (row) => <OwnershipCell ownership={row.ownership} /> },
     {
@@ -669,7 +680,7 @@ export default function TaskGroupPage() {
       key: 'visitStatus', label: 'حالة الزيارة',
       render: (row) => row.visitStatus ? (
         <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-medium ${VISIT_STATUS_COLORS[row.visitStatus] || 'bg-slate-100 text-slate-600'}`}>
-          {VISIT_STATUS_LABELS[row.visitStatus] || row.visitStatus}
+          {labelOf(VISIT_STATUS_LABELS, row.visitStatus)}
         </span>
       ) : (
         <span className="text-slate-400 text-xs">—</span>

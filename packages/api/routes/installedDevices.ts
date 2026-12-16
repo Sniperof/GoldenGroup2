@@ -1,11 +1,19 @@
+import { beginRegistration, checkRegistrationScope, finishRegistration, RegistrationError } from '../services/externalDeviceRegistration.js';
 import { Router } from 'express';
+import { readRequestedBranchId, resolveBranchViewAny, sendBranchViewRefusal } from '../services/branchViewService.js';
 import pool from '../db.js';
+import { runWithChangeContext } from '../auditContext.js';
+import { labelDeviceChange } from '../services/deviceActivityContext.js';
+import { listDeviceLifecycle } from '../services/deviceLifecycleTimeline.js';
+import { loadDeviceOverview } from '../services/deviceOverview.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
-import { authorize } from '../services/authorizationService.js';
-import { assertGeoUnitInScope } from '../services/geoScopeService.js';
+import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
+import { taskCreatePermissionKey } from '@golden-crm/shared';
+import { assertGeoUnitInScope, listAllGeoUnits, resolveGeoScopeForBranch } from '../services/geoScopeService.js';
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { createManualPeriodicMaintenanceTask } from '../services/periodicMaintenanceTasks.js';
+import { loadPeriodicCommitmentLabels } from '../services/periodicCommitmentLabels.js';
 import { syncServiceAgreementMovements } from '../services/financialMovements.js';
 import { insertServiceAgreementPayment, normalizeServiceAgreementPayment } from '../services/serviceAgreementPayments.js';
 import {
@@ -25,6 +33,7 @@ import {
 } from '../services/deviceDeliverySuspension.js';
 
 const router = Router();
+const PERIODIC_CREATE_PERMISSION = taskCreatePermissionKey('periodic_maintenance');
 router.use(requireAuth);
 
 const selectFields = `
@@ -80,6 +89,9 @@ const selectFields = `
   )) AS "missingFields"
 `;
 
+// The three view grants the device lists accept (widest wins, see branchViewService).
+const INSTALLED_DEVICE_VIEW_PERMISSIONS = ['installed_devices.view', 'clients.devices.view', 'contracts.view_list'];
+
 // GET /api/installed-devices?customerId=X&branchId=Y
 router.get('/', requirePermission('installed_devices.view', 'clients.devices.view', 'contracts.view_list'), async (req, res) => {
   const authContext = req.authContext!;
@@ -88,25 +100,16 @@ router.get('/', requirePermission('installed_devices.view', 'clients.devices.vie
   const params: any[] = [];
 
   if (customerId) { params.push(Number(customerId)); conditions.push(`d.customer_id = $${params.length}`); }
-  if (branchId) {
-    const requestedBranchId = Number(branchId);
-    if (!Number.isInteger(requestedBranchId) || requestedBranchId <= 0) {
-      return res.status(400).json({ error: 'معرف الفرع غير صالح' });
-    }
-    const access = {
-      allowed:
-        authorize(authContext, { permission: 'installed_devices.view', branchId: requestedBranchId }).allowed ||
-        authorize(authContext, { permission: 'clients.devices.view', branchId: requestedBranchId }).allowed ||
-        authorize(authContext, { permission: 'contracts.view_list', branchId: requestedBranchId }).allowed,
-    };
-    if (!access.allowed) return res.status(403).json({ error: 'غير مسموح' });
-    params.push(requestedBranchId);
-    conditions.push(`d.branch_id = $${params.length}`);
-  } else if (!authContext.isSuperAdmin) {
-    if (authContext.allowedBranchIds.length === 0) {
-      return res.status(403).json({ error: 'لا يوجد فرع فعّال متاح لهذه العملية' });
-    }
-    params.push(authContext.allowedBranchIds);
+  if (branchId && readRequestedBranchId(branchId) == null) {
+    return res.status(400).json({ error: 'معرف الفرع غير صالح' });
+  }
+  // Same bound as /paged (widest of the three view grants). It used to confine
+  // every non-super-admin to their assignments, hiding a GLOBAL user's other
+  // branches; ?branchId narrows within what the grant reaches.
+  const view = resolveBranchViewAny(authContext, INSTALLED_DEVICE_VIEW_PERMISSIONS, readRequestedBranchId(branchId));
+  if (!view.ok) return sendBranchViewRefusal(res, view);
+  if (view.branchIds != null) {
+    params.push(view.branchIds);
     conditions.push(`d.branch_id = ANY($${params.length}::int[])`);
   }
   if (status)     { params.push(String(status));      conditions.push(`d.status = $${params.length}`); }
@@ -135,21 +138,27 @@ router.get('/', requirePermission('installed_devices.view', 'clients.devices.vie
      ORDER BY d.created_at DESC`,
     params
   );
+  // DEC-031: one customer's devices (the customer's devices tab) carry the
+  // commitment label, for the rows the user may see it on. An unfiltered list
+  // stays without it.
+  if (customerId) {
+    const labels = await loadPeriodicCommitmentLabels(authContext, rows);
+    return res.json(rows.map((row: any) => ({ ...row, periodicCommitment: labels.get(Number(row.id)) ?? null })));
+  }
   res.json(rows);
 });
 
-// Shared branch-scope for the device list endpoints. Installed devices are
-// branch-only (no ASSIGNED tier): scope is the branch filter alone. Mirrors the
-// Contracts records pattern (actingBranchId for non-super-admin; optional
-// X-Branch-Id narrowing for a GLOBAL super-admin) so GET '/' and '/paged' agree.
-function appendInstalledDeviceListScope(authContext: any, req: any, params: any[]): string[] {
+// Shared branch-scope for the device list endpoints (GET '/' and '/paged').
+// Installed devices are branch-only (no ASSIGNED tier). The bound comes from
+// the widest of the three view grants the route accepts (branchViewService):
+// GLOBAL → all or the selected branch; BRANCH → the assignments. It used to be
+// the acting branch, which for a GLOBAL or multi-branch user on "all" meant
+// their home branch only — or, without one, nothing.
+function appendInstalledDeviceListScope(authContext: any, req: any, params: any[]): string[] | null {
+  const view = resolveBranchViewAny(authContext, INSTALLED_DEVICE_VIEW_PERMISSIONS, readRequestedBranchId(req.header('x-branch-id')));
+  if (!view.ok) return null;
   const conditions: string[] = [];
-  if (!authContext.isSuperAdmin) {
-    conditions.push(`d.branch_id = $${params.push(authContext.actingBranchId)}`);
-  } else {
-    const hb = Number(req.header('x-branch-id'));
-    if (Number.isFinite(hb) && hb > 0) conditions.push(`d.branch_id = $${params.push(hb)}`);
-  }
+  if (view.branchIds != null) conditions.push(`d.branch_id = ANY($${params.push(view.branchIds)}::int[])`);
   return conditions;
 }
 
@@ -170,7 +179,9 @@ router.get('/paged', requirePermission('installed_devices.view', 'clients.device
   try {
     const authContext = req.authContext!;
     const params: any[] = [];
-    const conditions = appendInstalledDeviceListScope(authContext, req, params);
+    const scoped = appendInstalledDeviceListScope(authContext, req, params);
+    if (scoped == null) return sendBranchViewRefusal(res, { ok: false, reason: 'BRANCH_FORBIDDEN' });
+    const conditions = scoped;
 
     const cid = Number(req.query.customerId);
     if (cid > 0) conditions.push(`d.customer_id = $${params.push(cid)}`);
@@ -273,11 +284,42 @@ router.get('/paged', requirePermission('installed_devices.view', 'clients.device
       pool.query(`SELECT COUNT(*)::int AS total ${fromJoins} ${where}`, params),
     ]);
 
-    res.json({ items: pageResult.rows, total: countResult.rows[0]?.total ?? 0, page, limit });
+    // DEC-031: the commitment label of each device, for the rows the user may see it on.
+    const labels = await loadPeriodicCommitmentLabels(authContext, pageResult.rows);
+    const items = pageResult.rows.map((row: any) => ({ ...row, periodicCommitment: labels.get(Number(row.id)) ?? null }));
+
+    res.json({ items, total: countResult.rows[0]?.total ?? 0, page, limit });
   } catch (err: any) {
     console.error('[installed-devices] paged failed:', err);
     res.status(500).json({ error: 'فشل تحميل الأجهزة', detail: err?.message });
   }
+});
+
+// Aggregate only locations that can be used in the operator's service branches.
+router.get('/external/options', requirePermission('installed_devices.create_external', 'installed_devices.update_service_data'), async (req, res) => {
+  const ctx = req.authContext!;
+  const customerId = Number(req.query.customerId);
+  if (!Number.isSafeInteger(customerId) || customerId < 1) return res.sendStatus(400);
+  const { rows: [customer] } = await pool.query(
+    'SELECT branch_id FROM clients WHERE id=$1 AND deleted_at IS NULL', [customerId],
+  );
+  const permission = req.query.complete === '1' ? 'installed_devices.update_service_data' : 'installed_devices.create_external';
+  const registrationBranch = Number(customer?.branch_id);
+  if (!registrationBranch || !authorize(ctx, {
+    permission, branchId: registrationBranch, assignedUserId: null,
+  }).allowed) return res.status(403).json({ error: 'فرع الزبون غير متاح للتسجيل' });
+
+  const { rows } = await pool.query("SELECT id, name FROM branches WHERE status='active' ORDER BY name");
+  const branches = rows.filter(({ id }) =>
+    authorize(ctx, { permission, branchId: id, assignedUserId: null }).allowed
+    && ['geo_units.lookup', 'geo.view'].some(permission => authorize(ctx, { permission, branchId: id }).allowed)
+  ).map(({ id, name }) => ({
+    id, name, canAddAgreement: authorize(ctx, { permission: 'contracts.edit', branchId: id, assignedUserId: null }).allowed,
+  }));
+  const units = (await listAllGeoUnits()).filter(u => u.status === 'active');
+  const scopes = await Promise.all(branches.map(b => resolveGeoScopeForBranch(b.id, units)));
+  const geoUnits = units.filter(u => scopes.some(scope => scope.visibleGeoIds.has(u.id)));
+  res.json({ registrationBranch, branches, geoUnits });
 });
 
 // POST /api/installed-devices/external
@@ -291,7 +333,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     );
     const requestedStatus = String(req.body.status ?? req.body.deviceStatus ?? '').trim();
     const externalDeviceNotes = String(req.body.externalDeviceNotes ?? '').trim() || null;
-    const installationAddressText = String(req.body.installationAddressText ?? '').trim() || null;
+    const installationAddressText = String(req.body.installationAddressText ?? req.body.installation_address_text ?? '').trim() || null;
     const installationGeoUnitId = Number(req.body.installationGeoUnitId ?? req.body.installation_geo_unit_id);
     const installationLatRaw = req.body.installationLat ?? req.body.installation_lat;
     const installationLngRaw = req.body.installationLng ?? req.body.installation_lng;
@@ -311,7 +353,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       return res.status(400).json({ error: 'Device status is required and must be delivered, installed, active, or faulty' });
     }
     if (!Number.isInteger(installationGeoUnitId) || installationGeoUnitId <= 0) {
-      return res.status(400).json({ error: 'Installation neighborhood is required' });
+      return res.status(400).json({ error: INSTALLATION_GEO_LEVEL_ERROR });
     }
     if (!installationAddressText) {
       return res.status(400).json({ error: 'Installation address is required' });
@@ -329,18 +371,26 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       [customerId],
     );
     if (!clientRows[0]) return res.status(404).json({ error: 'Client not found' });
-    const branchId = Number(clientRows[0].branchId);
+    const registrationBranch = Number(clientRows[0].branchId);
+    const branchId = Number(req.body.serviceBranchId ?? registrationBranch);
     if (!Number.isInteger(branchId) || branchId <= 0) {
       return res.status(400).json({ error: 'Client registration branch is required' });
     }
 
-    const createAccess = authorize(authContext, { permission: 'installed_devices.create_external', branchId });
-    if (!createAccess.allowed) return res.status(403).json({ error: 'Forbidden' });
-    if (wantsServiceAgreement) {
-      const agreementAccess = authorize(authContext, { permission: 'contracts.edit', branchId });
-      if (!agreementAccess.allowed) {
-        return res.status(403).json({ error: 'إنشاء اتفاق الخدمة يحتاج صلاحية تعديل العقود ضمن فرع الزبون' });
-      }
+    if (!Number.isInteger(registrationBranch) || registrationBranch <= 0) {
+      return res.status(400).json({ error: 'فرع تسجيل الزبون مطلوب' });
+    }
+    const requestId = req.body.serviceRequestId == null ? null : Number(req.body.serviceRequestId);
+    if (requestId !== null && (!Number.isSafeInteger(requestId) || requestId <= 0)) {
+      return res.status(400).json({ error: 'معرّف الطلب غير صالح' });
+    }
+    const key = req.body.submissionKey == null ? null : String(req.body.submissionKey).trim().toLowerCase();
+    if (key === '' || (requestId && !key)) return res.status(400).json({ error: 'معرّف الحفظ مطلوب' });
+    checkRegistrationScope(authContext, registrationBranch, branchId, wantsServiceAgreement);
+    const start = serviceAgreement?.startDate ?? serviceAgreement?.start_date;
+    const end = serviceAgreement?.endDate ?? serviceAgreement?.end_date;
+    if (wantsServiceAgreement && start && end && start > end) {
+      return res.status(400).json({ error: 'تاريخ انتهاء الاتفاق يسبق بدايته' });
     }
     const agreementDate = wantsServiceAgreement
       ? String(serviceAgreement.agreementDate ?? serviceAgreement.agreement_date ?? '').trim() || new Date().toISOString().slice(0, 10)
@@ -364,7 +414,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     const deviceCheck = await assertDeviceModelInScope(authContext, deviceModelId, branchId);
     if (!deviceCheck.allowed) {
       return res.status(403).json({
-        error: 'Device model is outside the client branch scope',
+        error: 'الطراز خارج نطاق فرع الخدمة',
         code: deviceCheck.reason,
       });
     }
@@ -384,17 +434,20 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       [deviceModelId, branchId],
     );
     if (!branchDeviceRows[0]) {
-      return res.status(400).json({ error: 'Device model is not available for the client branch' });
+      return res.status(400).json({ error: 'الطراز غير متاح لفرع الخدمة' });
     }
 
+    if (!['geo_units.lookup', 'geo.view'].some(permission => authorize(authContext, { permission, branchId }).allowed)) {
+      return res.status(403).json({ error: 'لا تملك صلاحية اختيار الموقع في فرع الخدمة.' });
+    }
     const geoCheck = await assertGeoUnitInScope(authContext, installationGeoUnitId, 'geo_units.lookup', branchId);
     if (!geoCheck.allowed) {
       return res.status(403).json({
-        error: 'Installation address is outside the client branch coverage',
+        error: 'عنوان التركيب خارج تغطية فرع الخدمة',
         code: geoCheck.reason,
       });
     }
-    const { rows: geoRows } = await pool.query('SELECT level FROM geo_units WHERE id = $1', [installationGeoUnitId]);
+    const { rows: geoRows } = await pool.query("SELECT level FROM geo_units WHERE id = $1 AND status = 'active'", [installationGeoUnitId]);
     if (!geoRows[0] || !isInstallationGeoLevel(geoRows[0].level)) {
       return res.status(400).json({
         error: INSTALLATION_GEO_LEVEL_ERROR,
@@ -406,6 +459,14 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      const attempt = await beginRegistration(db, authContext, {
+        customerId, registrationBranch, branchId, geoId: installationGeoUnitId, requestId, key, body: req.body,
+      });
+      if (attempt.replay != null) {
+        await db.query('COMMIT');
+        return res.json({ ok: true, id: attempt.replay, replayed: true });
+      }
+      await labelDeviceChange(db, 'external_device_created');
 
       await assertDeviceSerialAvailable(db, serialNumber);
 
@@ -499,6 +560,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
         await syncServiceAgreementMovements(db, Number(agreementRows[0].id), authContext.userId ?? null);
       }
 
+      await finishRegistration(db, authContext, deviceId, requestId, key, attempt.hash);
       await db.query('COMMIT');
       res.status(201).json({ ok: true, id: deviceId });
     } catch (err) {
@@ -512,6 +574,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
       db.release();
     }
   } catch (err) {
+    if (err instanceof RegistrationError) return res.status(err.status).json({ error: err.message, code: err.code });
     const conflict = deviceSerialConflictPayload(err);
     if (conflict) return res.status(409).json(conflict);
     next(err);
@@ -553,8 +616,197 @@ router.get('/:id', requirePermission('installed_devices.view', 'clients.devices.
   res.json(rows[0]);
 });
 
+async function loadDeviceBranch(deviceId: number): Promise<{ id: number; branchId: number | null } | null> {
+  const { rows } = await pool.query(
+    `SELECT id, branch_id AS "branchId" FROM installed_devices WHERE id = $1`,
+    [deviceId],
+  );
+  return rows[0] ? { id: Number(rows[0].id), branchId: rows[0].branchId ?? null } : null;
+}
+
+// GET /api/installed-devices/:id/overview — the indicator strip of the device
+// page: next maintenance, warranty in force, what is owed, open work.
+router.get('/:id/overview', requirePermission('installed_devices.view', 'clients.devices.view', 'contracts.view_list'), async (req, res) => {
+  try {
+    const deviceId = Number(req.params.id);
+    if (!Number.isInteger(deviceId) || deviceId <= 0) return res.status(400).json({ error: 'معرف الجهاز غير صالح' });
+    const device = await loadDeviceBranch(deviceId);
+    if (!device) return res.status(404).json({ error: 'الجهاز غير موجود' });
+    const allowed = ['installed_devices.view', 'clients.devices.view', 'contracts.view_list']
+      .some(permission => authorize(req.authContext!, { permission, branchId: device.branchId }).allowed);
+    if (!allowed) return res.status(403).json({ error: 'غير مسموح' });
+    res.json(await loadDeviceOverview(req.authContext!, device));
+  } catch (err) {
+    console.error('[installed-devices] GET /:id/overview error:', err);
+    res.status(500).json({ error: 'تعذّر تحميل ملخص الجهاز' });
+  }
+});
+
+// GET /api/installed-devices/:id/activity — the device change log (migration 498)
+router.get('/:id/activity', requirePermission('installed_devices.activity_log.view'), async (req, res) => {
+  try {
+    const deviceId = Number(req.params.id);
+    if (!Number.isInteger(deviceId) || deviceId <= 0) return res.status(400).json({ error: 'معرف الجهاز غير صالح' });
+    const device = await loadDeviceBranch(deviceId);
+    if (!device) return res.status(404).json({ error: 'الجهاز غير موجود' });
+    if (!authorize(req.authContext!, { permission: 'installed_devices.activity_log.view', branchId: device.branchId }).allowed) {
+      return res.status(403).json({ error: 'غير مسموح' });
+    }
+    const { rows } = await pool.query(
+      `SELECT l.id, l.event_type AS "eventType", l.field_key AS "fieldKey",
+              l.old_value AS "oldValue", l.new_value AS "newValue",
+              l.change_context AS "changeContext", l.task_type AS "taskType",
+              l.visit_task_id AS "visitTaskId", vt.field_visit_id AS "visitId",
+              l.reason, l.role, l.source, l.created_at AS "createdAt", pb.name AS "performedByName"
+         FROM device_activity_log l
+         LEFT JOIN hr_users pb ON pb.id = l.performed_by
+         LEFT JOIN visit_tasks vt ON vt.id = l.visit_task_id
+        WHERE l.device_id = $1
+        ORDER BY l.created_at DESC, l.id DESC`,
+      [deviceId],
+    );
+    res.json(rows.map(row => ({ ...row, id: Number(row.id) })));
+  } catch (err) {
+    console.error('[installed-devices] GET /:id/activity error:', err);
+    res.status(500).json({ error: 'تعذّر تحميل سجل التغييرات' });
+  }
+});
+
+// Complete missing installation facts only. Moving an existing installation
+// or changing a known model must still use its own lifecycle action.
+router.post('/:id/complete-service-data', requirePermission('installed_devices.update_service_data'), async (req, res, next) => {
+  const ctx = req.authContext!;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const { rows: [device] } = await db.query(
+      `SELECT d.customer_id, d.branch_id, d.device_model_id, d.installation_address_text,
+              d.installation_geo_unit_id, c.branch_id AS registration_branch, g.level
+       FROM installed_devices d JOIN clients c ON c.id=d.customer_id AND c.deleted_at IS NULL
+       LEFT JOIN geo_units g ON g.id=d.installation_geo_unit_id
+       WHERE d.id=$1 FOR UPDATE OF d`, [req.params.id]);
+    if (!device || Number(req.body.customerId) !== device.customer_id) throw new RegistrationError(409,'device_changed','تغيّر الجهاز أو المستفيد.');
+    const branchId = Number(req.body.serviceBranchId);
+    const geoId = Number(req.body.installationGeoUnitId);
+    const modelId = Number(req.body.deviceModelId);
+    const address = String(req.body.installationAddressText ?? '').trim();
+    if (![branchId, geoId, modelId].every(v => Number.isSafeInteger(v) && v>0) || !address)
+      throw new RegistrationError(400,'incomplete','استكمل بيانات الجهاز.');
+    if ((!device.branch_id && resolveListAccessScope(ctx,'installed_devices.update_service_data').scope !== 'GLOBAL') ||
+      ![device.registration_branch, device.branch_id ?? branchId, branchId].every(id => id &&
+        authorize(ctx,{ permission:'installed_devices.update_service_data',branchId:id,assignedUserId:null }).allowed))
+      throw new RegistrationError(403,'forbidden','لا تملك صلاحية الاستكمال ضمن الفرع.');
+    const knownGeo = isInstallationGeoLevel(device.level);
+    if ((device.branch_id && device.branch_id !== branchId) || (device.device_model_id && device.device_model_id !== modelId)
+      || (knownGeo && device.installation_geo_unit_id !== geoId)
+      || (device.installation_address_text?.trim() && device.installation_address_text.trim() !== address))
+      throw new RegistrationError(409,'device_changed','لا يمكن استبدال بيانات مسجلة عبر الاستكمال.');
+    if (device.branch_id && device.device_model_id && knownGeo && device.installation_address_text?.trim())
+      throw new RegistrationError(409,'already_complete','البيانات مكتملة بالفعل.');
+    if (!['geo_units.lookup','geo.view'].some(permission => authorize(ctx,{permission,branchId,assignedUserId:null}).allowed) ||
+        !(await assertGeoUnitInScope(ctx,geoId,'geo_units.lookup',branchId)).allowed ||
+        !(await assertDeviceModelInScope(ctx,modelId,branchId)).allowed)
+      throw new RegistrationError(403,'forbidden','الموقع أو الطراز خارج نطاقك.');
+    const valid = await db.query(
+      `SELECT COALESCE(dm.name_ar, dm.name) AS name FROM device_models dm
+       JOIN branches b ON b.id=$1 AND b.status='active'
+       JOIN geo_units g ON g.id=$2 AND g.level IN (3,4) AND g.status='active'
+       WHERE dm.id=$3 AND dm.deleted_at IS NULL AND EXISTS (SELECT 1 FROM departments dep
+        WHERE dep.branch_id=b.id AND dm.id IN (SELECT jsonb_array_elements_text(dep.device_model_ids)::int))`,
+      [branchId,geoId,modelId]);
+    if (!valid.rowCount) throw new RegistrationError(400,'invalid_service_data','راجع الفرع والطراز وموقع التركيب.');
+    await labelDeviceChange(db, 'device_edit', 'استكمال بيانات الخدمة الناقصة قبل الصيانة');
+    await db.query(
+      `UPDATE installed_devices SET branch_id=$2, installation_geo_unit_id=$3,
+         installation_address_text=CASE WHEN NULLIF(trim(installation_address_text),'') IS NULL THEN $4 ELSE installation_address_text END,
+         device_model_name=CASE WHEN device_model_id IS NULL THEN $5 ELSE device_model_name END,
+         device_model_id=$6, updated_at=NOW() WHERE id=$1`,
+      [req.params.id,branchId,geoId,address,valid.rows[0].name,modelId]);
+    await db.query('COMMIT');
+    res.json({ id: Number(req.params.id) });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof RegistrationError) return res.status(error.status).json({error:error.message,code:error.code});
+    next(error);
+  } finally { db.release(); }
+});
+
+// PATCH /api/installed-devices/:id/details — edits from the device page
+// (migration 499). Only the serial number for now; every edit needs a reason,
+// kept in the device activity log (498).
+router.patch('/:id/details', requirePermission('installed_devices.edit_details'), async (req, res) => {
+  const deviceId = Number(req.params.id);
+  if (!Number.isInteger(deviceId) || deviceId <= 0) return res.status(400).json({ error: 'معرف الجهاز غير صالح' });
+  const body = req.body ?? {};
+  const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+  if (!reason) return res.status(400).json({ error: 'سبب التعديل مطلوب' });
+  if (!Object.prototype.hasOwnProperty.call(body, 'serialNumber')) {
+    return res.status(400).json({ error: 'لا يوجد حقول للتحديث' });
+  }
+  const serialNumber = normalizeDeviceSerialNumber(body.serialNumber);
+  if (!serialNumber) return res.status(400).json({ error: 'أدخل الرقم التسلسلي' });
+
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const { rows: [device] } = await db.query(
+      `SELECT id, branch_id AS "branchId", serial_number AS "serialNumber"
+         FROM installed_devices WHERE id = $1 FOR UPDATE`,
+      [deviceId],
+    );
+    if (!device) {
+      await db.query('ROLLBACK');
+      return res.status(404).json({ error: 'الجهاز غير موجود' });
+    }
+    if (!authorize(req.authContext!, { permission: 'installed_devices.edit_details', branchId: device.branchId }).allowed) {
+      await db.query('ROLLBACK');
+      return res.status(403).json({ error: 'ليس لديك صلاحية تعديل بيانات هذا الجهاز' });
+    }
+    if (device.serialNumber === serialNumber) {
+      await db.query('ROLLBACK');
+      return res.status(400).json({ error: 'الرقم التسلسلي لم يتغيّر' });
+    }
+    await assertDeviceSerialAvailable(db, serialNumber, { deviceId });
+    await labelDeviceChange(db, 'device_details_edit', reason);
+    await db.query(
+      `UPDATE installed_devices SET serial_number = $2, updated_at = NOW() WHERE id = $1`,
+      [deviceId, serialNumber],
+    );
+    await db.query('COMMIT');
+    return res.json({ ok: true, id: deviceId, serialNumber });
+  } catch (err) {
+    await db.query('ROLLBACK').catch(() => {});
+    const conflict = deviceSerialConflictPayload(err);
+    if (conflict) return res.status(409).json(conflict);
+    console.error('[installed-devices] PATCH /:id/details error:', err);
+    return res.status(500).json({ error: 'تعذّر حفظ التعديل' });
+  } finally {
+    db.release();
+  }
+});
+
+// GET /api/installed-devices/:id/lifecycle — the device milestones, derived
+// from the tables that hold them; each category follows its section's permission.
+router.get('/:id/lifecycle', requirePermission('installed_devices.lifecycle.view'), async (req, res) => {
+  try {
+    const deviceId = Number(req.params.id);
+    if (!Number.isInteger(deviceId) || deviceId <= 0) return res.status(400).json({ error: 'معرف الجهاز غير صالح' });
+    const device = await loadDeviceBranch(deviceId);
+    if (!device) return res.status(404).json({ error: 'الجهاز غير موجود' });
+    if (!authorize(req.authContext!, { permission: 'installed_devices.lifecycle.view', branchId: device.branchId }).allowed) {
+      return res.status(403).json({ error: 'غير مسموح' });
+    }
+    res.json(await listDeviceLifecycle(req.authContext!, device));
+  } catch (err) {
+    console.error('[installed-devices] GET /:id/lifecycle error:', err);
+    res.status(500).json({ error: 'تعذّر تحميل دورة حياة الجهاز' });
+  }
+});
+
 // POST /api/installed-devices/:id/periodic-maintenance
-router.post('/:id/periodic-maintenance', requirePermission('tasks.periodic.create_manual'), async (req, res) => {
+// DEC-032 D3: the type key alone gates this path (it replaced
+// tasks.periodic.create_manual, which was this path's key and type key at once).
+router.post('/:id/periodic-maintenance', requirePermission(PERIODIC_CREATE_PERMISSION), async (req, res) => {
   const authContext = req.authContext!;
   const deviceId = Number(req.params.id);
   if (!Number.isInteger(deviceId) || deviceId <= 0) {
@@ -570,7 +822,7 @@ router.post('/:id/periodic-maintenance', requirePermission('tasks.periodic.creat
   if (!devRows[0]) return res.status(404).json({ error: 'الجهاز غير موجود' });
 
   const access = authorize(authContext, {
-    permission: 'tasks.periodic.create_manual',
+    permission: PERIODIC_CREATE_PERMISSION,
     branchId: devRows[0].branchId,
   });
   if (!access.allowed) return res.status(403).json({ error: 'غير مسموح بإنشاء دورية لهذا الفرع' });
@@ -673,6 +925,7 @@ router.get('/:id/technical-states', requirePermission('installed_devices.view', 
          SELECT ${TECH_STATE_FIELDS}
            FROM device_technical_states
           WHERE installed_device_id = $1
+            AND voided_at IS NULL -- DEC-023 D5: readings of reverted results
        ) t
        LEFT JOIN hr_users u ON u.id = t."recordedBy"
        LEFT JOIN open_tasks ot ON ot.id = t."openTaskId"
@@ -879,12 +1132,13 @@ router.patch('/:id', requirePermission('contracts.edit'), async (req, res) => {
   params.push(req.params.id);
   let rows: Array<{ id: number }>;
   try {
-    ({ rows } = await pool.query(
+    // Labels the manual edit in the device log (498).
+    ({ rows } = await runWithChangeContext({ changeContext: 'device_edit' }, () => pool.query(
       `UPDATE installed_devices SET ${sets.join(', ')}
        WHERE id = $${params.length}
        RETURNING id`,
       params,
-    ));
+    )));
   } catch (err) {
     const conflict = deviceSerialConflictPayload(err);
     if (conflict) return res.status(409).json(conflict);

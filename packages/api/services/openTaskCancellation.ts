@@ -43,7 +43,7 @@ export async function loadOpenTaskCancellationSubject(
               SELECT 1
                 FROM visit_tasks vt
                 JOIN field_visits fv ON fv.id = vt.field_visit_id
-                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+                LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
                WHERE vt.source_open_task_id = ot.id
                  AND fv.status IN ('scheduled', 'in_progress', 'ended')
                  AND vtr.final_decision IS NULL
@@ -110,6 +110,40 @@ export async function cancelLockedOpenTaskBeforeScheduling(
   }
 
   const reason = await resolveOpenTaskCancellationReason(db, subject.taskType, reasonId);
+  await applyOpenTaskCancellation(db, subject, { id: reason.id, label: reason.label }, performedByUserId, role);
+  return reason;
+}
+
+/**
+ * Cancels a locked task with a reason that is not from the task type's own
+ * cancellation list (DEC-033: a client refusal from a call carries a
+ * not_interested_reasons item, so cancellation_reason_id stays NULL and the
+ * text carries the refusal). Same status rule and side effects as
+ * cancelLockedOpenTaskBeforeScheduling.
+ */
+export async function cancelLockedOpenTaskWithReasonText(
+  db: PoolClient,
+  subject: OpenTaskCancellationSubject,
+  reasonText: string,
+  performedByUserId: number,
+  role: string | null,
+): Promise<void> {
+  if (!canCancelOpenTaskBeforeScheduling(subject.status, subject.hasActiveVisit)) {
+    throw new OpenTaskCancellationError(
+      'لا يمكن إلغاء المهمة بعد دخولها في الجدولة؛ تُسجّل نتيجتها من داخل الزيارة',
+      409,
+    );
+  }
+  await applyOpenTaskCancellation(db, subject, { id: null, label: reasonText }, performedByUserId, role);
+}
+
+async function applyOpenTaskCancellation(
+  db: PoolClient,
+  subject: OpenTaskCancellationSubject,
+  reason: { id: number | null; label: string },
+  performedByUserId: number,
+  role: string | null,
+): Promise<void> {
   if (subject.taskType === 'golden_warranty_card_delivery') {
     await cancelGoldenWarrantyCardLinks(db, subject.id);
   }
@@ -174,5 +208,4 @@ export async function cancelLockedOpenTaskBeforeScheduling(
      ) VALUES ($1, 'status_change', $2, $3, $4, 'cancelled', $5)`,
     [subject.id, performedByUserId, role, subject.status, reason.label],
   );
-  return reason;
 }

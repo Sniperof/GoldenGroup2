@@ -1,3 +1,4 @@
+import { alertDialog, confirmDialog } from '../../lib/dialogs';
 import { useEffect, useState, useMemo } from 'react';
 import { useSystemListsStore } from '../../hooks/useSystemLists';
 import { useRoleStore } from '../../hooks/useRoleStore';
@@ -790,6 +791,15 @@ const CATEGORIES: CategoryMeta[] = [
     ],
   },
   {
+    id: 'device_possession_transfer_reasons',
+    label: 'أسباب نقل حيازة الجهاز إلى زبون آخر',
+    description: 'سبب إلزامي عند نقل حيازة الجهاز إدارياً إلى زبون آخر من صفحة الجهاز. يُحفظ في سجل الحيازة وسجل نقل الحيازة. اختيار «أخرى» يتطلب ملاحظة.',
+    impact: 'medium',
+    usedIn: [
+      { label: 'نقل الحيازة إلى زبون آخر', route: 'الأجهزة المركبة ← صفحة الجهاز ← سجل الحيازة', icon: <Truck className="w-3 h-3" /> },
+    ],
+  },
+  {
     id: 'device_retrieval_refusal_reasons',
     label: 'أسباب رَفض السحب',
     description: 'الأسباب المعتمدة عند اختيار "رفض السحب" في مودال نتيجة مهمة سحب الجهاز. تُحفظ مرجعياً على نتيجة المهمة.',
@@ -1120,6 +1130,25 @@ const CATEGORIES: CategoryMeta[] = [
       { label: 'عَرض جهاز للزبون', route: 'الزبائن ← عرض جهاز', icon: <Cpu className="w-3 h-3" /> },
     ],
   },
+  {
+    id: 'result_revert_reasons',
+    label: 'أسباب التراجع عن نتيجة مهمة',
+    description: 'سبب إلزامي يُختار قبل التراجع عن نتيجة مسجّلة (من الزيارة أو المكتب)، ومنها عكس التحصيل. يُحفَظ في سجل المهمة. اختيار «أخرى» يتطلب ملاحظة.',
+    impact: 'medium',
+    usedIn: [
+      { label: 'تراجع من هنا', route: 'الزيارات ← تفاصيل الزيارة ← مهمة مكتملة', icon: <RotateCcw className="w-3 h-3" /> },
+      { label: 'التراجع عن نتيجة المكتب', route: 'المهام ← صفحة المهمة ← التنفيذ والنتيجة', icon: <RotateCcw className="w-3 h-3" /> },
+    ],
+  },
+  {
+    id: 'result_correction_reasons',
+    label: 'أسباب تصحيح نتيجة مهمة',
+    description: 'سبب إلزامي يُختار قبل التصحيح البسيط لنتيجة مسجّلة (ملاحظات، اسم المستلم، القراءة الفنية...) دون تراجع. يُحفَظ في سجل المهمة. اختيار «أخرى» يتطلب ملاحظة.',
+    impact: 'medium',
+    usedIn: [
+      { label: 'تصحيح النتيجة', route: 'الزيارات ← تفاصيل الزيارة / المهام ← صفحة المهمة', icon: <RotateCcw className="w-3 h-3" /> },
+    ],
+  },
 ];
 
 const MAJOR_PREFIX = 'major:';
@@ -1148,12 +1177,15 @@ const LIST_GROUPS: ListGroup[] = [
   { id: 'collection',    label: 'التَحصيل' },
   { id: 'gifts',         label: 'الهَدايا' },
   { id: 'golden',        label: 'الضَمان الذَهبي (العَرض والبِطاقة)' },
+  { id: 'task_results',  label: 'تعديل نتائج المهام' },
   { id: 'custom',        label: 'فئات مخصّصة' },
 ];
 
 // Maps each known category to its sidebar group. Unmapped (admin-created)
 // categories fall back to the "custom" group via groupOf().
 const CATEGORY_GROUP: Record<string, string> = {
+  result_revert_reasons: 'task_results', result_correction_reasons: 'task_results',
+
   occupation: 'hr', job_title: 'hr', certificate: 'hr', work_type: 'hr',
   nationality: 'hr', marital_status: 'hr', gender: 'hr', driving_license: 'hr',
   employee_status_change_reasons: 'hr',
@@ -1225,6 +1257,7 @@ const CATEGORY_GROUP: Record<string, string> = {
   device_return_creation_reasons: 'device_return',
   device_return_refusal_reasons: 'device_return', device_return_reschedule_reasons: 'device_return',
   device_transfer_creation_reasons: 'device_transfer',
+  device_possession_transfer_reasons: 'device_transfer',
   device_transfer_refusal_reasons: 'device_transfer', device_transfer_reschedule_reasons: 'device_transfer',
   device_checkup_creation_reasons: 'device_checkup',
   device_checkup_refusal_reasons: 'device_checkup', device_checkup_reschedule_reasons: 'device_checkup',
@@ -1373,7 +1406,7 @@ export default function SystemLists() {
       if (isCertificate) {
         const level = Number(formLevel);
         if (!Number.isInteger(level) || level < 1) {
-          alert('المستوى العلمي مطلوب ويجب أن يكون رقماً صحيحاً من 1 فأكثر');
+          void alertDialog('المستوى العلمي مطلوب ويجب أن يكون رقماً صحيحاً من 1 فأكثر');
           return;
         }
       }
@@ -1408,20 +1441,20 @@ export default function SystemLists() {
         });
       }
       setIsItemModalOpen(false);
-    } catch (err: any) { alert(err.message || 'حدث خطأ أثناء الحفظ'); }
+    } catch (err: any) { void alertDialog(err.message || 'حدث خطأ أثناء الحفظ'); }
   };
 
   const toggleActive = async (item: SystemList) => {
     if (!canManageSystemLists) return;
     try { await updateList(item.id, { isActive: !item.isActive }); }
-    catch (err: any) { alert(err.message || 'حدث خطأ'); }
+    catch (err: any) { void alertDialog(err.message || 'حدث خطأ'); }
   };
 
   const handleDelete = async (id: number) => {
     if (!canManageSystemLists) return;
-    if (!window.confirm('هل أنت متأكد؟ يُفضّل التعطيل بدلاً من الحذف لحماية السجلات.')) return;
+    if (!await confirmDialog({ message: 'هل أنت متأكد؟ يُفضّل التعطيل بدلاً من الحذف لحماية السجلات.', tone: 'danger' })) return;
     try { await deleteList(id); }
-    catch (err: any) { alert(err.message || 'حدث خطأ أثناء الحذف'); }
+    catch (err: any) { void alertDialog(err.message || 'حدث خطأ أثناء الحذف'); }
   };
 
   const handleAddNewCategory = (e: React.FormEvent) => {

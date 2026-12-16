@@ -3,6 +3,7 @@
 // Thin config over RequestsListView (request-section-contract.md §6):
 // core columns + declared extra (channel), unified filters/lexicon/flags.
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
 import { useNavigate } from 'react-router-dom';
 import { ClipboardList, Plus } from '../../components/ui/icons';
 import { api } from '../../lib/api';
@@ -63,9 +64,9 @@ export default function ServiceRequestsListPage() {
           key: 'channel',
           label: 'القناة',
           sortable: true,
-          getValue: (r) => REQUEST_CHANNEL_LABELS[r.raw.channel] ?? r.raw.channel ?? '',
+          getValue: (r) => labelOf(REQUEST_CHANNEL_LABELS, r.raw.channel) ?? '',
           render: (r) => (
-            <span className="text-sm text-slate-700">{REQUEST_CHANNEL_LABELS[r.raw.channel] ?? r.raw.channel}</span>
+            <span className="text-sm text-slate-700">{labelOf(REQUEST_CHANNEL_LABELS, r.raw.channel)}</span>
           ),
         },
         {

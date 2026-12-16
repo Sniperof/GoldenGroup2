@@ -1,7 +1,9 @@
+import ExternalDeviceRegistration from '../../components/devices/ExternalDeviceRegistration';
 // ============================================================
 // ServiceRequestDetailPage — central detail/action view
 // Constitution: maintenance.md §٠.٣ + §٠.٤ + §٠.١٦ + §٠.١٧ + §٠.١٩
 // ============================================================
+import { labelOf, taskStatusLabel } from '@golden-crm/shared';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -95,8 +97,7 @@ export default function ServiceRequestDetailPage() {
   const [deviceLinkChoice, setDeviceLinkChoice] = useState('');
   const [beneficiaryRelinkOpen, setBeneficiaryRelinkOpen] = useState(false);
   const [beneficiaryRelinkReason, setBeneficiaryRelinkReason] = useState('');
-  const [deviceModels, setDeviceModels] = useState<any[]>([]);
-  const [externalModelChoice, setExternalModelChoice] = useState('');
+  const [registerDevice, setRegisterDevice] = useState(false);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -136,21 +137,17 @@ export default function ServiceRequestDetailPage() {
   }, [requesterClientId]);
 
   useEffect(() => {
-    if (!beneficiaryClientId) {
-      setBeneficiaryDevices([]);
-      return;
+    let current = true;
+    setDeviceLinkChoice('');
+    setRegisterDevice(false);
+    setBeneficiaryDevices([]);
+    if (beneficiaryClientId && !data?.request?.installedDeviceId) {
+      api.installedDevices.list({ customerId: Number(beneficiaryClientId) })
+        .then(rows => { if (current) setBeneficiaryDevices(Array.isArray(rows) ? rows : []); })
+        .catch(() => { if (current) setBeneficiaryDevices([]); });
     }
-    api.installedDevices.list({ customerId: Number(beneficiaryClientId) })
-      .then((rows) => setBeneficiaryDevices(Array.isArray(rows) ? rows : []))
-      .catch(() => setBeneficiaryDevices([]));
-  }, [beneficiaryClientId]);
-
-  useEffect(() => {
-  if (data?.request?.deviceSource !== 'external_device' && data?.request?.requestType !== 'device_request') return;
-    api.deviceModels.list()
-      .then((rows) => setDeviceModels(Array.isArray(rows) ? rows : []))
-      .catch(() => setDeviceModels([]));
-  }, [data?.request?.deviceSource]);
+    return () => { current = false; };
+  }, [requestId, beneficiaryClientId, data?.request?.installedDeviceId]);
 
   useEffect(() => {
     if (!referrerClientId) { setReferrerSnapshot(null); return; }
@@ -289,20 +286,18 @@ export default function ServiceRequestDetailPage() {
   // V1.0 promote pre-conditions (maintenance-v1.md §١٢)
   const activeProblems = data.problems.filter((p) => p.deletedAt == null);
   const promoteMissing: string[] = [];
-  if (isEmergencyMaintenance && req.status !== 'in_review') promoteMissing.push('تولّي الطلب');
+  if (isEmergencyMaintenance && (req.status !== 'in_review' || !req.reviewedByUserId)) promoteMissing.push('تولّي الطلب');
   if (!req.beneficiaryClientId) promoteMissing.push('ربط زبون');
-  if (req.deviceSource === 'external_device') {
-    if (!req.reportedDeviceModelId && !externalModelChoice) promoteMissing.push('ربط الجهاز الآخر بطراز مسجل');
-  } else if (!req.installedDeviceId) promoteMissing.push('ربط جهاز من أجهزة المستفيد');
+  if (!req.installedDeviceId) promoteMissing.push('ربط جهاز من أجهزة المستفيد');
   if (activeProblems.length === 0) promoteMissing.push('عطل واحد على الأقل في اللائحة');
   const canDoPromote = !isWaterCheck && !isDeviceRequest && !isPeriodicMaintenance && !isGoldenWarranty && !isNameNomination && !isAgentLicense && promoteMissing.length === 0;
   const periodicHandoffMissing: string[] = [];
   if (isPeriodicMaintenance && !req.linkedOpenTaskId) {
-    if (req.status !== 'in_review') periodicHandoffMissing.push('تولّي الطلب');
+    if (req.status !== 'in_review' || !req.reviewedByUserId) periodicHandoffMissing.push('تولّي الطلب');
     if (!req.beneficiaryClientId) periodicHandoffMissing.push('ربط المستفيد بزبون');
     if (!req.installedDeviceId) periodicHandoffMissing.push('تثبيت الجهاز المقصود');
     if (!req.periodicMaintenanceReasonId) periodicHandoffMissing.push('سبب طلب الصيانة الدورية');
-    if (!req.branchId) periodicHandoffMissing.push('تحديد فرع الجهاز');
+    if (req.incompleteDevice) periodicHandoffMissing.push('استكمال بيانات الجهاز');
   }
   const canDoPeriodicHandoff = isPeriodicMaintenance
     && !req.linkedOpenTaskId
@@ -393,7 +388,6 @@ export default function ServiceRequestDetailPage() {
     setBusy(true);
     try {
       const promoteBody = {
-        ...(externalModelChoice ? { externalDeviceModelId: Number(externalModelChoice) } : {}),
       };
       let res;
       try {
@@ -465,7 +459,6 @@ export default function ServiceRequestDetailPage() {
     const kind = confirmationAction.kind;
     if (kind === 'promote_registered_location') {
       const result = await api.serviceRequests.promote(requestId, {
-        ...(externalModelChoice ? { externalDeviceModelId: Number(externalModelChoice) } : {}),
         deviceLocationDecision: 'registered_location_confirmed',
       });
       if ('collision' in result && result.collision) setCollision(result.collision);
@@ -1003,7 +996,7 @@ export default function ServiceRequestDetailPage() {
       }}
       infoTiles={[
         { label: 'القناة', value: req.channelLabel ?? req.channel },
-        { label: 'الأولوية', value: PRIORITY_LABELS[req.priority] ?? req.priority ?? '—' },
+        { label: 'الأولوية', value: labelOf(PRIORITY_LABELS, req.priority) ?? '—' },
         { label: 'الفرع', value: req.branchName ?? 'غير محدد' },
         { label: 'المهمة المرتبطة', value: req.linkedOpenTaskId ? `#${req.linkedOpenTaskId}` : '—' },
       ]}
@@ -1170,10 +1163,10 @@ export default function ServiceRequestDetailPage() {
               {!isNameNomination && !isAgentLicense && <Button
                 size="sm"
                 icon={ClipboardCheck}
-                disabled={busy || !hasBeneficiaryClient
+                disabled={busy || !hasBeneficiaryClient || (isEmergencyMaintenance && promoteMissing.length > 0)
                   || (isPeriodicMaintenance && (!req.installedDeviceId || !req.activePeriodicMaintenanceTask))}
                 onClick={() => setActionModal('resolveAtIntake')}
-                title={hasBeneficiaryClient ? 'حل الطلب عند الاستلام' : 'اربط المستفيد بسجل زبون أولاً'}
+                title={isEmergencyMaintenance && promoteMissing.length ? promoteMissing.join(' + ') : hasBeneficiaryClient ? 'حل الطلب عند الاستلام' : 'اربط المستفيد بسجل زبون أولاً'}
               >
                 حُلَّ في الاستلام
               </Button>}
@@ -1298,7 +1291,7 @@ export default function ServiceRequestDetailPage() {
             <DetailField
               label="مهمة عرض فعالة"
               value={req.activeGoldenWarrantyOfferTask?.id
-                ? `#${req.activeGoldenWarrantyOfferTask.id} — ${req.activeGoldenWarrantyOfferTask.status}` : null}
+                ? `#${req.activeGoldenWarrantyOfferTask.id} — ${taskStatusLabel(req.activeGoldenWarrantyOfferTask.status)}` : null}
             />
           </div>
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
@@ -1312,7 +1305,7 @@ export default function ServiceRequestDetailPage() {
             <DetailField
               label="المهمة الدورية النشطة"
               value={req.activePeriodicMaintenanceTask?.id
-                ? `#${req.activePeriodicMaintenanceTask.id} — ${req.activePeriodicMaintenanceTask.status}`
+                ? `#${req.activePeriodicMaintenanceTask.id} — ${taskStatusLabel(req.activePeriodicMaintenanceTask.status)}`
                 : null}
             />
           </div>
@@ -1347,49 +1340,6 @@ export default function ServiceRequestDetailPage() {
                     اذهب إلى الربط ←
                   </Button>
                 )}
-                {req.deviceSource !== 'external_device' && req.beneficiaryClientId && !req.installedDeviceId && canReview && (
-                  <div className="flex min-w-[280px] items-center gap-2">
-                    <Select
-                      value={deviceLinkChoice}
-                      onChange={setDeviceLinkChoice}
-                      placeholder="اختر جهاز المستفيد"
-                      ariaLabel="جهاز المستفيد"
-                      className="flex-1"
-                      options={beneficiaryDevices.map((device) => ({
-                        value: String(device.id),
-                        label: `${device.deviceModelName ?? device.externalDeviceName ?? 'جهاز'}${device.serialNumber ? ` — ${device.serialNumber}` : ` — #${device.id}`}`,
-                      }))}
-                    />
-                    <Button
-                      variant="gold"
-                      size="sm"
-                      disabled={!deviceLinkChoice}
-                      onClick={() => safeRun(
-                        () => api.serviceRequests.link(requestId, { installedDeviceId: Number(deviceLinkChoice) }),
-                        '✓ تَمَّ ربط جهاز المستفيد',
-                      )}
-                    >
-                      ربط
-                    </Button>
-                  </div>
-                )}
-                {req.deviceSource === 'external_device' && !req.reportedDeviceModelId && canReview && (
-                  <div className="min-w-[320px] space-y-1">
-                    <Select
-                      value={externalModelChoice}
-                      onChange={setExternalModelChoice}
-                      placeholder="اختر الطراز بعد إضافته في قسم الأجهزة"
-                      ariaLabel="طراز الجهاز الخارجي"
-                      options={deviceModels.map((model) => ({
-                        value: String(model.id),
-                        label: model.nameAr ?? model.name_ar ?? model.name ?? `#${model.id}`,
-                      }))}
-                    />
-                    <div className="text-xs text-yellow-800">
-                      إن كان الجهاز فريداً، أضف طرازه أولاً في قسم الأجهزة ثم عد لاختياره هنا.
-                    </div>
-                  </div>
-                )}
                 {activeProblems.length === 0 && (
                   <Button variant="gold" size="sm" onClick={() => setTab('problems')}>
                     إضافة عطل ←
@@ -1411,6 +1361,69 @@ export default function ServiceRequestDetailPage() {
 
         </div>
       )}
+          {(isEmergencyMaintenance || isPeriodicMaintenance) && canLink && canReview &&
+            !!req.beneficiaryClientId && !req.installedDeviceId && (
+            <section className="space-y-3 rounded-xl border border-sky-200 bg-sky-50 p-4">
+              <h3 className="font-bold text-sky-950">تثبيت جهاز المستفيد</h3>
+              <div className="flex min-w-[280px] items-center gap-2">
+                <Select
+                  value={deviceLinkChoice}
+                  onChange={setDeviceLinkChoice}
+                  placeholder="اختر جهاز المستفيد"
+                  ariaLabel="جهاز المستفيد"
+                  className="flex-1"
+                  options={beneficiaryDevices.map((device) => ({
+                    value: String(device.id),
+                    label: `${device.deviceModelName ?? device.externalDeviceName ?? 'جهاز'}${device.serialNumber ? ` — ${device.serialNumber}` : ` — #${device.id}`}`,
+                  }))}
+                />
+                <Button
+                  variant="gold"
+                  size="sm"
+                  disabled={busy || !deviceLinkChoice}
+                  onClick={() => safeRun(
+                    () => api.serviceRequests.link(requestId, { installedDeviceId: Number(deviceLinkChoice) }),
+                    '✓ تَمَّ ربط جهاز المستفيد',
+                  )}
+                >
+                  ربط
+                </Button>
+              </div>
+              {hasPermission('installed_devices.create_external') && (
+                <Button variant="gold" size="sm" disabled={busy} onClick={() => setRegisterDevice(true)}>
+                  تسجيل جهاز خارجي وربطه
+                </Button>
+              )}
+              {registerDevice && hasPermission('installed_devices.create_external') && (
+                <ExternalDeviceRegistration
+                  key={requestId}
+                  customerId={Number(req.beneficiaryClientId)}
+                  request={req}
+                  devices={beneficiaryDevices}
+                  onClose={() => setRegisterDevice(false)}
+                  onSaved={() => {
+                    setRegisterDevice(false);
+                    showToast('تم تسجيل الجهاز وربطه بالطلب', 'success');
+                    void reload();
+                  }}
+                />
+              )}
+            </section>
+          )}
+          {isEmergencyMaintenance && canLink && req.hasActiveEmergency && (
+            <p role="status" className="rounded bg-amber-50 p-3">توجد طارئة نشطة للجهاز. راجع البلاغ لدمجه مع المهمة القائمة.</p>
+          )}
+          {(isEmergencyMaintenance || isPeriodicMaintenance) && canLink && req.incompleteDevice && (
+            <div className="rounded border border-amber-300 p-3">
+              استكمل بيانات الجهاز قبل إنشاء المهمة الميدانية.
+              {canReview && hasPermission('installed_devices.update_service_data') && <>
+                <Button size="sm" onClick={() => setRegisterDevice(true)}>استكمال بيانات الجهاز</Button>
+                {registerDevice && <ExternalDeviceRegistration complete={req.incompleteDevice}
+                  customerId={Number(req.beneficiaryClientId)} request={req} devices={[]}
+                  onClose={() => setRegisterDevice(false)} onSaved={() => { setRegisterDevice(false); void reload(); }} />}
+              </>}
+            </div>
+          )}
           {overviewHandoff && (
             <RequestHandoffReadiness
               request={req}
@@ -1732,7 +1745,6 @@ export default function ServiceRequestDetailPage() {
           serviceRequestId={requestId}
           existingOpenTaskId={collision.existingOpenTaskId}
           installedDeviceId={collision.installedDeviceId}
-          canSplit={hasPermission('service_requests.override_active_emergency')}
           onClose={() => setCollision(null)}
           onResolved={async () => {
             setCollision(null);

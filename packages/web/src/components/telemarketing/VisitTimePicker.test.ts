@@ -49,8 +49,9 @@ test('booking dialogs leave the editable state at the commit boundary', () => {
         new URL('../../pages/TelemarketerWorkspace.tsx', import.meta.url),
         'utf8',
     );
-    const inlineStart = workspace.indexOf('// ── Inline appointment booking');
-    const inlineEnd = workspace.indexOf('// ── Normal flow for all other outcomes');
+    // DEC-034 D8: the call-result booking is one request to the booking route.
+    const inlineStart = workspace.indexOf("if (outcome === 'booked_marketing_appointment') {");
+    const inlineEnd = workspace.indexOf('// DEC-034 D1: one request.');
     const inlineBooking = workspace.slice(inlineStart, inlineEnd);
     const schedulerStart = workspace.indexOf('// ── Appointment save handler');
     const schedulerEnd = workspace.indexOf('// ── Manual close handler');
@@ -63,15 +64,13 @@ test('booking dialogs leave the editable state at the commit boundary', () => {
         inlineBooking.indexOf('setIsOutcomeModalOpen(false)'),
     );
     assert.ok(
-        inlineBooking.indexOf('setIsOutcomeModalOpen(false)') <
-        inlineBooking.indexOf('await updateWorkspaceClient'),
-    );
-    assert.ok(
         schedulerBooking.indexOf('await addAppointment') <
         schedulerBooking.indexOf('setIsAppointmentModalOpen(false)'),
     );
-    assert.ok(
-        schedulerBooking.indexOf('setIsAppointmentModalOpen(false)') <
-        schedulerBooking.indexOf('await updateWorkspaceClient'),
-    );
+    // DEC-034 D3/D8: the water source and the cards are written by the booking
+    // transaction, never from the browser after it.
+    for (const block of [inlineBooking, schedulerBooking]) {
+        assert.doesNotMatch(block, /updateWorkspaceClient/);
+        assert.doesNotMatch(block, /updateTaskListItemStatus/);
+    }
 });

@@ -8,6 +8,7 @@
 // one Arabic status lexicon. Each page provides only: fetch, normalize,
 // declared extras, and its permission family.
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -77,7 +78,7 @@ export function requestStatusLabel(status: string, requestType?: string | null):
   if (requestType === 'name_nomination' && status === 'resolved_at_intake') return 'تمت مراجعة الطلب دون اعتماد أسماء';
   if (requestType === 'account_creation' && status === 'completed') return 'مُعتمَد ومُفعَّل';
   if (requestType === 'agent_license' && status === 'completed') return 'تمت الموافقة وإكمال المراجعة';
-  return REQUEST_STATUS_LABELS[status] ?? status;
+  return labelOf(REQUEST_STATUS_LABELS, status);
 }
 
 export function RequestStatusBadge({ status, requestType }: { status: string; requestType?: string | null }) {

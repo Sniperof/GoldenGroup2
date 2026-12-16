@@ -5,6 +5,7 @@ export const EDITABLE_KEYS = [
   'periodic_default_interval_months',
   'periodic_attach_warning_days',
   'periodic_attach_allowed_statuses',
+  'periodic_commitment_grace_days',
   'dashboard_metric_refresh_hours',
   'visit_escalation_job_interval_minutes',
   'web_login_allowed_team_slots',
@@ -17,6 +18,9 @@ export const EDITABLE_KEYS = [
   'agent_license_daily_per_identity',
   'name_nomination_max_names_per_request',
   'name_nomination_daily_per_unverified_ip',
+  'fx_collection_rounding_unit',
+  'fx_installments_usd_link_enabled',
+  'task_result_edit_window_hours',
 ] as const;
 
 export type EditableKey = typeof EDITABLE_KEYS[number];
@@ -29,6 +33,7 @@ const SETTING_TYPES: Record<EditableKey, EditableSettingType> = {
   periodic_default_interval_months: 'integer',
   periodic_attach_warning_days: 'integer',
   periodic_attach_allowed_statuses: 'json',
+  periodic_commitment_grace_days: 'integer',
   dashboard_metric_refresh_hours: 'integer',
   visit_escalation_job_interval_minutes: 'integer',
   web_login_allowed_team_slots: 'slot_list',
@@ -41,6 +46,9 @@ const SETTING_TYPES: Record<EditableKey, EditableSettingType> = {
   agent_license_daily_per_identity: 'integer',
   name_nomination_max_names_per_request: 'integer',
   name_nomination_daily_per_unverified_ip: 'integer',
+  fx_collection_rounding_unit: 'integer',
+  fx_installments_usd_link_enabled: 'boolean',
+  task_result_edit_window_hours: 'integer',
 };
 
 const ALLOWED_PERIODIC_STATUSES = new Set(['open', 'assigned', 'in_scheduling', 'scheduled', 'waiting_execution']);

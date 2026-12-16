@@ -2,6 +2,7 @@
 // We surface only the legal/commercial header — the deep contract view
 // remains accessible via the "صفحة العقد" link.
 
+import { CONTRACT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
 import { ExternalLink, FileText } from '../../../components/ui/icons';
 import { Link } from 'react-router-dom';
 import { SectionShell } from './SectionShell';
@@ -19,11 +20,11 @@ interface Props {
 }
 
 const CONTRACT_STATUS_LABEL: Record<string, { cls: string; label: string }> = {
-  draft:     { cls: 'bg-amber-100 text-amber-700',    label: 'مسودة' },
-  active:    { cls: 'bg-emerald-100 text-emerald-700', label: 'نشط' },
-  completed: { cls: 'bg-sky-100 text-sky-700',        label: 'مكتمل' },
-  cancelled: { cls: 'bg-rose-100 text-rose-700',      label: 'ملغى' },
-  discarded: { cls: 'bg-slate-100 text-slate-500',    label: 'مرفوض' },
+  draft:     { cls: 'bg-amber-100 text-amber-700',    label: CONTRACT_STATUS_LABELS.draft },
+  active:    { cls: 'bg-emerald-100 text-emerald-700', label: CONTRACT_STATUS_LABELS.active },
+  completed: { cls: 'bg-sky-100 text-sky-700',        label: CONTRACT_STATUS_LABELS.completed },
+  cancelled: { cls: 'bg-rose-100 text-rose-700',      label: CONTRACT_STATUS_LABELS.cancelled },
+  discarded: { cls: 'bg-slate-100 text-slate-500',    label: CONTRACT_STATUS_LABELS.discarded },
 };
 
 function fmt(d?: string | null) {
@@ -41,7 +42,7 @@ export function LinkedContractSection({ contract }: Props) {
       </SectionShell>
     );
   }
-  const st = CONTRACT_STATUS_LABEL[contract.status] ?? { cls: 'bg-slate-100 text-slate-600', label: contract.status };
+  const st = CONTRACT_STATUS_LABEL[contract.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, contract.status) };
 
   return (
     <SectionShell

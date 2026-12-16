@@ -375,11 +375,34 @@ export default function CustomerCallLog({ customerId, refreshKey, canEdit = true
                                                     {(log as any).linkedTasks.length} مهام:
                                                 </span>
                                                 {(log as any).linkedTasks.map((t: any) => (
-                                                    <span key={t.taskId} className="text-xs bg-violet-50 text-violet-700 border border-violet-100 px-2 py-0.5 rounded font-bold">
+                                                    <span
+                                                        key={t.taskId}
+                                                        className={`text-xs px-2 py-0.5 rounded font-bold border ${t.refusalEffect
+                                                            ? 'bg-red-50 text-red-700 border-red-100'
+                                                            : 'bg-violet-50 text-violet-700 border-violet-100'}`}
+                                                    >
                                                         {t.arabicLabel}
+                                                        {t.refusalEffect === 'cancelled' && ' — رُفضت وأُلغيت'}
+                                                        {t.refusalEffect === 'deferred' && ` — رُفضت، مؤجلة حتى ${t.refusalDeferredUntil ?? ''}`}
                                                     </span>
                                                 ))}
                                             </div>
+                                        )}
+
+                                        {/* The mandatory follow-up reason (2026-12-14) */}
+                                        {(log as any).followUpReasonLabel && (
+                                            <p className="text-xs mt-1.5 leading-relaxed">
+                                                <span className="font-bold text-violet-700">سبب المتابعة: </span>
+                                                <span className="text-slate-700">{(log as any).followUpReasonLabel}</span>
+                                            </p>
+                                        )}
+
+                                        {/* DEC-033: the mandatory reason of a "not interested" call */}
+                                        {(log as any).refusalReasonLabel && (
+                                            <p className="text-xs mt-1.5 leading-relaxed">
+                                                <span className="font-bold text-red-700">سبب عدم الاهتمام: </span>
+                                                <span className="text-slate-700">{(log as any).refusalReasonLabel}</span>
+                                            </p>
                                         )}
 
                                         {log.notes && (
@@ -397,18 +420,18 @@ export default function CustomerCallLog({ customerId, refreshKey, canEdit = true
                     isOpen={true}
                     onClose={() => setEditLog(null)}
                     logId={editLog.id}
-                    onSave={async (outcome, notes) => {
-                        try {
-                            await api.customerCalls.update(editLog.id, {
-                                outcome,
-                                notes: notes || null,
-                                status: 'completed',
-                            });
-                            setEditLog(null);
-                            fetchLogs();
-                        } catch (err) {
-                            console.error('Failed to update log:', err);
-                        }
+                    onSave={async (outcome, notes, reasons) => {
+                        // A failure stays in the modal (it shows the error).
+                        await api.customerCalls.update(editLog.id, {
+                            outcome,
+                            notes: notes || null,
+                            status: 'completed',
+                            followUpReasonId: reasons?.followUp?.reasonId ?? null,
+                            refusalReasonId: reasons?.refusal?.reasonId ?? null,
+                            refusalReasonNote: reasons?.refusal?.reasonNote ?? null,
+                        });
+                        setEditLog(null);
+                        fetchLogs();
                     }}
                 />
             )}

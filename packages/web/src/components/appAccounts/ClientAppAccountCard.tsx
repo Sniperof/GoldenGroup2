@@ -2,11 +2,12 @@
 // ClientAppAccountCard — app-account status + actions on a client's detail page
 // DEC-013 §2.5.10 — direct create / suspend / reactivate from the client record
 // ============================================================
+import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useCallback, useEffect, useState } from 'react';
 import { Smartphone, Loader2, UserCheck, PauseCircle, PlayCircle } from 'lucide-react';
 import { api } from '../../lib/api';
 import { usePermissions } from '../../hooks/usePermissions';
-import { APP_ACCOUNT_SOURCES } from '@golden-crm/shared';
+import { labelOf, APP_ACCOUNT_SOURCES } from '@golden-crm/shared';
 
 const STATUS_LABEL: Record<string, string> = { active: 'مفعّل', suspended: 'موقوف' };
 const STATUS_COLOR: Record<string, string> = {
@@ -50,9 +51,9 @@ export default function ClientAppAccountCard({ clientId }: { clientId: number })
     try {
       await fn();
       await load();
-      alert(okMsg);
+      void alertDialog(okMsg);
     } catch (e: any) {
-      alert(e?.message ?? 'فشل تنفيذ الإجراء');
+      void alertDialog(e?.message ?? 'فشل تنفيذ الإجراء');
     } finally {
       setBusy(false);
     }
@@ -74,7 +75,7 @@ export default function ClientAppAccountCard({ clientId }: { clientId: number })
           <div className="flex items-center justify-between">
             <span className="text-xs text-slate-500">الحالة</span>
             <span className={`text-xs px-2 py-0.5 rounded ${STATUS_COLOR[account.status] ?? ''}`}>
-              {STATUS_LABEL[account.status] ?? account.status}
+              {labelOf(STATUS_LABEL, account.status)}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -83,7 +84,7 @@ export default function ClientAppAccountCard({ clientId }: { clientId: number })
           </div>
           <div className="flex items-center justify-between">
             <span className="text-xs text-slate-500">مصدر الإنشاء</span>
-            <span className="text-sm text-slate-700">{SOURCE_LABEL[account.created_source] ?? account.created_source}</span>
+            <span className="text-sm text-slate-700">{labelOf(SOURCE_LABEL, account.created_source)}</span>
           </div>
           {account.status === 'suspended' && account.suspended_reason && (
             <div className="text-xs text-amber-700 bg-amber-50 rounded p-2">سبب الإيقاف: {account.suspended_reason}</div>
@@ -93,8 +94,8 @@ export default function ClientAppAccountCard({ clientId }: { clientId: number })
             {account.status === 'active' && canSuspend && (
               <button
                 disabled={busy}
-                onClick={() => {
-                  const reason = prompt('سبب إيقاف الحساب:');
+                onClick={async () => {
+                  const reason = await promptDialog({ message: 'سبب إيقاف الحساب:', required: false });
                   if (reason && reason.trim()) act(() => api.appAccounts.suspend(account.id, reason.trim()), 'تم إيقاف الحساب');
                 }}
                 className="text-xs bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white px-3 py-1.5 rounded flex items-center gap-1"
@@ -119,8 +120,8 @@ export default function ClientAppAccountCard({ clientId }: { clientId: number })
           {canCreate && (
             <button
               disabled={busy}
-              onClick={() => {
-                if (confirm('إنشاء وتفعيل حساب تطبيق مباشر لهذا الزبون باستخدام رقمه الرئيسي؟')) {
+              onClick={async () => {
+                if (await confirmDialog('إنشاء وتفعيل حساب تطبيق مباشر لهذا الزبون باستخدام رقمه الرئيسي؟')) {
                   act(() => api.appAccounts.createDirect(clientId), 'تم إنشاء الحساب وتفعيله');
                 }
               }}

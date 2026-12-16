@@ -4,7 +4,8 @@ import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getOrBuildAuthContext, requirePermission } from '../middleware/permission.js';
-import { authorize, resolveActingBranch } from '../services/authorizationService.js';
+import { authorize, defaultWriteBranchId, resolveActingBranch } from '../services/authorizationService.js';
+import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal, type BranchViewGranted } from '../services/branchViewService.js';
 import { assertGeoUnitInScope } from '../services/geoScopeService.js';
 import {
   linkNewClientToServiceRequestParty,
@@ -19,11 +20,12 @@ import {
   canListClients,
   canManageClientAssignments,
   canViewClient,
+  canViewClientLifecycle,
   canViewClientRating,
   canUnlockClientCooldown,
-  getClientListAccessPlan,
 } from '../policies/clientPolicy.js';
 import { canEditCandidate } from '../policies/candidatePolicy.js';
+import { listClientLifecycle } from '../services/clientLifecycleTimeline.js';
 import {
   buildReferrerFromCandidate,
   stripBrowserReferralInput,
@@ -53,6 +55,7 @@ import {
   detectCandidateDuplicate,
 } from '../services/candidateDuplicateDetection.js';
 import { resolveReferenceValueForWrite } from '../services/referenceValueService.js';
+import { contractLineFxReference } from '../services/statementFx.js';
 import {
   applyClientDoNotContactState,
   lockClientContactControlMutations,
@@ -501,6 +504,7 @@ async function findDuplicateClientByPhone(
       FROM clients c
       LEFT JOIN branches b ON b.id = c.branch_id
       WHERE c.is_candidate = FALSE
+        AND c.deleted_at IS NULL
         AND ($2::int IS NULL OR c.id <> $2)
         AND (
           ${phoneNormalizationSql('c.mobile')} = $1
@@ -611,20 +615,10 @@ function resolveClientTargetBranch(req: any, requestedBranchId?: number | string
 
   return resolveActingBranch({
     headerBranchId: explicitBranchId,
-    primaryBranchId: authContext.actingBranchId ?? authContext.allowedBranchIds[0] ?? null,
+    primaryBranchId: defaultWriteBranchId(authContext),
     allowedBranchIds: authContext.allowedBranchIds,
     isSuperAdmin: authContext.isSuperAdmin,
   });
-}
-
-function resolveClientListBranchFilter(req: any): number | null {
-  const requestedBranchId = req.header('x-branch-id');
-  if (requestedBranchId == null || requestedBranchId === '') {
-    return null;
-  }
-
-  const normalized = Number(requestedBranchId);
-  return Number.isInteger(normalized) && normalized > 0 ? normalized : null;
 }
 
 function clientVisibleInBranchesCondition(paramRef: string): string {
@@ -645,32 +639,26 @@ function clientVisibleInBranchesCondition(paramRef: string): string {
   )`;
 }
 
-// Shared client-list scope predicates — the single source of truth for the
-// BRANCH/ASSIGNED/requested-branch WHERE fragments, used by both the legacy
-// GET '/' list and the new paginated GET '/paged'. Pushes bound params onto
-// `params` (mutated) so callers can append their own filter params afterwards
-// with correct $n indices (SH-1: no drift between the two list endpoints).
+// Shared client-list scope predicates — translates the resolved branch view
+// (services/branchViewService.ts: which branches, which scope) into SQL for
+// both GET '/' and GET '/paged' and the bulk-ownership preview. Pushes bound
+// params onto `params` (mutated) so callers can append their own filter params
+// afterwards with correct $n indices (SH-1: no drift between the endpoints).
 function appendClientScopeConditions(
-  authContext: any,
-  requestedBranchId: number | null,
-  scope: string,
+  view: BranchViewGranted,
   params: any[],
 ): string[] {
-  const conditions: string[] = [];
+  // A deleted client (soft delete) is out of every list, count and picker.
+  const conditions: string[] = ['c.deleted_at IS NULL'];
 
-  if (requestedBranchId != null) {
-    params.push([requestedBranchId]);
-    conditions.push(clientVisibleInBranchesCondition(`$${params.length}`));
-  } else if (scope === 'BRANCH') {
-    params.push(authContext.allowedBranchIds);
+  if (view.branchIds != null) {
+    params.push(view.branchIds);
     conditions.push(clientVisibleInBranchesCondition(`$${params.length}`));
   }
 
-  if (scope === 'ASSIGNED') {
-    params.push(authContext.userId);
+  if (view.scope === 'ASSIGNED') {
+    params.push(view.userId);
     conditions.push(personalOwnershipPredicate('c.id', `$${params.length}`));
-    params.push(requestedBranchId != null ? [requestedBranchId] : authContext.allowedBranchIds);
-    conditions.push(clientVisibleInBranchesCondition(`$${params.length}`));
   }
 
   return conditions;
@@ -687,6 +675,20 @@ const CLIENT_SORT_COLUMNS: Record<string, string> = {
   lifecycleStage: `(${buildClientLifecycleStatusSql('c')})`,
 };
 
+// The list's «تصنيف الوسيط» column: the mediator's own lifecycle stage when the
+// mediator is a client. Only the paged list carries it, so the per-row lookup
+// runs for one page of rows, never for the shared CLIENT_SELECT reads.
+const PAGED_CLIENT_SELECT = CLIENT_SELECT.replace(
+  '  FROM clients c',
+  `    , CASE WHEN c.referrer_type = 'Client' AND c.referral_entity_id IS NOT NULL THEN (
+        SELECT ${buildClientLifecycleStatusSql('mediator_client')}
+          FROM clients mediator_client
+         WHERE mediator_client.id = c.referral_entity_id
+           AND mediator_client.deleted_at IS NULL
+      ) END AS "referrerLifecycleStage"
+  FROM clients c`,
+);
+
 function buildPagedClientRowsQuery(
   where: string,
   orderBy: string,
@@ -695,7 +697,7 @@ function buildPagedClientRowsQuery(
   scope: string,
 ): string {
   if (scope !== 'ASSIGNED') {
-    return `${CLIENT_SELECT}${where} ORDER BY ${orderBy} LIMIT ${limitRef} OFFSET ${offsetRef}`;
+    return `${PAGED_CLIENT_SELECT}${where} ORDER BY ${orderBy} LIMIT ${limitRef} OFFSET ${offsetRef}`;
   }
 
   // With very few personal assignments, PostgreSQL may otherwise satisfy the
@@ -703,7 +705,7 @@ function buildPagedClientRowsQuery(
   // enrichment for tens of thousands of branch-visible clients before the
   // assignment semi-join rejects them. Materialize the authorized/filter-matched
   // IDs first so enrichment runs only for rows the caller can actually receive.
-  const scopedSelect = CLIENT_SELECT.replace(
+  const scopedSelect = PAGED_CLIENT_SELECT.replace(
     '  FROM clients c',
     '  FROM scoped_client_ids scoped\n  JOIN clients c ON c.id = scoped.id',
   );
@@ -961,30 +963,18 @@ async function insertClientAssignments(
 router.get('/', requirePermission('clients.view_list'), async (req, res) => {
   try {
     const authContext = getRequiredAuthContext(req);
-    const requestedBranchId = resolveClientListBranchFilter(req);
-    const listAccess = getClientListAccessPlan(authContext);
-
-    if (!authContext.isSuperAdmin && authContext.allowedBranchIds.length === 0) {
-      return res.status(403).json({ error: 'لا يوجد فرع فعّال متاح لهذه العملية' });
-    }
-
-    if (requestedBranchId != null && !authContext.isSuperAdmin && !authContext.allowedBranchIds.includes(requestedBranchId)) {
-      return forbidClientAccess(res, 'BRANCH_FORBIDDEN');
-    }
-
-    if (listAccess.scope === 'NONE') {
-      return forbidClientAccess(res, 'MISSING_PERMISSION');
-    }
+    const view = resolveBranchView(authContext, 'clients.view_list', readRequestedBranchId(req.header('x-branch-id')));
+    if (!view.ok) return sendBranchViewRefusal(res, view);
 
     const params: any[] = [];
-    const conditions = appendClientScopeConditions(authContext, requestedBranchId, listAccess.scope, params);
+    const conditions = appendClientScopeConditions(view, params);
 
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
     const { rows } = await pool.query(`${CLIENT_SELECT}${where} ORDER BY c.id`, params);
 
     // Defense-in-depth: ASSIGNED-scope users must not see other assignees' identities.
     // Strip both the raw assignments list and ownership.personalAssignments.
-    const responseRows = listAccess.scope === 'ASSIGNED'
+    const responseRows = view.scope === 'ASSIGNED'
       ? rows.map((r: any) => {
           const mapped = mapClientRow({ ...r, assignments: [] });
           mapped.ownership = redactPersonalAssignments(mapped.ownership);
@@ -1039,6 +1029,19 @@ function appendClientListFilterConditions(query: any, params: any[], conditions:
   if (filterMediator) {
     params.push(filterMediator);
     conditions.push(`c.referrer_type = $${params.length}`);
+  }
+
+  // The mediator's own lifecycle stage — the «تصنيف الوسيط» column. Only a client
+  // mediator has one, so this filter implies a client-type mediator.
+  const filterMediatorStage = typeof query.filterMediatorStage === 'string' ? query.filterMediatorStage.toUpperCase() : '';
+  if (['OP', 'FOP', 'LEAD'].includes(filterMediatorStage)) {
+    params.push(filterMediatorStage);
+    conditions.push(`(c.referrer_type = 'Client' AND EXISTS (
+      SELECT 1 FROM clients mediator_filter
+       WHERE mediator_filter.id = c.referral_entity_id
+         AND mediator_filter.deleted_at IS NULL
+         AND (${buildClientLifecycleStatusSql('mediator_filter')}) = $${params.length}
+    ))`);
   }
 
   // Primary mediator's name (partial) — the same value the «اسم الوسيط» column shows.
@@ -1221,18 +1224,8 @@ function appendClientListFilterConditions(query: any, params: any[], conditions:
 router.get('/paged', requirePermission('clients.view_list'), async (req, res) => {
   try {
     const authContext = getRequiredAuthContext(req);
-    const requestedBranchId = resolveClientListBranchFilter(req);
-    const listAccess = getClientListAccessPlan(authContext);
-
-    if (!authContext.isSuperAdmin && authContext.allowedBranchIds.length === 0) {
-      return res.status(403).json({ error: 'لا يوجد فرع فعّال متاح لهذه العملية' });
-    }
-    if (requestedBranchId != null && !authContext.isSuperAdmin && !authContext.allowedBranchIds.includes(requestedBranchId)) {
-      return forbidClientAccess(res, 'BRANCH_FORBIDDEN');
-    }
-    if (listAccess.scope === 'NONE') {
-      return forbidClientAccess(res, 'MISSING_PERMISSION');
-    }
+    const view = resolveBranchView(authContext, 'clients.view_list', readRequestedBranchId(req.header('x-branch-id')));
+    if (!view.ok) return sendBranchViewRefusal(res, view);
 
     // ── Pagination + sort inputs ──
     const page = toPositiveInt(req.query.page as any) ?? 1;
@@ -1247,7 +1240,7 @@ router.get('/paged', requirePermission('clients.view_list'), async (req, res) =>
 
     // ── Shared WHERE: scope + always non-candidate + optional filters ──
     const params: any[] = [];
-    const conditions = appendClientScopeConditions(authContext, requestedBranchId, listAccess.scope, params);
+    const conditions = appendClientScopeConditions(view, params);
     conditions.push('c.is_candidate = FALSE');
 
     appendClientListFilterConditions(req.query, params, conditions);
@@ -1265,7 +1258,7 @@ router.get('/paged', requirePermission('clients.view_list'), async (req, res) =>
       orderBy,
       limitRef,
       offsetRef,
-      listAccess.scope,
+      view.scope,
     );
 
     const [pageResult, statsResult] = await Promise.all([
@@ -1291,7 +1284,7 @@ router.get('/paged', requirePermission('clients.view_list'), async (req, res) =>
     }
 
     // Defense-in-depth: ASSIGNED-scope users must not see other assignees' identities.
-    const items = listAccess.scope === 'ASSIGNED'
+    const items = view.scope === 'ASSIGNED'
       ? pageResult.rows.map((r: any) => {
           const mapped = mapClientRow({ ...r, assignments: [] });
           mapped.ownership = redactPersonalAssignments(mapped.ownership);
@@ -1442,6 +1435,44 @@ router.post('/smart-match', async (req, res) => {
  *       500:
  *         description: Server error
  */
+// Statement description for a contract payment line (migr 493/494). Lines with
+// no recorded rate (historical) keep their description exactly as stored.
+function fxNum(n: unknown, digits = 0): string {
+  return Number(n).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+export function withPaymentFxReference(row: any): string {
+  const stored = row.description ?? '';
+  if (row.kind !== 'payment') return stored;
+  // An installment paid before its due date: say so, since its charge only
+  // appears on the due date and the running balance dips until then.
+  const base = row.advance_due_date
+    ? `${stored} — دفعة مقدّمة لقسط يستحق في ${row.advance_due_date}`
+    : stored;
+  if (row.fx_day_rate != null && row.fx_usd_settled != null) {
+    // USD-linked installment: the amount column is the original SYP credited;
+    // the description explains what was paid and at which rate.
+    return `${base} — سُدِّد ${fxNum(row.fx_usd_settled, 2)} $ بسعر صرف يوم الدفع ${fxNum(row.fx_day_rate)} ل.س/$، المبلغ المقبوض ${fxNum(row.fx_collected_syp)} ل.س`;
+  }
+  if (row.fx_ref_rate != null && row.fx_ref_usd != null) {
+    return `${base} — ما يعادل ${fxNum(row.fx_ref_usd, 2)} $ بسعر صرف ${fxNum(row.fx_ref_rate)} ل.س/$`;
+  }
+  // D6: aggregated maintenance spot-cash line (one per visit).
+  if (row.spot_ref_rate != null && Number(row.spot_ref_rate) > 0 && Number(row.credit_amount) > 0) {
+    const usd = Number(row.credit_amount) / Number(row.spot_ref_rate);
+    const cash = Number(row.spot_usd_cash) > 0 ? `، منها ${fxNum(row.spot_usd_cash, 2)} $ نقداً` : '';
+    return `${base} — ما يعادل ${fxNum(usd, 2)} $ بسعر صرف ${fxNum(row.spot_ref_rate)} ل.س/$${cash}`;
+  }
+  return base;
+}
+
+/** Statement description: payments → withPaymentFxReference; contract lines → USD (services/statementFx). */
+export function withStatementFxReference(row: any): string {
+  if (row.kind === 'payment') return withPaymentFxReference(row);
+  const ref = contractLineFxReference(row);
+  const stored = row.description ?? '';
+  return ref ? `${stored} — ${ref.label}` : stored;
+}
+
 router.get('/:id/account-statement', requirePermission('clients.account_statement.view'), async (req, res) => {
   try {
     const authContext = getRequiredAuthContext(req);
@@ -1496,35 +1527,133 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
     const params: Array<string | string[]> = [clientId!];
     if (from) {
       params.push(from);
-      displayFilters.push(`occurred_at >= $${params.length}::date`);
+      displayFilters.push(`o.occurred_at >= $${params.length}::date`);
     }
     if (to) {
       params.push(to);
-      displayFilters.push(`occurred_at < ($${params.length}::date + INTERVAL '1 day')`);
+      displayFilters.push(`o.occurred_at < ($${params.length}::date + INTERVAL '1 day')`);
     }
     if (types.length > 0) {
       params.push(types);
-      displayFilters.push(`source_type = ANY($${params.length}::varchar[])`);
+      displayFilters.push(`o.source_type = ANY($${params.length}::varchar[])`);
     }
     const displayWhere = displayFilters.length ? `WHERE ${displayFilters.join(' AND ')}` : '';
+
+    // view=total («حسب إجمالي الدين»): every debt is ONE debit line for its
+    // full amount on the day it was booked (contract, golden warranty, service
+    // agreement, maintenance task) instead of one line per installment on its
+    // due date. Payments, refunds and discounts are unchanged. Display only —
+    // nothing is written.
+    const totalView = req.query.view === 'total';
+    const movementSource = totalView
+      ? `(
+          WITH src AS (
+            SELECT fm.*,
+                   CASE
+                     WHEN fm.kind <> 'charge' THEN NULL
+                     WHEN fm.source_type IN ('contract', 'contract_installment') THEN 'contract:' || fm.contract_id
+                     WHEN fm.source_type IN ('golden_warranty', 'golden_warranty_installment') THEN 'gw:' || fm.source_id
+                     WHEN fm.source_type = 'service_agreement' THEN 'sa:' || fm.source_id
+                     WHEN fm.source_type IN ('periodic_maintenance', 'emergency_maintenance', 'maintenance_installment') THEN 'mt:' || fm.source_id
+                   END AS debt_key
+              FROM financial_movements fm
+             WHERE fm.client_id = $1
+          )
+          SELECT MIN(src.id) AS id,
+                 LEAST(MIN(src.occurred_at), MIN(src.created_at)) AS occurred_at,
+                 'charge'::varchar AS kind,
+                 CASE split_part(src.debt_key, ':', 1)
+                   WHEN 'contract' THEN 'contract' WHEN 'gw' THEN 'golden_warranty'
+                   WHEN 'sa' THEN 'service_agreement' ELSE MIN(src.source_type) END::varchar AS source_type,
+                 MIN(src.source_id) AS source_id, NULL::int AS source_ref_id, MIN(src.contract_id) AS contract_id,
+                 CASE split_part(src.debt_key, ':', 1)
+                   WHEN 'contract' THEN 'إجمالي دين العقد ' || COALESCE((SELECT c.contract_number FROM contracts c WHERE c.id = MIN(src.contract_id)), MIN(src.contract_id)::text)
+                   WHEN 'gw' THEN 'إجمالي دين الكفالة الذهبية #' || MIN(src.source_id)
+                   WHEN 'sa' THEN 'إجمالي اتفاقية الخدمة #' || MIN(src.source_id)
+                   ELSE 'إجمالي تكلفة الصيانة — مهمة #' || MIN(src.source_id)
+                 END AS description,
+                 NULL::varchar AS reference_no,
+                 SUM(src.amount_syp) AS amount_syp,
+                 TRUE AS is_debt_total
+            FROM src WHERE src.debt_key IS NOT NULL
+           GROUP BY src.debt_key
+          UNION ALL
+          SELECT src.id, src.occurred_at, src.kind, src.source_type, src.source_id, src.source_ref_id, src.contract_id,
+                 src.description, src.reference_no, src.amount_syp,
+                 FALSE AS is_debt_total
+            FROM src WHERE src.debt_key IS NULL
+        ) fm_view`
+      : 'financial_movements';
 
     const [entriesResult, summaryResult] = await Promise.all([
       pool.query(
         `WITH ordered AS (
            SELECT
-             id, occurred_at, kind, source_type, source_id, contract_id,
+             id, occurred_at, kind, source_type, source_id, source_ref_id, contract_id,
              description, reference_no,
+             ${totalView ? 'is_debt_total' : 'FALSE AS is_debt_total'},
              CASE WHEN kind IN ('charge','refund')    THEN amount_syp ELSE 0 END AS debit_amount,
              CASE WHEN kind IN ('payment','discount') THEN amount_syp ELSE 0 END AS credit_amount,
              SUM(CASE WHEN kind IN ('charge','refund') THEN amount_syp ELSE -amount_syp END)
                OVER (ORDER BY occurred_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_balance,
              (kind = 'charge' AND occurred_at > NOW()) AS is_upcoming
-           FROM financial_movements
-           WHERE client_id = $1
+           FROM ${movementSource}
+           ${totalView ? '' : 'WHERE client_id = $1'}
          )
-         SELECT * FROM ordered
+         -- migr 493/494: the payment's reference rate / USD value live on the
+         -- contract payment entry itself (the movement is append-only and keeps
+         -- its own semantics) — joined here for the statement description.
+         SELECT o.*,
+                COALESCE(pe.ref_rate, mpe.ref_rate) AS fx_ref_rate,
+                COALESCE(pe.ref_usd, mpe.ref_usd) AS fx_ref_usd,
+                COALESCE(pe.day_rate, mpe.day_rate) AS fx_day_rate,
+                COALESCE(pe.usd_settled, mpe.usd_settled) AS fx_usd_settled,
+                COALESCE(pe.collected_syp, mpe.collected_syp) AS fx_collected_syp,
+                -- Paid before the installment falls due: its charge is booked on
+                -- the due date, so the running balance dips until then.
+                CASE WHEN COALESCE(ci.due_date, ei.due_date)::date
+                          > (o.occurred_at AT TIME ZONE 'Asia/Damascus')::date
+                     THEN to_char(COALESCE(ci.due_date, ei.due_date)::date, 'DD/MM/YYYY')
+                END AS advance_due_date,
+                -- D6: maintenance spot cash is one aggregated payment line per
+                -- visit; its upfront entries carry the reference rate (migr 495).
+                spot.rate AS spot_ref_rate, spot.usd_cash AS spot_usd_cash,
+                -- Contract lines (charges / write-offs) in USD: contract rate,
+                -- the installment's fixed USD, else the rate on the line's date.
+                cx.usd_rate_snapshot AS fx_contract_rate,
+                cix.amount_usd AS fx_installment_usd,
+                dr.rate AS fx_date_rate
+           FROM ordered o
+           LEFT JOIN contracts cx
+             ON o.kind <> 'payment' AND o.source_type IN ('contract', 'contract_installment') AND cx.id = o.contract_id
+           LEFT JOIN contract_installments cix
+             ON o.kind = 'charge' AND o.source_type = 'contract_installment' AND cix.id = o.source_ref_id
+           LEFT JOIN LATERAL (
+             SELECT r.rate
+               FROM exchange_rates r
+              WHERE r.effective_from <= (LEAST(o.occurred_at, NOW()) AT TIME ZONE 'Asia/Damascus')::date
+              ORDER BY r.effective_from DESC, r.id DESC
+              LIMIT 1
+           ) dr ON cx.id IS NOT NULL AND cx.usd_rate_snapshot IS NULL
+           LEFT JOIN contract_payment_entries pe
+             ON o.source_type = 'contract_payment' AND pe.id = o.source_ref_id
+           LEFT JOIN contract_installments ci ON ci.id = pe.installment_id
+           -- migr 495: maintenance installment payments carry the same reference.
+           LEFT JOIN emergency_payment_entries mpe
+             ON o.source_type = 'maintenance_installment_payment' AND mpe.id = o.source_ref_id
+           LEFT JOIN emergency_installments ei ON ei.id = mpe.installment_id
+           LEFT JOIN LATERAL (
+             SELECT MAX(e.ref_rate) AS rate,
+                    SUM(CASE WHEN lower(e.currency) = 'usd' AND e.method <> 'barter' THEN e.amount_value ELSE 0 END) AS usd_cash
+               FROM emergency_payment_entries e
+               JOIN emergency_result_costs c ON c.id = e.costs_id
+              WHERE c.open_task_id = o.source_id
+                AND e.installment_id IS NULL
+                AND e.entry_type = 'collection'
+                AND e.ref_rate IS NOT NULL
+           ) spot ON o.source_type IN ('periodic_maintenance', 'emergency_maintenance') AND o.kind = 'payment'
          ${displayWhere}
-         ORDER BY occurred_at ASC, id ASC`,
+         ORDER BY o.occurred_at ASC, o.id ASC`,
         params,
       ),
       pool.query(
@@ -1539,7 +1668,9 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
            COALESCE(SUM(CASE WHEN kind = 'charge' AND occurred_at > NOW() THEN amount_syp ELSE 0 END), 0) AS upcoming_total,
            GREATEST(COALESCE(SUM(CASE WHEN occurred_at < date_trunc('day', NOW())
                              THEN (CASE WHEN kind IN ('charge','refund') THEN amount_syp ELSE -amount_syp END)
-                             ELSE 0 END), 0), 0) AS overdue_amount
+                             ELSE 0 END), 0), 0) AS overdue_amount,
+           -- Everything still owed, future installments included («حسب إجمالي الدين»).
+           COALESCE(SUM(CASE WHEN kind IN ('charge','refund') THEN amount_syp ELSE -amount_syp END), 0) AS outstanding_total
          FROM financial_movements
          WHERE client_id = $1`,
         [clientId],
@@ -1553,8 +1684,12 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
         current_balance: Number(summary.current_balance),
         upcoming_total: Number(summary.upcoming_total),
         overdue_amount: Number(summary.overdue_amount),
+        outstanding_total: Number(summary.outstanding_total),
       },
-      entries: entriesResult.rows.map(row => ({
+      view: totalView ? 'total' : 'due',
+      entries: entriesResult.rows.map(row => {
+        const contractFx = contractLineFxReference(row);
+        return {
         id: row.id,
         entry_date: row.occurred_at,
         entry_type: row.source_type,
@@ -1562,13 +1697,25 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
         source_type: row.source_type,
         source_id: row.source_id,
         contract_id: row.contract_id,
-        description: row.description,
+        // The «دفعة مقدّمة» note is meaningless when the whole debt is booked upfront.
+        description: withStatementFxReference(totalView ? { ...row, advance_due_date: null } : row),
         reference_no: row.reference_no,
+        // Structured copy of the reference shown in the description (null when none recorded).
+        usd_amount: contractFx ? contractFx.usd
+          : row.fx_day_rate != null
+            ? Number(row.fx_usd_settled)
+            : row.fx_ref_usd != null ? Number(row.fx_ref_usd) : null,
+        exchange_rate: contractFx ? contractFx.rate
+          : row.fx_day_rate != null
+            ? Number(row.fx_day_rate)
+            : row.fx_ref_rate != null ? Number(row.fx_ref_rate) : null,
+        collected_syp: row.fx_collected_syp != null ? Number(row.fx_collected_syp) : null,
         debit_amount: Number(row.debit_amount),
         credit_amount: Number(row.credit_amount),
         running_balance: Number(row.running_balance),
         is_upcoming: row.is_upcoming === true,
-      })),
+        };
+      }),
     });
   } catch (err: any) {
     res.status(err.status || 500).json({ error: err.message });
@@ -1892,6 +2039,62 @@ async function loadClientOwnershipView(
   };
 }
 
+// GET /api/clients/:id/lifecycle — what happened with the client, derived from
+// the tables that hold each milestone. The tab has its own key (491); each
+// category inside still follows its own tab's permission.
+router.get('/:id/lifecycle', requirePermission('clients.lifecycle.view'), async (req, res) => {
+  try {
+    const authContext = getRequiredAuthContext(req);
+    const clientId = toPositiveInt(req.params.id as string);
+    if (clientId == null) return res.status(400).json({ error: 'معرّف الزبون غير صالح' });
+
+    const subject = await loadClientSubject(clientId);
+    if (!subject) return res.status(404).json({ error: 'الزبون غير موجود' });
+
+    const access = canViewClientLifecycle(authContext, subject);
+    if (!access.allowed) return forbidClientAccess(res, access.reason);
+
+    res.json(await listClientLifecycle(authContext, { id: clientId, branchId: subject.branchId }));
+  } catch (err) {
+    console.error('[clients] GET /:id/lifecycle error:', err);
+    res.status(500).json({ error: 'تعذّر تحميل دورة حياة الزبون' });
+  }
+});
+
+// GET /api/clients/:id/activity — the client's change timeline (migration 489)
+router.get('/:id/activity', requirePermission('clients.activity_log.view'), async (req, res) => {
+  try {
+    const authContext = getRequiredAuthContext(req);
+    const clientId = toPositiveInt(req.params.id as string);
+    if (clientId == null) return res.status(400).json({ error: 'معرّف الزبون غير صالح' });
+
+    const subject = await loadClientSubject(clientId);
+    if (!subject) return res.status(404).json({ error: 'الزبون غير موجود' });
+
+    const access = authorize(authContext, {
+      permission: 'clients.activity_log.view',
+      branchId: subject.branchId,
+    });
+    if (!access.allowed) return forbidClientAccess(res, access.reason);
+
+    const { rows } = await pool.query(
+      `SELECT l.id, l.event_type AS "eventType", l.field_key AS "fieldKey",
+              l.old_value AS "oldValue", l.new_value AS "newValue",
+              l.change_context AS "changeContext", l.reason, l.role, l.source,
+              l.created_at AS "createdAt", pb.name AS "performedByName"
+         FROM client_activity_log l
+         LEFT JOIN hr_users pb ON pb.id = l.performed_by
+        WHERE l.client_id = $1
+        ORDER BY l.created_at DESC, l.id DESC`,
+      [clientId],
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('[clients] GET /:id/activity error:', err);
+    res.status(500).json({ error: 'تعذّر تحميل سجل التغييرات' });
+  }
+});
+
 router.get('/:id/ownership', requirePermission('clients.ownership.view'), async (req, res) => {
   try {
     const authContext = getRequiredAuthContext(req);
@@ -2075,7 +2278,7 @@ router.post('/bulk-ownership', requirePermission('clients.assignment.manage'), a
     });
   }
 
-  const headerBranchId = resolveClientListBranchFilter(req);
+  const headerBranchId = readRequestedBranchId(req.header('x-branch-id'));
   let branchId = headerBranchId
     ?? (authContext.allowedBranchIds.length === 1 ? Number(authContext.allowedBranchIds[0]) : null);
   // Ticked rows carry their own branch (a GLOBAL viewer may be on «all
@@ -2095,8 +2298,9 @@ router.post('/bulk-ownership', requirePermission('clients.assignment.manage'), a
   }
   const access = canManageClientAssignments(authContext, branchId);
   if (!access.allowed) return forbidClientAccess(res, access.reason);
-  const listAccess = getClientListAccessPlan(authContext);
-  if (listAccess.scope === 'NONE') return forbidClientAccess(res, 'MISSING_PERMISSION');
+  // The bulk action works on exactly what the records table shows for this branch.
+  const view = resolveBranchView(authContext, 'clients.view_list', branchId);
+  if (!view.ok) return sendBranchViewRefusal(res, view);
   // A preview may run before the employee is picked (counts without the
   // «already owner» split); applying always needs one.
   if (userId == null && !dryRun) {
@@ -2115,7 +2319,7 @@ router.post('/bulk-ownership', requirePermission('clients.assignment.manage'), a
 
     // Same scope + filters as the records table, narrowed to the branch.
     const params: any[] = [];
-    const conditions = appendClientScopeConditions(authContext, branchId, listAccess.scope, params);
+    const conditions = appendClientScopeConditions(view, params);
     conditions.push('c.is_candidate = FALSE', 'c.deleted_at IS NULL');
     const conditionsBeforeFilters = conditions.length;
     if (clientIds != null) {
@@ -2916,6 +3120,11 @@ router.post('/', requirePermission('clients.create'), async (req, res) => {
       }
     }
 
+    // Labels the creation in the client activity log (489) and the ownership
+    // log (481) — set before the INSERT so the «created» line carries it.
+    await db.query(`SELECT set_config('app.change_context', $1, true)`, [
+      hasSourceCandidate ? 'candidate_converted' : 'client_created',
+    ]);
     const { rows: [inserted] } = await db.query(
       `INSERT INTO clients (
         first_name, father_name, last_name, nickname,
@@ -2954,9 +3163,6 @@ router.post('/', requirePermission('clients.create'), async (req, res) => {
       ],
     );
 
-    await db.query(`SELECT set_config('app.change_context', $1, true)`, [
-      hasSourceCandidate ? 'candidate_converted' : 'client_created',
-    ]);
     await insertClientAssignments(inserted.id, resolvedAssignees, authContext.userId, db);
     await db.query(
       `INSERT INTO client_rating_history (client_id, old_rating, new_rating, notes, changed_by, changed_at)
@@ -3113,7 +3319,9 @@ router.put('/:id', requirePermission('clients.edit', 'clients.contacts.edit'), a
       }
 
       const contacts = normalizeContactsForWrite(req.body?.contacts);
-      await pool.query('UPDATE clients SET contacts = $1 WHERE id = $2', [toJson(contacts, []), clientId]);
+      await runWithChangeContext({ changeContext: 'client_contacts_edit' }, () =>
+        pool.query('UPDATE clients SET contacts = $1 WHERE id = $2', [toJson(contacts, []), clientId]),
+      );
       const { rows } = await pool.query(`${CLIENT_SELECT} WHERE c.id = $1`, [clientId]);
       return res.json(mapClientRow(rows[0]));
     }
@@ -3125,14 +3333,20 @@ router.put('/:id', requirePermission('clients.edit', 'clients.contacts.edit'), a
 
     // Load existing client for comparison / audit
     const { rows: existingRows } = await pool.query(
-      'SELECT branch_id, candidate_status, is_active, occupation FROM clients WHERE id = $1',
+      'SELECT branch_id, candidate_status, is_active, occupation, referrer_type, referrer_name FROM clients WHERE id = $1',
       [clientId],
     );
     const existing = existingRows[0];
 
+    // A «شخصي» mediator is the user who brought the client in. Editing the
+    // client keeps that name; only switching the type to Personal in this edit
+    // attributes it to the editor.
+    const personalReferrerName = existing?.referrer_type === 'Personal'
+      ? (existing.referrer_name ?? '')
+      : (req.user?.name || '');
     const c = reconcileClientReferrers(enforcePersonalReferrer(
       normalizeClientPayload(req.body ?? {}),
-      { id: authContext.userId, name: req.user?.name || '' },
+      { id: authContext.userId, name: personalReferrerName },
     ));
     c.occupation = await resolveReferenceValueForWrite(pool, 'occupation', c.occupation, {
       currentValue: existing?.occupation ?? null,
@@ -3195,6 +3409,8 @@ router.put('/:id', requirePermission('clients.edit', 'clients.contacts.edit'), a
 
     await db.query('BEGIN');
     transactionStarted = true;
+    // Labels this edit in the client activity log (489).
+    await db.query(`SELECT set_config('app.change_context', 'client_edit', true)`);
 
     const lockedSubject = await loadClientSubject(clientId!, db, true);
     if (!lockedSubject) {
@@ -3316,73 +3532,101 @@ router.put('/:id', requirePermission('clients.edit', 'clients.contacts.edit'), a
  *       500:
  *         description: Server error
  */
+// Data that makes a client real: deleting it would leave that data attached to
+// a deleted record (a working app login, devices, money, people it referred…).
+// Checked together so the user sees every reason at once.
+const CLIENT_DELETE_BLOCKERS: Array<{ key: string; label: string; sql: string }> = [
+  { key: 'contracts', label: 'لديه عقود', sql: 'EXISTS (SELECT 1 FROM contracts x WHERE x.customer_id = c.id)' },
+  { key: 'visits', label: 'لديه سجل زيارات ميدانية', sql: 'EXISTS (SELECT 1 FROM field_visits x WHERE x.client_id = c.id)' },
+  { key: 'completed_tasks', label: 'لديه مهام مكتملة', sql: `EXISTS (SELECT 1 FROM open_tasks x WHERE x.client_id = c.id AND x.status = 'completed')` },
+  { key: 'devices', label: 'لديه أجهزة مسجلة', sql: 'EXISTS (SELECT 1 FROM installed_devices x WHERE x.customer_id = c.id)' },
+  { key: 'service_agreements', label: 'لديه اتفاقيات خدمة', sql: 'EXISTS (SELECT 1 FROM service_agreements x WHERE x.customer_id = c.id)' },
+  { key: 'money', label: 'لديه حركات مالية', sql: 'EXISTS (SELECT 1 FROM financial_movements x WHERE x.client_id = c.id)' },
+  { key: 'gifts', label: 'لديه هدايا', sql: 'EXISTS (SELECT 1 FROM gift_records x WHERE x.customer_id = c.id OR x.beneficiary_client_id = c.id)' },
+  { key: 'service_requests', label: 'لديه طلبات خدمة', sql: 'EXISTS (SELECT 1 FROM service_requests x WHERE c.id IN (x.requester_client_id, x.beneficiary_client_id, x.referrer_client_id))' },
+  { key: 'complaints', label: 'لديه شكاوى', sql: 'EXISTS (SELECT 1 FROM complaints x WHERE x.requester_client_id = c.id)' },
+  { key: 'app_account', label: 'لديه حساب فعّال على تطبيق الزبائن', sql: `EXISTS (SELECT 1 FROM app_accounts x WHERE x.linked_client_record_id = c.id AND x.deleted_at IS NULL AND x.status <> 'deleted')` },
+  {
+    key: 'mediator',
+    label: 'هو وسيط لزبائن آخرين',
+    sql: `(EXISTS (SELECT 1 FROM clients o WHERE o.referral_entity_id = c.id AND o.referrer_type = 'Client' AND o.deleted_at IS NULL)
+          OR EXISTS (SELECT 1 FROM client_referral_attributions x WHERE x.referrer_client_id = c.id))`,
+  },
+  { key: 'transfer_target', label: 'هو وجهة نقل جهاز في مهمة مفتوحة', sql: `EXISTS (SELECT 1 FROM open_tasks x WHERE x.target_client_id = c.id AND x.status NOT IN ('completed', 'cancelled'))` },
+];
+
 router.delete('/:id', requirePermission('clients.delete'), async (req, res) => {
+  const authContext = getRequiredAuthContext(req);
+  const clientId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   try {
-    const authContext = getRequiredAuthContext(req);
-    const clientId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const subject = await loadClientSubject(clientId!);
-    if (!subject) {
-      return res.status(404).json({ message: 'الزبون غير موجود' });
-    }
+    // One transaction: the guards, the cascade and the soft delete succeed or
+    // fail together. The change context labels the task and ownership logs.
+    const result = await runWithChangeContext({ changeContext: 'client_deleted' }, async () => {
+      const db = await pool.connect();
+      try {
+        await db.query('BEGIN');
+        const subject = await loadClientSubject(clientId!, db, true);
+        if (!subject) {
+          await db.query('ROLLBACK');
+          return { status: 404, body: { error: 'الزبون غير موجود' } };
+        }
+        const access = canDeleteClient(authContext, subject);
+        if (!access.allowed) {
+          await db.query('ROLLBACK');
+          return { forbidReason: access.reason ?? 'FORBIDDEN' };
+        }
 
-    const access = canDeleteClient(authContext, subject);
-    if (!access.allowed) {
-      return forbidClientAccess(res, access.reason);
-    }
+        const { rows: [check] } = await db.query(
+          `SELECT c.deleted_at IS NOT NULL AS "alreadyDeleted",
+                  ${CLIENT_DELETE_BLOCKERS.map(b => `${b.sql} AS "${b.key}"`).join(',\n                  ')}
+             FROM clients c
+            WHERE c.id = $1`,
+          [clientId],
+        );
+        if (check.alreadyDeleted) {
+          await db.query('ROLLBACK');
+          return { status: 404, body: { error: 'الزبون محذوف مسبقاً' } };
+        }
+        const blockers = CLIENT_DELETE_BLOCKERS.filter(b => check[b.key] === true);
+        if (blockers.length > 0) {
+          await db.query('ROLLBACK');
+          return {
+            status: 400,
+            body: {
+              error: `لا يمكن حذف الزبون لأنه: ${blockers.map(b => b.label).join('، ')}`,
+              code: 'CLIENT_DELETE_BLOCKED',
+              blockers: blockers.map(b => ({ key: b.key, label: b.label })),
+            },
+          };
+        }
 
-    // Guard: block if client has contracts
-    const { rows: contractRows } = await pool.query(
-      'SELECT 1 FROM contracts WHERE customer_id = $1 LIMIT 1',
-      [clientId],
-    );
-    if (contractRows.length > 0) {
-      return res.status(400).json({ error: 'لا يمكن حذف الزبون: لديه عقود مسجلة في النظام' });
-    }
-
-    // Guard: block if client has field visit history
-    const { rows: visitRows } = await pool.query(
-      'SELECT 1 FROM field_visits WHERE client_id = $1 LIMIT 1',
-      [clientId],
-    );
-    if (visitRows.length > 0) {
-      return res.status(400).json({ error: 'لا يمكن حذف الزبون: لديه سجل زيارات ميدانية' });
-    }
-
-    // Guard: block if client has any completed task results
-    const { rows: taskResultRows } = await pool.query(
-      `SELECT 1 FROM open_tasks ot
-       WHERE ot.client_id = $1 AND ot.status = 'completed' LIMIT 1`,
-      [clientId],
-    );
-    if (taskResultRows.length > 0) {
-      return res.status(400).json({ error: 'لا يمكن حذف الزبون: لديه مهام مكتملة في السجل' });
-    }
-
-    // Soft delete: cascade cancel open tasks, clean up assignments and appointments
-    await pool.query(
-      `UPDATE open_tasks SET status = 'cancelled', updated_at = NOW()
-       WHERE client_id = $1 AND status NOT IN ('completed', 'cancelled')`,
-      [clientId],
-    );
-    await runWithChangeContext({ changeContext: 'client_deleted' }, () =>
-      pool.query('DELETE FROM client_assignments WHERE client_id = $1', [clientId]),
-    );
-    await pool.query('DELETE FROM contact_targets WHERE target_type = $1 AND target_id = $2', ['client', clientId]);
-    // Plan 2026-06-10 Phase 2.5 — the UPDATE on telemarketing_appointments
-    // that used to live here was dead code (column `status` does not exist
-    // on that table; the query would error silently on production). Removed
-    // as part of the telemarketing_appointments retirement. The legacy table
-    // is being frozen in Phase 4, so no cascade is needed here anyway.
-    await pool.query(
-      `UPDATE clients
-       SET deleted_at = NOW(), deleted_by = $1, is_active = FALSE
-       WHERE id = $2`,
-      [authContext.userId, clientId],
-    );
-
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+        await db.query(
+          `UPDATE open_tasks SET status = 'cancelled', updated_at = NOW()
+           WHERE client_id = $1 AND status NOT IN ('completed', 'cancelled')`,
+          [clientId],
+        );
+        await db.query('DELETE FROM client_assignments WHERE client_id = $1', [clientId]);
+        await db.query('DELETE FROM contact_targets WHERE target_type = $1 AND target_id = $2', ['client', clientId]);
+        await db.query(
+          `UPDATE clients
+           SET deleted_at = NOW(), deleted_by = $1, is_active = FALSE
+           WHERE id = $2`,
+          [authContext.userId, clientId],
+        );
+        await db.query('COMMIT');
+        return { status: 200, body: { success: true } };
+      } catch (err) {
+        await db.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        db.release();
+      }
+    });
+    if ('forbidReason' in result) return forbidClientAccess(res, result.forbidReason);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error('[clients] DELETE /:id error:', err);
+    res.status(500).json({ error: 'تعذر حذف الزبون' });
   }
 });
 

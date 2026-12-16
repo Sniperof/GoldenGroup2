@@ -16,6 +16,9 @@
 // Saves are immediate per-action (matches ProblemsList.tsx UX in the
 // detail page). The wizard's own Save (action meta) stays unchanged.
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
+import { DERIVED_LABELS } from './result-phases/CostsForm';
+import { confirmDialog } from '../../lib/dialogs';
 import { useEffect, useState } from 'react';
 import { Plus, Wrench, CheckCircle2, Clock, XCircle, AlertCircle } from '../ui/icons';
 import { api } from '../../lib/api';
@@ -206,7 +209,7 @@ export default function EmergencyProblemsSection({
   }
 
   async function changeStatus(pid: number, toStatus: string) {
-    if (!confirm(`نَقل العطل إلى "${STATUS_LABELS[toStatus]}"؟`)) return;
+    if (!await confirmDialog(`نَقل العطل إلى "${STATUS_LABELS[toStatus]}"؟`)) return;
     setBusy(true);
     try {
       await api.serviceRequests.setProblemStatus(serviceRequestId, pid, { toStatus });
@@ -269,7 +272,7 @@ export default function EmergencyProblemsSection({
           )}
           {derivedOutcome && (
             <Badge size="sm">
-              المحصلة: <strong className="text-rose-700">{derivedOutcome.outcome}</strong>
+              المحصلة: <strong className="text-rose-700">{labelOf(DERIVED_LABELS, derivedOutcome.outcome)}</strong>
             </Badge>
           )}
           {!readOnly && (
@@ -460,7 +463,7 @@ export default function EmergencyProblemsSection({
                     {/* Saved no_resolve_reason badge */}
                     {(p.status === 'deferred' || p.status === 'unresolvable_field') && p.noResolveReason && (
                       <div className="mt-2 text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 inline-block">
-                        السَّبب: {NO_RESOLVE_REASON_LABEL[p.noResolveReason] ?? p.noResolveReason}
+                        السَّبب: {labelOf(NO_RESOLVE_REASON_LABEL, p.noResolveReason)}
                       </div>
                     )}
 
@@ -587,7 +590,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                   </td>
                   <td className="px-3 py-2 border-b border-slate-100 text-xs">
                     {(p.status === 'deferred' || p.status === 'unresolvable_field') && p.noResolveReason
-                      ? <span className="font-semibold text-amber-700">{NO_RESOLVE_REASON_LABEL[p.noResolveReason] ?? p.noResolveReason}</span>
+                      ? <span className="font-semibold text-amber-700">{labelOf(NO_RESOLVE_REASON_LABEL, p.noResolveReason)}</span>
                       : <span className="text-slate-300">—</span>}
                   </td>
                   <td className="px-3 py-2 border-b border-slate-100 text-center">

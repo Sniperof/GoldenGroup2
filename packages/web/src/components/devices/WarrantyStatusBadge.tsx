@@ -1,6 +1,7 @@
 // DEC-CT-05: warranty status enum (pending / active / cancelled / expired)
 // + cancellation_reason. The badge surfaces the reason on hover.
 
+import { labelOf } from '@golden-crm/shared';
 import type { WarrantyStatus, WarrantyCancellationReason } from '@golden-crm/shared';
 
 const STATUS_MAP: Record<WarrantyStatus, { cls: string; label: string }> = {
@@ -14,6 +15,7 @@ const REASON_LABEL: Record<WarrantyCancellationReason, string> = {
   contract_cancelled: 'سبب الإلغاء: تم إلغاء العقد قبل استيفاء الذمم.',
   device_retrieved:   'سبب الإلغاء: تم استرجاع الجهاز.',
   manual:             'سبب الإلغاء: إلغاء يدوي.',
+  result_reverted:    'سبب الإلغاء: تراجع عن نتيجة عرض الكفالة.',
 };
 
 interface Props {
@@ -31,7 +33,7 @@ export function WarrantyStatusBadge({ status, cancellationReason, endDate, class
       </span>
     );
   }
-  const m = STATUS_MAP[status as WarrantyStatus] ?? { cls: 'bg-slate-100 text-slate-600', label: status as string };
+  const m = STATUS_MAP[status as WarrantyStatus] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, status) };
   const reasonLabel = cancellationReason && REASON_LABEL[cancellationReason as WarrantyCancellationReason];
 
   // Compose tooltip — status + optional reason + optional end date.

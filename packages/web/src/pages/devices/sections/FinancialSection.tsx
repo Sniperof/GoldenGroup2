@@ -7,6 +7,7 @@
 //   3. payment entries table (collection vs refund)
 // And a link to the customer-wide statement (DEC-CT-10).
 
+import { labelOf } from '@golden-crm/shared';
 import { Link } from 'react-router-dom';
 import { ListChecks, Receipt } from '../../../components/ui/icons';
 import { SectionShell } from './SectionShell';
@@ -48,6 +49,8 @@ export function FinancialSection({ contract, customerId }: Props) {
   const totalPaid = installments.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
   const totalRemaining = installments.reduce((s, i) => s + Number(i.remainingBalance || 0), 0);
 
+  const hasUsd = installments.some((i) => i.amountUsd != null);
+
   // Columns mirror the original raw tables 1:1 (design-only migration to <SmartTable>).
   const installmentColumns: ColumnDef<any>[] = [
     { key: 'installmentNumber', label: '#', render: i => <span className="font-mono text-sm text-slate-500">{i.installmentNumber}</span> },
@@ -55,10 +58,25 @@ export function FinancialSection({ contract, customerId }: Props) {
     { key: 'amountSyp', label: 'المبلغ', render: i => <span className="text-sm text-slate-700">{money(i.amountSyp)} ل.س</span> },
     { key: 'paidAmount', label: 'المسدّد', render: i => <span className="text-sm text-emerald-700">{money(i.paidAmount)} ل.س</span> },
     { key: 'remainingBalance', label: 'المتبقي', render: i => <span className="text-sm text-rose-700">{money(i.remainingBalance)} ل.س</span> },
+    // USD link (migr 493): fixed USD per installment + today's due on the remaining USD.
+    ...(hasUsd ? [
+      {
+        key: 'amountUsd', label: 'بالدولار',
+        render: (i: any) => i.amountUsd != null
+          ? <span className="text-sm text-blue-700" dir="ltr">${Number(i.amountUsd).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+          : <span className="text-sm text-slate-300">—</span>,
+      },
+      {
+        key: 'usdDue', label: 'المستحق اليوم',
+        render: (i: any) => i.usdDue && Number(i.remainingBalance) > 0
+          ? <span className="text-sm font-bold text-blue-800">{i.usdDue.dueTodaySyp != null ? `${money(i.usdDue.dueTodaySyp)} ل.س` : 'لا سعر صرف'}</span>
+          : <span className="text-sm text-slate-300">—</span>,
+      },
+    ] as ColumnDef<any>[] : []),
     {
       key: 'status', label: 'الحالة',
       render: i => {
-        const st = INSTALLMENT_STATUS_LABEL[i.status] ?? { cls: 'bg-slate-100 text-slate-600', label: i.status };
+        const st = INSTALLMENT_STATUS_LABEL[i.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, i.status) };
         return <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${st.cls}`}>{st.label}</span>;
       },
     },

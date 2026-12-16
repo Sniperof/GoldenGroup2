@@ -1,24 +1,41 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { requirePermission } from '../middleware/permission.js';
-import { getPlanningMarketingTargets, getAssignedLeadsForTeam } from '../services/planningMarketingTargets.js';
+import { getPlanningMarketingTargets, getAssignedLeadsForTeam, resolveTeamStationOrder, resolveTeamZoneIds } from '../services/planningMarketingTargets.js';
+import { persistOpenTaskSnapshots } from './openTasks.js';
+import {
+  CURRENT_LOCATION_GEO_SQL,
+  FINISHED_VISIT_STATUSES_SQL,
+  loadCurrentClientLocations,
+  loadCurrentTaskLocations,
+} from '../services/currentTaskLocation.js';
+import { loadOpenPeriodicTaskStates, PERIODIC_TRACKING_PERMISSION } from '../services/periodicCommitmentLabels.js';
 import {
   getCurrentEmployeeId,
   getSystemRoleName,
   loadDaySchedule,
+  type TeamSlot,
   getTeamFromSchedule,
-  getTeamTelemarketerAccessEmployeeIds,
   isEmployeeSupervisorInTeam,
+  isEmployeeTelemarketerInTeam,
   canAccessTaskList,
   canGenerateForTeam,
   BRANCH_LEVEL_ACCESS_ROLES,
 } from '../services/telemarketingScope.js';
 import {
-  CLOSES_TARGET_OUTCOMES,
+  EMERGENCY_TEAM_TYPE,
+  STANDARD_TEAM_TYPE,
+  TEAM_KEY_PATTERN,
+  findTeam,
+  legacyRoleView,
+  teamDisplayLabel,
+} from '../services/daySchedule.js';
+import {
   evaluateDeviceTaskEligibility,
   normaliseOutcomeCode,
+  taskCreatePermissionKey,
   taskRequiresInstalledDevice,
-  TelemarketingOutcomeCode,
+  taskTypeLabel,
 } from '@golden-crm/shared';
 import {
   buildCustomerOwnershipSelectColumns,
@@ -41,7 +58,19 @@ import {
   markPlanningDayCycleActive,
   PlanningDayCycleError,
 } from '../services/planningDayCycle.js';
-import { buildPlanningTaskAvailablePredicate } from '../services/planningContactTargetScope.js';
+import {
+  buildPlanningTaskAvailablePredicate,
+  refreshContactTargetVisitType,
+} from '../services/planningContactTargetScope.js';
+import { syncContactTargetSiblingItems } from '../services/taskListItemSync.js';
+import {
+  recordTaskRefusal,
+  REFUSAL_DEFERRAL_DEFAULT_DAYS,
+  REFUSAL_DEFERRAL_SETTING,
+  TaskRefusalError,
+} from '../services/telemarketingRefusal.js';
+import { CallOutcomeError, recordTelemarketingCall } from '../services/telemarketingCallOutcome.js';
+import { OpenTaskCancellationError } from '../services/openTaskCancellation.js';
 import {
   isTelemarketingServiceRequestTaskType,
   TELEMARKETING_SERVICE_REQUEST_TASK_TYPES,
@@ -136,12 +165,6 @@ async function clientHasDeviceDemoTask(clientId: number): Promise<boolean> {
   return rows.length > 0;
 }
 
-// DEC-005 D29: outcomes that auto-activate cooldown on the client. After
-// DEC-006 D39 the 4 "not interested" variants are unified into not_interested.
-const AUTO_COOLDOWN_OUTCOMES = new Set<TelemarketingOutcomeCode>([
-  'not_interested',
-]);
-
 const router = Router();
 
 function getBranchId(req: any): number | null {
@@ -177,6 +200,10 @@ function getLeadGeoUnitId(lead: any): number | null {
 }
 
 type MarketingVisitTeamSnapshot = {
+  teamType?: string;
+  leadEmployeeId?: number | null;
+  fieldEmployeeIds?: number[];
+  members?: Record<string, number[]>;
   supervisorEmployeeId?: number | null;
   technicianEmployeeId?: number | null;
   traineeEmployeeId?: number | null;
@@ -184,7 +211,7 @@ type MarketingVisitTeamSnapshot = {
 };
 
 function getTeamSnapshotForVisit(
-  schedule: { teams: any[]; solos: any[] } | null,
+  schedule: { teams: TeamSlot[] } | null,
   teamKey: string,
 ): {
   supervisorEmployeeId: number | null;
@@ -192,7 +219,8 @@ function getTeamSnapshotForVisit(
   traineeEmployeeId: number | null;
   teamSnapshot: MarketingVisitTeamSnapshot | null;
 } {
-  if (!schedule) {
+  const team = schedule ? findTeam(schedule.teams, teamKey) : null;
+  if (!team) {
     return {
       supervisorEmployeeId: null,
       technicianEmployeeId: null,
@@ -201,66 +229,23 @@ function getTeamSnapshotForVisit(
     };
   }
 
-  const teamMatch = teamKey.match(/^team_(\d+)$/);
-  if (teamMatch) {
-    const index = Number(teamMatch[1]);
-    const team = schedule.teams[index];
-    if (!team) {
-      return {
-        supervisorEmployeeId: null,
-        technicianEmployeeId: null,
-        traineeEmployeeId: null,
-        teamSnapshot: null,
-      };
-    }
-
-    return {
-      supervisorEmployeeId: Number.isInteger(team.supervisor) ? team.supervisor : null,
-      technicianEmployeeId: Number.isInteger(team.technician) ? team.technician : null,
-      traineeEmployeeId: Number.isInteger(team.trainee) ? team.trainee : null,
-      teamSnapshot: {
-        supervisorEmployeeId: Number.isInteger(team.supervisor) ? team.supervisor : null,
-        technicianEmployeeId: Number.isInteger(team.technician) ? team.technician : null,
-        traineeEmployeeId: Number.isInteger(team.trainee) ? team.trainee : null,
-        telemarketerEmployeeIds: Array.isArray(team.telemarketers)
-          ? team.telemarketers.filter((value: any) => Number.isInteger(value))
-          : [],
-      },
-    };
-  }
-
-  const soloMatch = teamKey.match(/^solo_(\d+)$/);
-  if (soloMatch) {
-    const index = Number(soloMatch[1]);
-    const solo = schedule.solos[index];
-    if (!solo) {
-      return {
-        supervisorEmployeeId: null,
-        technicianEmployeeId: null,
-        traineeEmployeeId: null,
-        teamSnapshot: null,
-      };
-    }
-
-    return {
-      supervisorEmployeeId: null,
-      technicianEmployeeId: Number.isInteger(solo.technician) ? solo.technician : null,
-      traineeEmployeeId: Number.isInteger(solo.trainee) ? solo.trainee : null,
-      teamSnapshot: {
-        technicianEmployeeId: Number.isInteger(solo.technician) ? solo.technician : null,
-        traineeEmployeeId: Number.isInteger(solo.trainee) ? solo.trainee : null,
-        telemarketerEmployeeIds: Array.isArray(solo.telemarketers)
-          ? solo.telemarketers.filter((v: any) => Number.isInteger(v))
-          : [],
-      },
-    };
-  }
-
+  // Legacy role fields stay for the readers of team_snapshot; the typed
+  // fields (DEC-026) carry the full team.
+  const roles = legacyRoleView(team);
   return {
-    supervisorEmployeeId: null,
-    technicianEmployeeId: null,
-    traineeEmployeeId: null,
-    teamSnapshot: null,
+    supervisorEmployeeId: roles.supervisor,
+    technicianEmployeeId: roles.technician,
+    traineeEmployeeId: roles.trainee,
+    teamSnapshot: {
+      teamType: team.teamType,
+      leadEmployeeId: team.leadEmployeeId,
+      fieldEmployeeIds: team.fieldEmployeeIds,
+      members: team.members,
+      supervisorEmployeeId: roles.supervisor,
+      technicianEmployeeId: roles.technician,
+      traineeEmployeeId: roles.trainee,
+      telemarketerEmployeeIds: roles.telemarketers,
+    },
   };
 }
 
@@ -285,7 +270,10 @@ async function resolveOrCreateContactTarget(
     ? lead.contactTargetVisitType
     : 'marketing';
 
-  try {
+  // No try/catch: this runs inside the generation transaction. A swallowed SQL
+  // error would leave it aborted and fail generation later with an unrelated
+  // message, so the real error propagates.
+  {
     const { rows } = await client.query(
       `
       INSERT INTO contact_targets (
@@ -299,7 +287,8 @@ async function resolveOrCreateContactTarget(
       DO UPDATE SET
         supervisor_hr_user_id = EXCLUDED.supervisor_hr_user_id,
         zone_id = EXCLUDED.zone_id,
-        visit_type = EXCLUDED.visit_type,
+        -- visit_type is derived from ALL linked tasks after linking
+        -- (refreshContactTargetVisitType), never overwritten by the last lead.
         source_id = EXCLUDED.source_id,
         team_key = EXCLUDED.team_key,
         updated_at = NOW()
@@ -333,27 +322,10 @@ async function resolveOrCreateContactTarget(
       `,
       [branchId, entityId, supervisorHrUserId || null, geoUnitId, visitType, date, teamKey],
     );
+    // No row = the grain is held by another team / already committed (guard
+    // above), reported by the caller as a skip.
     return rows[0]?.id ?? null;
-  } catch {
-    return null;
   }
-}
-
-async function resolveContactTargetFromItem(
-  db: any,
-  taskListId: string | undefined,
-  taskListItemId: string | undefined,
-): Promise<number | null> {
-  if (!taskListId || !taskListItemId) return null;
-
-  const { rows } = await db.query(
-    `SELECT contact_target_id FROM telemarketing_task_list_items WHERE task_list_id = $1 AND id = $2`,
-    [taskListId, taskListItemId],
-  );
-
-  const ctId = rows[0]?.contact_target_id;
-  if (ctId != null) return ctId;
-  return null;
 }
 
 async function loadTaskListItem(
@@ -730,21 +702,76 @@ const mapTaskListRows = (rows: any[]) => {
   return Array.from(taskLists.values());
 };
 
+// The workspace queue sorts by «ترتيب نطاق العمل»: the team's stations in the
+// order the planner saved (station_order, DEC-035 D1) — the same order contact
+// preparation sorts by. [] when the day has no route.
+const withStationOrder = (taskLists: any[]) => Promise.all(taskLists.map(async list => ({
+  ...list,
+  stationOrder: await resolveTeamStationOrder(String(list.date).slice(0, 10), list.teamKey),
+})));
+
+// Client-address decision 1 (2026-12-10): each item carries where the team goes
+// NOW (client's current address / device installation), beside the saved
+// station it was generated at. The card shows the current one and keeps its
+// place in the route by the saved one.
+async function withCurrentLocation(taskLists: any[]) {
+  const items = taskLists.flatMap(list => list.items);
+  const taskIds = items.filter((item: any) => item.openTaskId != null).map((item: any) => Number(item.openTaskId));
+  const clientIds = items
+    .filter((item: any) => item.openTaskId == null && item.entityType === 'client')
+    .map((item: any) => Number(item.entityId));
+  const [byTask, byClient] = await Promise.all([
+    loadCurrentTaskLocations(taskIds),
+    loadCurrentClientLocations(clientIds),
+  ]);
+  return taskLists.map(list => ({
+    ...list,
+    items: list.items.map((item: any) => {
+      const current = item.openTaskId != null
+        ? byTask.get(Number(item.openTaskId))
+        : item.entityType === 'client' ? byClient.get(Number(item.entityId)) : undefined;
+      return {
+        ...item,
+        currentGeoUnitId: current?.geoUnitId ?? null,
+        currentAddressText: current?.addressText ?? null,
+      };
+    }),
+  }));
+}
+
+// DEC-031 (D9): each item's open periodic task carries its live commitment state,
+// for the workspace filter — only for a holder of the tracking permission on the branch.
+async function withPeriodicCommitment(taskLists: any[], authContext: any, branchId: number | null) {
+  if (!authContext || !authorize(authContext, { permission: PERIODIC_TRACKING_PERMISSION, branchId }).allowed) {
+    return taskLists;
+  }
+  const periodicIds = taskLists.flatMap(list => list.items
+    .filter((item: any) => item.openTaskType === 'periodic_maintenance' && item.openTaskId != null)
+    .map((item: any) => Number(item.openTaskId)));
+  if (periodicIds.length === 0) return taskLists;
+  const states = await loadOpenPeriodicTaskStates(periodicIds);
+  return taskLists.map(list => ({
+    ...list,
+    items: list.items.map((item: any) => ({
+      ...item,
+      periodicCommitmentState: item.openTaskId != null ? states.get(Number(item.openTaskId)) ?? null : null,
+    })),
+  }));
+}
+
 async function buildAvailableTeamOptions(date: string | undefined, taskListRows: any[]) {
   const teamKeys = Array.from(new Set(
     taskListRows
       .map(row => String(row.teamKey ?? ''))
-      .filter(key => /^(team|solo)_\d+$/.test(key)),
+      .filter(key => TEAM_KEY_PATTERN.test(key)),
   ));
   if (teamKeys.length === 0) return [];
 
   const schedule = date ? await loadDaySchedule(date) : null;
-  const leadIds = teamKeys.map(key => {
-    const teamMatch = key.match(/^team_(\d+)$/);
-    if (teamMatch) return Number(schedule?.teams?.[Number(teamMatch[1])]?.supervisor) || null;
-    const soloMatch = key.match(/^solo_(\d+)$/);
-    return soloMatch ? Number(schedule?.solos?.[Number(soloMatch[1])]?.technician) || null : null;
-  }).filter((id): id is number => Number.isInteger(id) && id > 0);
+  const teams = new Map(teamKeys.map(key => [key, schedule ? findTeam(schedule.teams, key) : null]));
+  const leadIds = [...teams.values()]
+    .map(team => team?.leadEmployeeId ?? null)
+    .filter((id): id is number => id != null);
 
   const nameByEmployee = new Map<number, string>();
   if (leadIds.length > 0) {
@@ -756,26 +783,15 @@ async function buildAvailableTeamOptions(date: string | undefined, taskListRows:
   }
 
   return teamKeys.map(key => {
-    const teamMatch = key.match(/^team_(\d+)$/);
-    if (teamMatch) {
-      const index = Number(teamMatch[1]);
-      const team = schedule?.teams?.[index];
-      const supervisorName = nameByEmployee.get(Number(team?.supervisor));
-      return {
-        key,
-        label: supervisorName ? `فريق ${supervisorName}` : `فريق #${index + 1}`,
-        type: 'team' as const,
-        count: Array.isArray(team?.telemarketers) ? team.telemarketers.length : 0,
-      };
-    }
-    const index = Number(key.match(/^solo_(\d+)$/)?.[1] ?? 0);
-    const solo = schedule?.solos?.[index];
-    const technicianName = nameByEmployee.get(Number(solo?.technician));
+    const team = teams.get(key) ?? null;
+    const teamType = team?.teamType ?? (key.startsWith('solo_') ? EMERGENCY_TEAM_TYPE : STANDARD_TEAM_TYPE);
+    const leadName = team?.leadEmployeeId != null ? nameByEmployee.get(team.leadEmployeeId) : null;
+    const emergency = teamType === EMERGENCY_TEAM_TYPE;
     return {
       key,
-      label: technicianName ? `طوارئ: ${technicianName}` : `فريق طوارئ #${index + 1}`,
-      type: 'solo' as const,
-      count: 1,
+      label: teamDisplayLabel({ key, teamType }, leadName, team?.type?.name),
+      type: emergency ? 'solo' as const : 'team' as const,
+      count: emergency ? 1 : (team?.callerEmployeeIds.length ?? 0),
     };
   });
 }
@@ -904,6 +920,11 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
   // Determine accessible team keys for telemarketer scope
   const authContext = req.authContext;
   let accessibleTeamKeys: string[] | null = null; // null means all (admin/global)
+  // A team-scoped user's team keys come from ONE day's schedule. Team keys are
+  // reused every day, so every date-bound read below is pinned to that day:
+  // without it, holding team_1 today would expose every day's team_1 lists,
+  // appointments and call logs.
+  let scopeDate: string | null = null;
 
   if (!isSuperAdminOrGlobal(req)) {
     // Check system role (from roles.name) for ADMIN / BRANCH_MANAGER
@@ -922,13 +943,14 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
           const d = new Date();
           return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         })();
+        scopeDate = dateToCheck;
         const schedule = await loadDaySchedule(dateToCheck);
         if (schedule) {
-          for (let i = 0; i < schedule.teams.length; i++) {
-            const team = schedule.teams[i];
-            const accessIds = await getTeamTelemarketerAccessEmployeeIds(team, branchId);
-            if (isEmployeeSupervisorInTeam(employeeId, team) || accessIds.includes(employeeId)) {
-              accessibleTeamKeys.push(`team_${i}`);
+          // Only the teams the user leads or calls for; a team with no caller
+          // opens to nobody else (F15).
+          for (const team of schedule.teams) {
+            if (isEmployeeSupervisorInTeam(employeeId, team) || isEmployeeTelemarketerInTeam(employeeId, team)) {
+              accessibleTeamKeys.push(team.key);
             }
           }
         }
@@ -937,6 +959,8 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       }
     }
   }
+
+  const effectiveDate = dateParam || scopeDate || undefined;
 
   // Build task list query with branch filter
   const taskListParams: any[] = [];
@@ -960,10 +984,10 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
     taskListParams.push(...accessibleTeamKeys);
   }
 
-  if (dateParam) {
+  if (effectiveDate) {
     taskListWhere += taskListWhere ? ' AND' : ' WHERE';
     taskListWhere += ` tl.date = $${paramIdx}`;
-    taskListParams.push(dateParam);
+    taskListParams.push(effectiveDate);
     paramIdx++;
   }
 
@@ -1030,7 +1054,12 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
     `,
     taskListParams,
   );
-  const availableTeams = await buildAvailableTeamOptions(dateParam, taskListRes.rows);
+  const taskLists = await withPeriodicCommitment(
+    await withCurrentLocation(await withStationOrder(mapTaskListRows(taskListRes.rows))),
+    authContext,
+    branchId,
+  );
+  const availableTeams = await buildAvailableTeamOptions(effectiveDate, taskListRes.rows);
 
   // Filter appointments by branch and accessible teams
   // Plan 2026-06-10 Phase 2.4 — legacy telemarketing_appointments query
@@ -1049,9 +1078,9 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
     fieldVisitAppointmentParams.push(branchId);
   }
 
-  if (dateParam) {
+  if (effectiveDate) {
     fieldVisitAppointmentWhere.push(`fv.scheduled_date = $${fvParamIdx++}`);
-    fieldVisitAppointmentParams.push(dateParam);
+    fieldVisitAppointmentParams.push(effectiveDate);
   }
 
   const appointmentTeamKeySql = `COALESCE(fv.team_snapshot->>'teamKey', ct.team_key, tl_origin.team_key)`;
@@ -1074,26 +1103,56 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
         'client' AS "entityType",
         fv.client_id AS "entityId",
         COALESCE(fv.customer_snapshot->>'name', c.name, '') AS "customerName",
-        COALESCE(
-          NULLIF(fv.customer_snapshot->>'addressText', ''),
-          NULLIF(fv.customer_snapshot->'address'->>'detailedAddress', ''),
-          CASE
-            WHEN jsonb_typeof(fv.customer_snapshot->'address') = 'string'
-              THEN NULLIF(fv.customer_snapshot->>'address', '')
-            ELSE NULL
-          END,
-          MAX(NULLIF(inst_source.installation_address_text, '')),
-          NULLIF(c.detailed_address, ''),
-          NULLIF(c.referral_address_text, ''),
-          ''
-        ) AS "customerAddress",
+        -- Client-address decisions 3 and 5 (2026-12-10): an open visit shows
+        -- where the team goes now (device installation, else the client's
+        -- current address); a finished visit keeps the address saved at booking.
+        CASE WHEN fv.status IN (${FINISHED_VISIT_STATUSES_SQL}) THEN
+          COALESCE(
+            NULLIF(fv.customer_snapshot->>'addressText', ''),
+            NULLIF(fv.customer_snapshot->'address'->>'detailedAddress', ''),
+            CASE
+              WHEN jsonb_typeof(fv.customer_snapshot->'address') = 'string'
+                THEN NULLIF(fv.customer_snapshot->>'address', '')
+              ELSE NULL
+            END,
+            MAX(NULLIF(inst_source.installation_address_text, '')),
+            NULLIF(c.detailed_address, ''),
+            NULLIF(c.referral_address_text, ''),
+            ''
+          )
+        ELSE
+          COALESCE(
+            MAX(NULLIF(inst_source.installation_address_text, '')),
+            NULLIF(c.detailed_address, ''),
+            NULLIF(fv.customer_snapshot->>'addressText', ''),
+            NULLIF(fv.customer_snapshot->'address'->>'detailedAddress', ''),
+            CASE
+              WHEN jsonb_typeof(fv.customer_snapshot->'address') = 'string'
+                THEN NULLIF(fv.customer_snapshot->>'address', '')
+              ELSE NULL
+            END,
+            NULLIF(c.referral_address_text, ''),
+            ''
+          )
+        END AS "customerAddress",
         COALESCE(fv.customer_snapshot->>'mobile', c.mobile, '') AS "customerMobile",
-        COALESCE(
-          ct.work_location_geo_unit_id,
-          MAX(inst_source.installation_geo_unit_id),
-          c.neighborhood,
-          c.district
-        ) AS "workLocationGeoUnitId",
+        CASE WHEN fv.status IN (${FINISHED_VISIT_STATUSES_SQL}) THEN
+          COALESCE(
+            ct.work_location_geo_unit_id,
+            MAX(inst_source.installation_geo_unit_id),
+            c.neighborhood,
+            c.district
+          )
+        ELSE
+          COALESCE(
+            MAX(inst_source.installation_geo_unit_id),
+            c.neighborhood,
+            c.district,
+            ct.work_location_geo_unit_id
+          )
+        END AS "workLocationGeoUnitId",
+        ct.work_location_geo_unit_id AS "savedWorkLocationGeoUnitId",
+        (fv.status IN (${FINISHED_VISIT_STATUSES_SQL})) AS "visitFinished",
         ${appointmentTeamKeySql} AS "teamKey",
         fv.scheduled_date::text AS date,
         substring(COALESCE(fv.scheduled_time, '') from 1 for 5) AS "timeSlot",
@@ -1169,14 +1228,33 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       workLocationPaths.set(Number(row.requestedId), path);
     });
   }
+  // Decision 3: an open visit whose current place left the team's route for
+  // its day carries outsideRoute, shown as «تغيّر العنوان — خارج مسار الفريق».
+  const routeZonesByTeamDay = new Map<string, number[]>();
+  for (const row of fieldVisitAppointmentsRes.rows) {
+    if (row.visitFinished || !row.teamKey || !row.date) continue;
+    const key = `${row.date}|${row.teamKey}`;
+    if (!routeZonesByTeamDay.has(key)) {
+      routeZonesByTeamDay.set(key, await resolveTeamZoneIds(String(row.date).slice(0, 10), row.teamKey));
+    }
+  }
   const appointmentRows = fieldVisitAppointmentsRes.rows.map((row: any) => {
     const geoUnitId = Number(row.workLocationGeoUnitId);
     const path = Number.isInteger(geoUnitId) ? workLocationPaths.get(geoUnitId) ?? [] : [];
+    const routeZones = routeZonesByTeamDay.get(`${row.date}|${row.teamKey}`) ?? [];
+    const savedId = row.savedWorkLocationGeoUnitId != null ? Number(row.savedWorkLocationGeoUnitId) : null;
+    const outsideRoute = !row.visitFinished
+      && Number.isInteger(geoUnitId)
+      && geoUnitId !== savedId
+      && routeZones.length > 0
+      && !routeZones.includes(geoUnitId);
+    const { savedWorkLocationGeoUnitId: _saved, visitFinished: _finished, ...rest } = row;
     return {
-      ...row,
+      ...rest,
       workLocationGeoUnitId: Number.isInteger(geoUnitId) ? geoUnitId : null,
       workLocationName: path[path.length - 1] ?? null,
       workLocationPath: path,
+      outsideRoute,
     };
   });
 
@@ -1187,12 +1265,12 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
   let callLogWhere = '';
   let clParamIdx = 1;
 
-  if (dateParam) {
+  if (effectiveDate) {
     // Scope call logs to task lists that belong to the selected date
     // This avoids returning logs from other dates that share the same branch/team_key
     const dateTaskListRes = await pool.query(
       `SELECT id FROM telemarketing_task_lists WHERE date = $1 AND branch_id = $2`,
-      [dateParam, branchId],
+      [effectiveDate, branchId],
     );
     const dateTaskListIds = dateTaskListRes.rows.map((r: any) => r.id);
 
@@ -1200,13 +1278,13 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       // Further filter by accessible team keys
       const accessibleTaskListRes = await pool.query(
         `SELECT id FROM telemarketing_task_lists WHERE date = $1 AND branch_id = $2 AND team_key = ANY($3::varchar[])`,
-        [dateParam, branchId, accessibleTeamKeys],
+        [effectiveDate, branchId, accessibleTeamKeys],
       );
       const accessibleIds = accessibleTaskListRes.rows.map((r: any) => r.id);
       if (accessibleIds.length === 0) {
         // No accessible task lists for this date — return no call logs
         return res.json({
-          taskLists: mapTaskListRows(taskListRes.rows),
+          taskLists,
           appointments: appointmentRows,
           callLogs: [],
           availableTeams,
@@ -1218,7 +1296,7 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
       // Admin/branch manager scope — all task lists for this branch+date
       if (dateTaskListIds.length === 0) {
         return res.json({
-          taskLists: mapTaskListRows(taskListRes.rows),
+          taskLists,
           appointments: appointmentRows,
           callLogs: [],
           availableTeams,
@@ -1267,7 +1345,7 @@ router.get('/snapshot', requirePermission('telemarketing.lists.view', 'telemarke
   );
 
   res.json({
-    taskLists: mapTaskListRows(taskListRes.rows),
+    taskLists,
     appointments: appointmentRows,
     callLogs: callLogsRes.rows,
     availableTeams,
@@ -1323,142 +1401,42 @@ router.get(
   },
 );
 
-// LEGACY endpoint — kept for backwards compatibility only.
-// WARNING: this endpoint deletes and re-inserts all items unconditionally,
-// which destroys existing call_outcome and status data. It must not be used
-// by any new code path. It will be removed once all callers migrate to
-// generate-from-plan. contact_target_id is explicitly set to NULL because
-// legacy upsert has no way to resolve contact targets.
-/**
- * @swagger
- * /api/telemarketing/task-lists/upsert:
- *   post:
- *     tags: [Telemarketing]
- *     summary: Upsert a telemarketing task list (Legacy)
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               id:
- *                 type: string
- *               teamKey:
- *                 type: string
- *               date:
- *                 type: string
- *               createdAt:
- *                 type: string
- *               items:
- *                 type: array
- *                 items:
- *                   type: object
- *     responses:
- *       200:
- *         description: Success
- *       400:
- *         description: Bad Request
- *       401:
- *         description: Unauthorized
- *       403:
- *         description: Forbidden
- *       500:
- *         description: Internal Server Error
- */
-router.post('/task-lists/upsert', requirePermission('telemarketing.lists.generate'), async (req, res) => {
-  const { id, teamKey, date, createdAt, items } = req.body;
-  const branchId = getBranchId(req);
+// The clients of one contact list, for the workspace cards and details panel.
+// Same contextual access as client-details above (the list's own access check,
+// the list's branch, the device_demo scope), but one query for the whole list,
+// so the workspace never loads the branch's full client roster.
+router.get(
+  '/task-lists/:taskListId/clients',
+  requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'),
+  async (req, res) => {
+    try {
+      const taskListId = String(req.params.taskListId);
+      const taskList = await verifyTaskListAccess(req, res, taskListId, { allowClosed: true });
+      if (!taskList) return;
 
-  // Scope: require branch context; deny telemarketers from upserting
-  if (branchId == null) {
-    return res.status(400).json({ error: 'Branch context is required' });
-  }
-
-  const generateCheck = await canGenerateForTeam(req.authContext, date, teamKey);
-  if (!generateCheck.allowed) {
-    return res.status(403).json({ error: generateCheck.reason || 'Not authorized' });
-  }
-
-  const client = await pool.connect();
-
-  try {
-    await client.query('BEGIN');
-    await lockPlanningDayMutation(client, branchId, date);
-    await assertPlanningDayCycleWritable(client, branchId, date, teamKey);
-
-    const existing = await client.query(
-      `SELECT id FROM telemarketing_task_lists WHERE team_key = $1 AND date = $2 LIMIT 1`,
-      [teamKey, date],
-    );
-
-    const finalTaskListId = existing.rows[0]?.id || id;
-
-    if (existing.rows[0]) {
-      await client.query(
-        `UPDATE telemarketing_task_lists SET created_at = $1 WHERE id = $2`,
-        [createdAt || new Date().toISOString(), finalTaskListId],
+      const deviceDemoOnly = getTelemarketingTaskTypeScope(req.authContext) === 'device_demo';
+      const { rows } = await pool.query(
+        `${CLIENT_SELECT}
+          WHERE c.branch_id = $2
+            AND c.id IN (
+              SELECT item.entity_id
+                FROM telemarketing_task_list_items item
+                ${deviceDemoOnly
+                  ? `JOIN open_tasks task ON task.id = item.open_task_id AND task.task_type = 'device_demo'`
+                  : ''}
+               WHERE item.task_list_id = $1
+                 AND item.entity_type = 'client'
+            )
+          ORDER BY c.id`,
+        [taskListId, taskList.branch_id],
       );
-    } else {
-      await client.query(
-        `
-          INSERT INTO telemarketing_task_lists (id, team_key, date, created_at, branch_id)
-          VALUES ($1,$2,$3,$4,$5)
-        `,
-        [finalTaskListId, teamKey, date, createdAt || new Date().toISOString(), branchId],
-      );
+      return res.json(rows.map(mapClientRow));
+    } catch (error: any) {
+      console.error('[telemarketing] contact list clients failed:', error);
+      return res.status(500).json({ error: error?.message ?? 'تعذر تحميل زبائن قائمة الاتصال' });
     }
-
-    await client.query('DELETE FROM telemarketing_task_list_items WHERE task_list_id = $1', [finalTaskListId]);
-
-    for (const item of items || []) {
-      await client.query(
-        `
-          INSERT INTO telemarketing_task_list_items (
-            id, task_list_id, entity_type, entity_id, name, mobile, contact_number,
-            contact_label, address_text, geo_unit_id, status, call_outcome, contact_target_id
-          )
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL)
-        `,
-        [
-          item.id,
-          finalTaskListId,
-          item.entityType,
-          item.entityId,
-          item.name,
-          item.mobile,
-          item.contactNumber || null,
-          item.contactLabel || null,
-          item.addressText || null,
-          item.geoUnitId || null,
-          item.status || 'pending',
-          item.callOutcome || null,
-        ],
-      );
-    }
-
-    await markPlanningDayCycleActive(client, branchId, date, teamKey);
-    await client.query('COMMIT');
-    res.json({ id: finalTaskListId, teamKey, date, createdAt: createdAt || new Date().toISOString(), items: items || [] });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    if (error instanceof PlanningDayCycleError) {
-      return res.status(error.status).json({ error: error.message, code: error.code });
-    }
-    throw error;
-  } finally {
-    client.release();
-  }
-});
+  },
+);
 
 /**
  * @swagger
@@ -1830,6 +1808,8 @@ router.post('/task-lists/generate-from-plan', requirePermission('telemarketing.l
           [contactTargetId, openTaskId, branchId],
         );
 
+        await refreshContactTargetVisitType(pgClient, contactTargetId);
+
       }
 
       lifecycleUpdates.push({ contactTargetId, itemId });
@@ -2051,6 +2031,9 @@ router.patch(
         return res.status(404).json({ message: 'عنصر القائمة غير موجود' });
       }
 
+      // The call is on the contact target (card), not on one task's item.
+      await syncContactTargetSiblingItems(pool, String(req.params.taskListId), String(req.params.itemId));
+
       return res.json(rows[0]);
     } finally {
       if (releaseContactControlGuard) await releaseContactControlGuard();
@@ -2134,22 +2117,12 @@ router.post('/contact-targets/:id/claim', requirePermission('telemarketing.calls
   }
 });
 
-router.get('/customer/:customerId/all-targets-today', requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'), async (req, res) => {
-  try {
-    const customerId = Number(req.params.customerId);
-    const branchId = getBranchId(req);
-    const dateParam = typeof req.query.date === 'string' && req.query.date
-      ? String(req.query.date).slice(0, 10)
-      : new Date().toISOString().slice(0, 10);
-
-    if (!Number.isInteger(customerId) || customerId <= 0) {
-      return res.status(400).json({ error: 'customerId غير صالح' });
-    }
-    if (branchId == null) {
-      return res.status(400).json({ error: 'Branch context required' });
-    }
-
-    const { rows } = await pool.query(
+// Contact targets of the given clients on one day, across every team of the
+// branch (the "contact awareness" panel). One query for any number of clients,
+// so the workspace asks once for its whole board instead of once per client.
+async function loadClientTargetsForDay(branchId: number, customerIds: number[], date: string): Promise<any[]> {
+  if (customerIds.length === 0) return [];
+  const { rows } = await pool.query(
       `
         SELECT
           ct.id,
@@ -2164,6 +2137,10 @@ router.get('/customer/:customerId/all-targets-today', requirePermission('telemar
           ct.closed_at AS "closedAt",
           ct.work_location_geo_unit_id AS "workLocationGeoUnitId",
           gu.name AS "workLocationName",
+          -- Client-address decision 4: the current place when it differs from
+          -- the location frozen on the contact target.
+          CASE WHEN cur_loc.geo_unit_id IS DISTINCT FROM ct.work_location_geo_unit_id
+            THEN cur_gu.name END AS "currentWorkLocationName",
           ct.locked_by_hr_user_id AS "lockedByHrUserId",
           lock_hu.name AS "lockedByHrUserName",
           ct.first_contacted_by_hr_user_id AS "firstContactedByHrUserId",
@@ -2176,6 +2153,20 @@ router.get('/customer/:customerId/all-targets-today', requirePermission('telemar
           latest_call.timestamp AS "latestCallAt"
         FROM contact_targets ct
         LEFT JOIN geo_units gu ON gu.id = ct.work_location_geo_unit_id
+        LEFT JOIN LATERAL (
+          SELECT ${CURRENT_LOCATION_GEO_SQL('cur_ttc', 'cur_inst', 'cur_c')} AS geo_unit_id
+            FROM contact_target_open_tasks cur_link
+            JOIN open_tasks cur_ot ON cur_ot.id = cur_link.open_task_id
+            JOIN clients cur_c ON cur_c.id = cur_ot.client_id
+            LEFT JOIN task_type_config cur_ttc ON cur_ttc.task_type = cur_ot.task_type
+            LEFT JOIN installed_devices cur_inst
+              ON cur_inst.id = cur_ot.device_id
+             AND cur_ttc.location_basis IN ('contract', 'device')
+           WHERE cur_link.contact_target_id = ct.id
+           ORDER BY cur_ot.id
+           LIMIT 1
+        ) cur_loc ON TRUE
+        LEFT JOIN geo_units cur_gu ON cur_gu.id = cur_loc.geo_unit_id
         LEFT JOIN hr_users lock_hu ON lock_hu.id = ct.locked_by_hr_user_id
         LEFT JOIN hr_users first_hu ON first_hu.id = ct.first_contacted_by_hr_user_id
         LEFT JOIN field_visits fv ON fv.id = ct.latest_visit_id
@@ -2193,19 +2184,77 @@ router.get('/customer/:customerId/all-targets-today', requirePermission('telemar
         ) latest_call ON TRUE
         WHERE ct.branch_id = $1
           AND ct.target_type = 'client'
-          AND ct.target_id = $2
+          AND ct.target_id = ANY($2::int[])
           AND ct.date = $3::date
         ORDER BY
+          ct.target_id,
           CASE WHEN ct.status = 'closed' THEN 1 ELSE 0 END,
           ct.team_key NULLS LAST,
           ct.id
       `,
-      [branchId, customerId, dateParam],
-    );
+      [branchId, customerIds, date],
+  );
+  return rows;
+}
 
+function readTargetsDate(req: { query: Record<string, unknown> }): string {
+  return typeof req.query.date === 'string' && req.query.date
+    ? String(req.query.date).slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
+}
+
+const MAX_BATCH_TARGET_CLIENTS = 2000;
+
+router.get('/customer/:customerId/all-targets-today', requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'), async (req, res) => {
+  try {
+    const customerId = Number(req.params.customerId);
+    const branchId = getBranchId(req);
+    const dateParam = readTargetsDate(req);
+
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      return res.status(400).json({ error: 'customerId غير صالح' });
+    }
+    if (branchId == null) {
+      return res.status(400).json({ error: 'Branch context required' });
+    }
+
+    const rows = await loadClientTargetsForDay(branchId, [customerId], dateParam);
     return res.json({ customerId, date: dateParam, items: rows });
   } catch (err: any) {
     console.error('[telemarketing] all-targets-today failed:', err);
+    return res.status(500).json({ error: err?.message ?? 'فشل تحميل وعي جهات الاتصال' });
+  }
+});
+
+// Batch form of the route above for a whole board: ?ids=1,2,3&date=YYYY-MM-DD.
+// Same permission and branch scope. Returns { date, itemsByCustomer } with an
+// entry (possibly empty) for every requested id.
+router.get('/customers/all-targets-today', requirePermission('telemarketing.lists.view', 'telemarketing.lists.view_device_demo'), async (req, res) => {
+  try {
+    const branchId = getBranchId(req);
+    const dateParam = readTargetsDate(req);
+    if (branchId == null) {
+      return res.status(400).json({ error: 'Branch context required' });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    }
+    const rawIds = typeof req.query.ids === 'string' && req.query.ids.trim() ? req.query.ids.split(',') : [];
+    const ids = [...new Set(rawIds.map(value => Number(value.trim())))];
+    if (ids.some(id => !Number.isInteger(id) || id <= 0)) {
+      return res.status(400).json({ error: 'ids غير صالحة' });
+    }
+    if (ids.length > MAX_BATCH_TARGET_CLIENTS) {
+      return res.status(400).json({ error: `الحد الأقصى ${MAX_BATCH_TARGET_CLIENTS} زبون في الطلب الواحد` });
+    }
+
+    const rows = await loadClientTargetsForDay(branchId, ids, dateParam);
+    const itemsByCustomer: Record<number, any[]> = {};
+    for (const id of ids) itemsByCustomer[id] = [];
+    for (const row of rows) itemsByCustomer[row.customerId]?.push(row);
+    return res.json({ date: dateParam, itemsByCustomer });
+  } catch (err: any) {
+    console.error('[telemarketing] batch all-targets-today failed:', err);
     return res.status(500).json({ error: err?.message ?? 'فشل تحميل وعي جهات الاتصال' });
   }
 });
@@ -2274,6 +2323,23 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
     });
   }
 
+  // DEC-033: a client's "not interested" is a refusal of chosen tasks, recorded
+  // with its reason and task effects in one transaction by the refusal route.
+  if (normaliseOutcomeCode(String(log.outcome ?? '')) === 'not_interested') {
+    return res.status(409).json({
+      error: 'تُسجّل نتيجة «غير مهتم» عبر مسار الرفض مع المهام المرفوضة وسببها',
+      code: 'USE_REFUSAL_ROUTE',
+    });
+  }
+
+  // DEC-034 D8: a booking records its call with the visit, in one transaction.
+  if (normaliseOutcomeCode(String(log.outcome ?? '')) === 'booked_marketing_appointment') {
+    return res.status(409).json({
+      error: 'تُسجّل نتيجة «حجز موعد» مع الحجز نفسه عبر مسار حجز الزيارة',
+      code: 'USE_BOOKING_ROUTE',
+    });
+  }
+
   // Scope check: if taskListId provided, verify access to the parent task list
   if (log.taskListId) {
     const taskList = await verifyTaskListAccess(req, res, log.taskListId);
@@ -2288,239 +2354,115 @@ router.post('/call-logs', requirePermission('telemarketing.calls.create'), async
     return res.status(400).json({ error: 'Branch context or taskListId is required' });
   }
 
-  // Derive contact_target_id from the task list item if taskListItemId is provided.
-  let contactTargetId: number | null = null;
-
-  if (log.taskListItemId && log.taskListId) {
-    contactTargetId = await resolveContactTargetFromItem(pool, log.taskListId, log.taskListItemId);
-  }
-
   const taskListItem = await loadTaskListItem(pool, log.taskListId, log.taskListItemId);
   if (!taskListItem) {
     return res.status(404).json({ message: 'عنصر القائمة غير موجود' });
   }
-  contactTargetId = taskListItem.contact_target_id ?? null;
+  const contactTargetId: number | null = taskListItem.contact_target_id ?? null;
   const releaseContactControlGuard = taskListItem.entity_type === 'client'
     ? await acquireClientContactControlReadGuard(Number(taskListItem.entity_id))
     : null;
   try {
     if (taskListItem.entity_type === 'client') {
-    const { rows: contactControlRows } = await pool.query(
-      `SELECT
-         c.do_not_contact AS "doNotContact",
-         (
-           c.cooldown_until IS NOT NULL
-           AND c.cooldown_until >= task_list.date::date
-         ) AS "cooldownActive",
-         ct.status AS "contactTargetStatus"
-       FROM clients c
-       JOIN telemarketing_task_list_items item
-         ON item.entity_type = 'client'
-        AND item.entity_id = c.id
-       JOIN telemarketing_task_lists task_list
-         ON task_list.id = item.task_list_id
-       LEFT JOIN contact_targets ct
-         ON ct.id = item.contact_target_id
-      WHERE item.id = $1
-        AND item.task_list_id = $2`,
-      [taskListItem.id, taskListItem.task_list_id],
-    );
-    if (rejectBlockedContactExecution(res, contactControlRows[0] ?? {})) return;
+      const { rows: contactControlRows } = await pool.query(
+        `SELECT
+           c.do_not_contact AS "doNotContact",
+           (
+             c.cooldown_until IS NOT NULL
+             AND c.cooldown_until >= task_list.date::date
+           ) AS "cooldownActive",
+           ct.status AS "contactTargetStatus"
+         FROM clients c
+         JOIN telemarketing_task_list_items item
+           ON item.entity_type = 'client'
+          AND item.entity_id = c.id
+         JOIN telemarketing_task_lists task_list
+           ON task_list.id = item.task_list_id
+         LEFT JOIN contact_targets ct
+           ON ct.id = item.contact_target_id
+        WHERE item.id = $1
+          AND item.task_list_id = $2`,
+        [taskListItem.id, taskListItem.task_list_id],
+      );
+      if (rejectBlockedContactExecution(res, contactControlRows[0] ?? {})) return;
     }
 
-  try {
-    await claimContactTarget(pool, contactTargetId, calledBy);
-  } catch (err: any) {
-    if (err instanceof ContactTargetLockError) {
-      return res.status(err.statusCode).json({ error: err.message, ownerName: err.ownerName });
+    try {
+      await claimContactTarget(pool, contactTargetId, calledBy);
+    } catch (err: any) {
+      if (err instanceof ContactTargetLockError) {
+        return res.status(err.statusCode).json({ error: err.message, ownerName: err.ownerName });
+      }
+      throw err;
     }
-    throw err;
-  }
 
-  const { rows } = await pool.query(
-    `
-      INSERT INTO telemarketing_call_logs (
-        id, entity_type, entity_id, task_list_id, team_key, outcome,
-        contact_label, contact_number, notes, timestamp, called_by,
-        communication_method, branch_id, contact_target_id
-      )
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-      RETURNING
-        id,
-        entity_type AS "entityType",
-        entity_id AS "entityId",
-        task_list_id AS "taskListId",
-        team_key AS "teamKey",
-        outcome,
-        contact_label AS "contactLabel",
-        contact_number AS "contactNumber",
-        notes,
-        timestamp,
-        called_by AS "calledBy",
-        communication_method AS "communicationMethod",
-        contact_target_id AS "contactTargetId"
-    `,
-    [
-      log.id,
-      taskListItem.entity_type,
-      taskListItem.entity_id,
-      log.taskListId,
-      log.teamKey,
-      log.outcome,
-      log.contactLabel || null,
-      log.contactNumber || null,
-      log.notes || '',
-      log.timestamp || new Date().toISOString(),
-      calledBy,
-      log.communicationMethod || null,
-      branchId,
-      contactTargetId,
-    ],
-  );
+    const callerRole: string | null =
+      (req.authContext as any)?.callerRole ??
+      (req.authContext?.grants?.[0] as any)?.role ??
+      (req as any).user?.role ??
+      null;
 
-  // Update contact_targets lifecycle based on call outcome
-  if (contactTargetId != null) {
-    const outcome: string = log.outcome;
-    await markContactTargetFirstContact(pool, contactTargetId, calledBy);
-
-    // Normalise legacy codes for lifecycle decisions
-    const normalised = normaliseOutcomeCode(outcome);
-
-    // ── DEC-005 D26: auto-close branch is now dead by design.
-    // CLOSES_TARGET_OUTCOMES is empty after Phase 2; contact_targets are closed
-    // manually via POST /contact-targets/:id/close or by the end-of-day CRON.
-    if (CLOSES_TARGET_OUTCOMES.includes(normalised)) {
-      // Defensive branch retained in case a future outcome flips closesContactTarget back to true.
-      await updateContactTargetLifecycle(pool, contactTargetId, {
-        latestCallOutcome: outcome,
-        status: 'closed',
+    // DEC-034 D1: the call, the task links, the number's status, the follow-up
+    // (D2) and the card are written in one transaction, or nothing is.
+    const pgClient = await pool.connect();
+    try {
+      await pgClient.query('BEGIN');
+      const result = await recordTelemarketingCall(pgClient, {
+        id: log.id,
+        taskListId: String(log.taskListId),
+        item: {
+          id: String(taskListItem.id),
+          entity_type: String(taskListItem.entity_type),
+          entity_id: Number(taskListItem.entity_id),
+          open_task_id: taskListItem.open_task_id == null ? null : Number(taskListItem.open_task_id),
+          contact_target_id: contactTargetId,
+        },
+        teamKey: log.teamKey,
+        branchId,
+        userId: calledBy as number,
+        callerRole,
+        outcome: String(log.outcome ?? ''),
+        contactId: log.contactId,
+        contactLabel: log.contactLabel,
+        contactNumber: log.contactNumber,
+        notes: log.notes,
+        communicationChannel: log.communicationChannel,
+        communicationMethod: log.communicationMethod,
+        answeredBy: log.answeredBy,
+        status: log.status,
+        callDate: log.callDate,
+        phoneStatusUpdate: log.phoneStatusUpdate,
+        customerCallRecorded: log.customerCallRecorded === true,
+        followUp: log.followUp ?? null,
       });
-      await returnTasksToWaiting(pool, contactTargetId, calledBy, `إغلاق تلقائي بنتيجة: ${outcome}`);
-    } else if (normalised === 'booked_marketing_appointment') {
-      // The call result itself means the contact happened. The later visit
-      // booking step closes the target with closing_reason='booked' if it
-      // succeeds, but a booking failure must not leave the target as queued.
-      await pool.query(
-        `
-          UPDATE contact_targets
-          SET latest_call_outcome = $1,
-              status = CASE
-                WHEN status IN ('new', 'queued', 'in_call_list') THEN 'contacted'
-                ELSE status
-              END,
-              updated_at = NOW()
-          WHERE id = $2
-        `,
-        [outcome, contactTargetId],
-      );
-    } else {
-      // All other outcomes (retry, follow-up, phone-quality): keep target active/contacted
-      await pool.query(
-        `
-          UPDATE contact_targets
-          SET latest_call_outcome = $1,
-              status = CASE
-                WHEN status IN ('new', 'queued', 'in_call_list') THEN 'contacted'
-                ELSE status
-              END,
-              updated_at = NOW()
-          WHERE id = $2
-        `,
-        [outcome, contactTargetId],
-      );
+      await pgClient.query('COMMIT');
+      return res.json({
+        ...result.callLog,
+        customerCallId: result.customerCallId,
+        followUp: result.followUp,
+      });
+    } catch (err) {
+      await pgClient.query('ROLLBACK');
+      if (err instanceof CallOutcomeError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      throw err;
+    } finally {
+      pgClient.release();
     }
-
-    // ── DEC-005 D29: auto-activate cooldown on not_interested ─────────────
-    // Sits OUTSIDE the close branches so the cooldown fires even when the
-    // close branch is dead. The contact_target itself stays open until manual
-    // close — this matches DEC-005 D26 (no auto-close on rejection outcomes).
-    if (AUTO_COOLDOWN_OUTCOMES.has(normalised) && taskListItem.entity_type === 'client') {
-      const days = await getSystemSettingNumber('default_cooldown_days', 7);
-      await pool.query(
-        `UPDATE clients
-            SET cooldown_until  = CURRENT_DATE + ($1 || ' days')::INTERVAL,
-                cooldown_reason = $2,
-                cooldown_set_by = $3,
-                cooldown_set_at = NOW()
-          WHERE id = $4
-            -- preserve a longer existing cooldown if one is already in effect
-            AND (cooldown_until IS NULL OR cooldown_until < CURRENT_DATE + ($1 || ' days')::INTERVAL)`,
-        [days, `تفعيل تلقائي بنتيجة: ${outcome}`, calledBy ?? null, taskListItem.entity_id],
-      );
-    }
-  }
-
-    return res.json(rows[0]);
   } finally {
     if (releaseContactControlGuard) await releaseContactControlGuard();
   }
 });
 
-/**
- * @swagger
- * /api/telemarketing/appointments:
- *   post:
- *     tags: [Telemarketing]
- *     summary: Book an appointment
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               taskListId:
- *                 type: string
- *               taskListItemId:
- *                 type: string
- *               entityType:
- *                 type: string
- *               entityId:
- *                 type: integer
- *               teamKey:
- *                 type: string
- *               date:
- *                 type: string
- *               timeSlot:
- *                 type: string
- *               technicianNotes:
- *                 type: string
- *               requestedDeviceModelId:
- *                 type: integer
- *               requestedDeviceName:
- *                 type: string
- *               selectedOpenTasks:
- *                 type: array
- *                 items:
- *                   type: object
- *     responses:
- *       200:
- *         description: Success
- *       400:
- *         description: Bad Request
- *       401:
- *         description: Unauthorized
- *       409:
- *         description: Conflict
- *       500:
- *         description: Internal Server Error
- */
 // ============================================================================
 // POST /telemarketing/book-visit — DEC-003 D2 canonical booking endpoint
 // ============================================================================
-// Replaces /telemarketing/appointments. Writes directly to field_visits +
-// visit_tasks via the shared visitBooking service. The legacy /appointments
-// endpoint below stays operational until Phase 8 to avoid breaking clients
-// that haven't migrated yet (PR4: dual-state during transition).
+// Writes field_visits + visit_tasks via the shared visitBooking service.
+// DEC-034 D8: a booking from a call list records its own call (both call
+// tables, task links, booked tasks as the call's subject) and the water source
+// in the same transaction; /call-logs refuses the booking outcome. A legacy
+// body that still carries callLogId (call saved beforehand) only links it.
 router.post('/book-visit', requirePermission('telemarketing.appointments.book'), async (req, res) => {
   try {
     const body = req.body ?? {};
@@ -2672,9 +2614,10 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         suppliedSnapshot: body.customerSnapshot,
       });
 
-      const bookingCallLogId = body.callLogId == null || body.callLogId === ''
+      const legacyCallLogId = body.callLogId == null || body.callLogId === ''
         ? null
         : String(body.callLogId);
+      const bookingCallLogId = legacyCallLogId;
       if (bookingCallLogId != null && bookingCallLogId.length > 100) {
         return res.status(400).json({
           error: 'معرف سجل الاتصال غير صالح',
@@ -2701,6 +2644,49 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         }
       }
 
+      // The call is recorded by the booking itself unless an older client saved
+      // it beforehand (legacy callLogId), and only from a call-list item.
+      const call = body.call && typeof body.call === 'object' ? body.call : {};
+      if (taskListItem && legacyCallLogId == null) {
+        if (!authorize(req.authContext!, { permission: 'telemarketing.calls.create', branchId }).allowed) {
+          return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل المكالمات', code: 'CALL_PERMISSION_REQUIRED' });
+        }
+      }
+      const callerRole: string | null =
+        (req.authContext as any)?.callerRole ??
+        (req.authContext?.grants?.[0] as any)?.role ??
+        (req as any).user?.role ??
+        null;
+      const recordBookingCall = taskListItem && legacyCallLogId == null
+        ? async (db: import('pg').PoolClient) => {
+            const recorded = await recordTelemarketingCall(db, {
+              taskListId: String(body.taskListId),
+              item: {
+                id: String(taskListItem.id),
+                entity_type: String(taskListItem.entity_type),
+                entity_id: Number(taskListItem.entity_id),
+                open_task_id: taskListItem.open_task_id == null ? null : Number(taskListItem.open_task_id),
+                contact_target_id: contactTargetId,
+              },
+              teamKey: String(body.teamKey ?? ''),
+              branchId,
+              userId: performedByUserId as number,
+              callerRole,
+              outcome: 'booked_marketing_appointment',
+              contactId: call.contactId,
+              contactLabel: call.contactLabel,
+              contactNumber: call.contactNumber,
+              notes: body.telemarketerNotes ?? body.notes ?? '',
+              communicationChannel: call.communicationChannel,
+              answeredBy,
+              status: call.status,
+              callDate: call.callDate,
+              primaryTaskIds: selectedTaskIds,
+            });
+            return String(recorded.callLog.id);
+          }
+        : null;
+
       const result = await bookVisit({
         branchId,
         clientId,
@@ -2718,34 +2704,17 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
         answeredBy: answeredBy as 'customer' | 'spouse' | 'child' | 'other' | null,
         fieldInstructions: body.fieldInstructions ?? null,
         bookingCallLogId,
+        // DEC-034 D8: a call-list booking records its call inside the booking.
+        recordCall: recordBookingCall,
+        clientWaterSource: typeof body.waterSource === 'string' ? body.waterSource : null,
+        // Contact-target close + list-item booking run inside bookVisit's
+        // transaction (atomic with the visit; branch-filtered).
+        contactTargetClosure: {
+          contactTargetId,
+          taskListId: taskListItem && body.taskListId ? String(body.taskListId) : null,
+          taskListItemId: taskListItem && body.taskListItemId ? String(body.taskListItemId) : null,
+        },
       });
-
-    // Close the contact_target if one was attached (DEC-005 D26 + D23)
-    if (contactTargetId != null) {
-      await pool.query(
-        `UPDATE contact_targets
-            SET status         = 'closed',
-                closing_reason = 'booked',
-                latest_visit_id = $1,
-                latest_call_outcome = COALESCE(latest_call_outcome, 'booked_marketing_appointment'),
-                closed_at      = NOW(),
-                updated_at     = NOW()
-          WHERE id = $2`,
-        [result.fieldVisitId, contactTargetId],
-      );
-    }
-
-    // Mark task list items as booked (legacy compatibility for the workspace)
-    if (taskListItem && body.taskListId && body.taskListItemId) {
-      await pool.query(
-        `UPDATE telemarketing_task_list_items
-            SET status = 'booked',
-                call_outcome = 'booked_marketing_appointment'
-          WHERE task_list_id = $1
-            AND id = $2`,
-        [body.taskListId, body.taskListItemId],
-      );
-    }
 
       return res.json({
         fieldVisitId: result.fieldVisitId,
@@ -2759,20 +2728,12 @@ router.post('/book-visit', requirePermission('telemarketing.appointments.book'),
     if (err instanceof BookingError) {
       return res.status(err.statusCode).json({ error: err.message });
     }
+    if (err instanceof CallOutcomeError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     console.error('[book-visit] failed', err);
     return res.status(500).json({ error: err?.message ?? 'فشل حجز الزيارة' });
   }
-});
-
-// ─── Legacy POST /telemarketing/appointments — retired 2026-06-10 (Phase 1.3)
-// Plan: docs/archive/plans/2026-06-10-telemarketing-appointments-migration.md
-// Replaced by /telemarketing/book-visit (DEC-003 D2). All writes to the legacy
-// telemarketing_appointments table now go away. The original handler (~335
-// lines) is preserved in git history one commit prior to this paragraph.
-router.post('/appointments', requirePermission('telemarketing.appointments.book'), async (_req, res) => {
-  res.status(410).json({
-    error: 'هذا المسار مُعطَّل — استخدم POST /api/telemarketing/book-visit بدلاً عنه (DEC-003 D2)',
-  });
 });
 
 /**
@@ -2868,6 +2829,8 @@ router.post(
             WHERE task_list_id = $1 AND id = $2`,
           [taskListId, itemId],
         );
+        // The whole contact target closes, so every item of it does.
+        await syncContactTargetSiblingItems(pgClient, String(taskListId), String(itemId));
 
         // 2. Close contact_target
         if (contactTargetId != null) {
@@ -2932,6 +2895,147 @@ router.post(
 
 /**
  * @swagger
+ * /api/telemarketing/task-lists/{taskListId}/items/{itemId}/refusal:
+ *   post:
+ *     tags: [Telemarketing]
+ *     summary: Record a "not interested" call as a refusal of chosen tasks (DEC-033)
+ *     description: >
+ *       One transaction: the call (both call tables, reason on customer_call_logs),
+ *       marketing tasks cancelled, other tasks back to waiting and deferred,
+ *       per-task effect on call_task_links, and the contact target closed with
+ *       all_tasks_refused when every open task was refused.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [refusedTaskIds, reasonId]
+ *             properties:
+ *               refusedTaskIds: { type: array, items: { type: integer } }
+ *               reasonId: { type: integer }
+ *               reasonNote: { type: string }
+ *               contactId: { type: string }
+ *               contactNumber: { type: string }
+ *               contactLabel: { type: string }
+ *               communicationMethod: { type: string }
+ *               notes: { type: string }
+ *     responses:
+ *       201: { description: Recorded }
+ *       400: { description: Missing or invalid reason or tasks }
+ *       403: { description: Not allowed }
+ *       409: { description: Locked target, closed plan, blocked client, or task not open in the target }
+ */
+router.post(
+  '/task-lists/:taskListId/items/:itemId/refusal',
+  requirePermission('telemarketing.calls.create'),
+  async (req, res) => {
+    const taskListId = String(req.params.taskListId);
+    const itemId = String(req.params.itemId);
+    const body = req.body ?? {};
+    const userId = getCallerId(req);
+    const branchId = getBranchId(req);
+    if (userId == null) return res.status(401).json({ error: 'غير مصرح' });
+
+    const taskList = await verifyTaskListAccess(req, res, taskListId);
+    if (!taskList) return;
+    if (branchId != null && taskList.branch_id != null && taskList.branch_id !== branchId) {
+      return res.status(403).json({ error: 'غير مصرح بتسجيل اتصال لفرع آخر' });
+    }
+
+    const item = await loadTaskListItem(pool, taskListId, itemId);
+    if (!item) return res.status(404).json({ error: 'عنصر القائمة غير موجود' });
+    if (item.entity_type !== 'client') {
+      return res.status(400).json({ error: 'الرفض على المهام يخص الزبائن فقط', code: 'REFUSAL_CLIENT_ONLY' });
+    }
+    const clientId = Number(item.entity_id);
+    const contactTargetId: number | null = item.contact_target_id ?? null;
+
+    const releaseContactControlGuard = await acquireClientContactControlReadGuard(clientId);
+    try {
+      const { rows: contactControlRows } = await pool.query(
+        `SELECT
+           c.do_not_contact AS "doNotContact",
+           (c.cooldown_until IS NOT NULL AND c.cooldown_until >= task_list.date::date) AS "cooldownActive",
+           ct.status AS "contactTargetStatus"
+         FROM telemarketing_task_list_items item
+         JOIN clients c ON c.id = item.entity_id
+         JOIN telemarketing_task_lists task_list ON task_list.id = item.task_list_id
+         LEFT JOIN contact_targets ct ON ct.id = item.contact_target_id
+        WHERE item.id = $1 AND item.task_list_id = $2`,
+        [itemId, taskListId],
+      );
+      if (rejectBlockedContactExecution(res, contactControlRows[0] ?? {})) return;
+
+      try {
+        await claimContactTarget(pool, contactTargetId, userId);
+      } catch (err: any) {
+        if (err instanceof ContactTargetLockError) {
+          return res.status(err.statusCode).json({ error: err.message, ownerName: err.ownerName });
+        }
+        throw err;
+      }
+
+      const deferralDays = await getSystemSettingNumber(
+        REFUSAL_DEFERRAL_SETTING,
+        REFUSAL_DEFERRAL_DEFAULT_DAYS,
+      );
+      const callerRole: string | null =
+        (req.authContext as any)?.callerRole ??
+        (req.authContext?.grants?.[0] as any)?.role ??
+        (req as any).user?.role ??
+        null;
+
+      const pgClient = await pool.connect();
+      try {
+        await pgClient.query('BEGIN');
+        const result = await recordTaskRefusal(pgClient, {
+          taskListId,
+          itemId,
+          contactTargetId,
+          clientId,
+          teamKey: String(taskList.team_key),
+          branchId: branchId ?? taskList.branch_id ?? null,
+          userId,
+          callerRole,
+          refusedTaskIds: body.refusedTaskIds,
+          reasonId: body.reasonId,
+          reasonNote: body.reasonNote,
+          deferralDays: Math.max(0, Math.trunc(deferralDays)),
+          contactId: typeof body.contactId === 'string' ? body.contactId : null,
+          contactNumber: typeof body.contactNumber === 'string' ? body.contactNumber : null,
+          contactLabel: typeof body.contactLabel === 'string' ? body.contactLabel : null,
+          communicationChannel: typeof body.communicationChannel === 'string' ? body.communicationChannel : null,
+          communicationMethod: typeof body.communicationMethod === 'string' ? body.communicationMethod : null,
+          notes: typeof body.notes === 'string' ? body.notes : null,
+        });
+        await pgClient.query('COMMIT');
+        return res.status(201).json(result);
+      } catch (err) {
+        await pgClient.query('ROLLBACK');
+        if (err instanceof TaskRefusalError || err instanceof CallOutcomeError) {
+          return res.status(err.status).json({ error: err.message, code: err.code });
+        }
+        if (err instanceof OpenTaskCancellationError) {
+          return res.status(err.status).json({ error: err.message });
+        }
+        throw err;
+      } finally {
+        pgClient.release();
+      }
+    } catch (err: any) {
+      console.error('[telemarketing] refusal error:', err);
+      return res.status(500).json({ error: 'فشل تسجيل رفض الزبون' });
+    } finally {
+      await releaseContactControlGuard();
+    }
+  },
+);
+
+/**
+ * @swagger
  * /api/telemarketing/task-type-options:
  *   get:
  *     tags: [Telemarketing]
@@ -2990,15 +3094,19 @@ router.post(
  *       500:
  *         description: Internal Server Error
  */
-router.get('/task-type-options', requirePermission('telemarketing.calls.create'), async (_req, res) => {
+router.get('/task-type-options', requirePermission('telemarketing.calls.create'), async (req, res) => {
   try {
+    // DEC-032: offer only the types the caller holds a create key for.
+    const creatableTypes = Array.from(TELEMARKETING_SERVICE_REQUEST_TASK_TYPES).filter(type =>
+      authorize(req.authContext!, { permission: taskCreatePermissionKey(type) }).allowed,
+    );
     const { rows } = await pool.query(
       `SELECT task_type AS "taskType", arabic_label AS "arabicLabel", task_family AS "taskFamily"
         FROM task_type_config
         WHERE is_active = TRUE
           AND task_type = ANY($1::text[])
         ORDER BY display_order ASC, task_type ASC`,
-      [Array.from(TELEMARKETING_SERVICE_REQUEST_TASK_TYPES)],
+      [creatableTypes],
     );
     return res.json(rows);
   } catch (err: any) {
@@ -3164,6 +3272,14 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
         error: 'نوع المهمة المحدد يحتاج بيانات ارتباط لا يوفرها طلب الخدمة الهاتفي. أنشئ المهمة من مسارها التشغيلي المخصص.',
       });
     }
+    // DEC-032 D1: the type's create key alongside telemarketing.calls.create,
+    // on the branch the task is created in (the acting branch = client branch).
+    if (!authorize(req.authContext!, { permission: taskCreatePermissionKey(taskType), branchId }).allowed) {
+      return res.status(403).json({
+        code: 'TASK_TYPE_CREATE_FORBIDDEN',
+        error: `ليس لديك صلاحية إنشاء مهمة «${taskTypeLabel(taskType)}»`,
+      });
+    }
     if (taskRequiresInstalledDevice(taskType) && !installedDeviceId) {
       return res.status(409).json({
         code: 'DEVICE_REQUIRED',
@@ -3206,7 +3322,7 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
       [taskType],
     );
     if (!ttcRows[0]) {
-      return res.status(400).json({ error: `نوع المهمة "${taskType}" غير معرّف أو معطّل` });
+      return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير معرّف أو معطّل` });
     }
     const taskFamily = ttcRows[0].task_family;
 
@@ -3294,6 +3410,9 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
           [rows[0].id, installedDeviceId],
         );
       }
+      // DEC-030 D1: like every other creation path, the task keeps its saved
+      // copy of the client (name, mobile), so its screens read the same values.
+      await persistOpenTaskSnapshots(dbClient, Number(rows[0].id), Number(clientId), null, installedDeviceId);
       await dbClient.query('COMMIT');
       return res.status(201).json(rows[0]);
     } catch (error) {

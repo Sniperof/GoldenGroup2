@@ -19,16 +19,22 @@ export function getSnapshotAddress(snapshot: CustomerSnapshotInput): string | nu
   return null;
 }
 
+/**
+ * The address saved with a booking. Client-address decision 2 (2026-12-10): the
+ * CURRENT task location (device installation text, else the client's current
+ * address) — the address the caller just agreed with the customer — before the
+ * call-list item's copy, which was frozen when the list was generated.
+ */
 export function resolveBookingAddress(input: {
   taskListAddress?: unknown;
   taskLocationAddress?: unknown;
   customerAddress?: unknown;
   suppliedSnapshot?: CustomerSnapshotInput;
 }): string | null {
-  return nonEmptyText(input.taskListAddress)
-    ?? nonEmptyText(input.taskLocationAddress)
+  return nonEmptyText(input.taskLocationAddress)
+    ?? nonEmptyText(input.customerAddress)
     ?? getSnapshotAddress(input.suppliedSnapshot)
-    ?? nonEmptyText(input.customerAddress);
+    ?? nonEmptyText(input.taskListAddress);
 }
 
 export function withResolvedBookingAddress(

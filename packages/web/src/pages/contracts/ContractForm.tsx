@@ -1,3 +1,5 @@
+import { alertDialog, confirmDialog } from '../../lib/dialogs';
+import { useChoosesBranches } from '../../hooks/useChoosesBranches';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -14,8 +16,10 @@ import { api } from '../../lib/api';
 import type { VisitContractCreationContext } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
+import { useCurrentUsdRate } from '../../hooks/useCurrentUsdRate';
+import { labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
 import MapPicker from '../../components/MapPicker';
-import GeoSmartSearch, { buildPath as buildGeoPath, pathToSelection as geoPathToSelection, isInstallationGeoSelected } from '../../components/GeoSmartSearch';
+import GeoSmartSearch, { buildPath as buildGeoPath, pathToSelection as geoPathToSelection, isInstallationGeoSelected, deepestGeoId } from '../../components/GeoSmartSearch';
 import type { GeoSelection } from '../../components/GeoSmartSearch';
 import type { GeoUnit } from '../../lib/types';
 import type { ClientReferrer } from '@golden-crm/shared';
@@ -78,6 +82,10 @@ interface InstallmentDraft {
     installmentNumber: number;
     dueDate: string;
     amountSyp: string;
+    /** USD typed by the user (migr 493). Empty = derived from SYP at today's rate. */
+    amountUsd?: string;
+    /** amount_usd fixed by the server at confirmation (persisted schedules). */
+    serverAmountUsd?: number | null;
 }
 
 interface LineItem {
@@ -256,9 +264,10 @@ export default function ContractForm() {
     // A GLOBAL creator must pick a branch context first; otherwise the server
     // silently creates the contract in their home branch. Mirrors the list-page
     // guard and the super-admin server rule (covers direct-link entry too).
+    const choosesBranches = useChoosesBranches();
     const mustPickBranch = !isEdit
         && visitCreationId == null
-        && getPermissionScope('contracts.create') === 'GLOBAL'
+        && (getPermissionScope('contracts.create') === 'GLOBAL' || choosesBranches)
         && contextBranchId == null;
     // ─── API Data ───
     const [customers, setCustomers] = useState<MockCustomer[]>([]);
@@ -321,8 +330,8 @@ export default function ContractForm() {
                 api.spareParts.list({ activeOnly: true }),
                 // Optional lookups: a 403 here must not abort the whole form.
                 api.employees.closers().catch(() => []),
-                api.systemLists.list({ category: 'no_closing_reasons' }).catch(() => []),
-                api.systemLists.list({ category: 'contract_sale_source' }).catch(() => []),
+                api.systemLists.list({ category: 'no_closing_reasons', activeOnly: true }).catch(() => []),
+                api.systemLists.list({ category: 'contract_sale_source', activeOnly: true }).catch(() => []),
                 api.employees.list(creationContext?.branchId).catch(() => []),
                 isEdit && editId ? api.contracts.get(Number(editId)) : Promise.resolve(null),
                 Promise.resolve(creationContext),
@@ -401,6 +410,11 @@ export default function ContractForm() {
                         setLoadError('لا يمكن تعديل عقد بعد اعتماده.');
                         return;
                     }
+                    setLoadedSellerBranchId(c.branchId != null ? Number(c.branchId) : null);
+                    setServiceBranchId(
+                        c.serviceBranchId != null && c.branchId != null && Number(c.serviceBranchId) !== Number(c.branchId)
+                            ? String(c.serviceBranchId) : '',
+                    );
                     setSaleSubtype(c.saleSubtype || 'definitive');
                     setSaleType(c.saleType || 'direct');
                     setOldContractNumber(c.oldContractNumber || '');
@@ -498,7 +512,8 @@ export default function ContractForm() {
                     // Plan §2.3 — warranty months/visits. The device-change effect
                     // (zeroing logic below) is now opt-out on initial load so this
                     // value survives.
-                    if (c.warrantyMonths) setWarrantyMonths(Number(c.warrantyMonths) || 0);
+                    // null = not chosen yet; 0 = «بدون كفالة» chosen explicitly.
+                    setWarrantyMonths(c.warrantyMonths == null ? null : Number(c.warrantyMonths) || 0);
                     if (c.warrantyVisits) setWarrantyVisits(Number(c.warrantyVisits) || 0);
 
                     // Plan §4 — sale owner (the deal originator).
@@ -557,9 +572,11 @@ export default function ContractForm() {
                             installmentNumber: inst.installmentNumber,
                             dueDate: inst.dueDate?.slice(0, 10) || '',
                             amountSyp: String(inst.amountSyp || 0),
+                            serverAmountUsd: inst.amountUsd ?? null,
                         })));
                         setInstallmentsConfirmed(restoredConfirmed);
                         setPersistedInstallmentsConfirmed(restoredConfirmed);
+                        setContractUsdRate(c.fx?.snapshotRate ?? null);
                         setInstallmentCount(String(c.installments.length));
                     }
                 }
@@ -645,7 +662,9 @@ export default function ContractForm() {
     const [contractDate, setContractDate] = useState(new Date().toISOString().slice(0, 10));
     const [deliveryDate, setDeliveryDate] = useState('');
     const [installationDate, setInstallationDate] = useState('');
-    const [warrantyMonths, setWarrantyMonths] = useState(0);
+    // Owner 2026-11-18: the warranty is an explicit choice — no default.
+    // null = not chosen yet, 0 = «بدون كفالة», > 0 = a period of the device model.
+    const [warrantyMonths, setWarrantyMonths] = useState<number | null>(null);
     const [warrantyVisits, setWarrantyVisits] = useState(0);
     // Trade-in context
     const [oldContractNumber, setOldContractNumber] = useState('');
@@ -659,6 +678,13 @@ export default function ContractForm() {
     const [serialNumber, setSerialNumber] = useState('');
     // Geo — single smart search
     const [geoSelection, setGeoSelection] = useState<GeoSelection>({ govId: '', regionId: '', subId: '', neighborhoodId: '' });
+    // «فرع الخدمة» — defaults to the contract (seller) branch; locked until an
+    // installation location is chosen, then limited to branches covering it.
+    // '' = seller branch.
+    const [serviceBranchId, setServiceBranchId] = useState('');
+    const [loadedSellerBranchId, setLoadedSellerBranchId] = useState<number | null>(null);
+    const [coveringBranches, setCoveringBranches] = useState<{ branchId: number; branchName: string }[]>([]);
+    const [branchNames, setBranchNames] = useState<Record<number, string>>({});
     const [detailedAddress, setDetailedAddress] = useState('');
     const [mapPosition, setMapPosition] = useState<[number, number] | null>(null);
     const [showMapPicker, setShowMapPicker] = useState(false);
@@ -673,6 +699,32 @@ export default function ContractForm() {
     const [installmentsConfirmed, setInstallmentsConfirmed] = useState(false);
     const [persistedInstallmentsConfirmed, setPersistedInstallmentsConfirmed] = useState(false);
     const [installmentCount, setInstallmentCount] = useState('6');
+    // USD link (migr 493): today's central rate for the dual SYP/USD schedule entry.
+    const { rate: usdRate, effectiveFrom: usdRateFrom, loading: usdRateLoading, usdLinkEnabled } = useCurrentUsdRate();
+    // Contract rate snapshotted at the last server-side confirmation (null = not linked / legacy).
+    const [contractUsdRate, setContractUsdRate] = useState<number | null>(null);
+    const [unconfirming, setUnconfirming] = useState(false);
+    // D2: «إلغاء تأكيد الجدول». A schedule confirmed only in this form is unlocked
+    // locally; a persisted one is unconfirmed on the server (draft only, refused
+    // when an installment has payments) — the next save + confirm takes today's rate.
+    const handleUnconfirmSchedule = async () => {
+        if (!await confirmDialog('إلغاء تأكيد جدول الأقساط؟ سيُفتح الجدول للتعديل ويُلغى سعر الصرف المثبَّت، ويُثبَّت سعر اليوم عند التأكيد من جديد.')) return;
+        if (persistedInstallmentsConfirmed && isEdit && editId) {
+            setUnconfirming(true);
+            try {
+                await api.contracts.unconfirmInstallments(Number(editId));
+            } catch (err: any) {
+                toast.error('تعذر إلغاء تأكيد الجدول', { description: err?.message });
+                setUnconfirming(false);
+                return;
+            }
+            setUnconfirming(false);
+        }
+        setInstallmentsConfirmed(false);
+        setPersistedInstallmentsConfirmed(false);
+        setContractUsdRate(null);
+        setInstallmentDrafts(prev => prev.map(d => ({ ...d, serverAmountUsd: null, amountUsd: undefined })));
+    };
     const [closingEmployeeId, setClosingEmployeeId] = useState<number | ''>('');
     const [invoiceNotes, setInvoiceNotes] = useState('');
 
@@ -761,7 +813,7 @@ export default function ContractForm() {
             return;
         }
         if (prevDeviceModelIdRef.current !== deviceModelId) {
-            setWarrantyMonths(0);
+            setWarrantyMonths(null);
             setWarrantyVisits(0);
             prevDeviceModelIdRef.current = deviceModelId;
         }
@@ -1130,12 +1182,27 @@ export default function ContractForm() {
             mtn_cash: 'MTN كاش', alharam: 'الهرم', bank_transfer: 'حوالة بنكية',
             barter: 'مقايضة',
         };
-        return labels[m] ?? m;
+        return labelOf(labels, m);
+    };
+    // Owner decision 2026-11-17: a USD down payment converts at the CONTRACT's
+    // rate — the snapshot once the schedule is confirmed, else today's central
+    // rate (which the confirmation then snapshots). Never a typed rate; the
+    // server prices it again and the form only mirrors that.
+    const signingUsdRate: number | null = contractUsdRate ?? usdRate ?? null;
+    // USD column in the schedule: a schedule already fixed in USD keeps it; a new
+    // one shows it only while the global link is on (migr 497).
+    const scheduleShowsUsd = usdLinkEnabled || installmentDrafts.some((d) => d.serverAmountUsd != null);
+    const entryUsdRate = (e: PaymentEntryDraft): number => {
+        const saved = Number(e.exchangeRate);
+        // A saved entry keeps the rate it was saved at (the server re-prices it
+        // to the snapshot when the schedule is confirmed).
+        if (contractUsdRate == null && saved > 0) return saved;
+        return signingUsdRate || 0;
     };
     const entrySyp = (e: PaymentEntryDraft): number => {
         if (isBarter(e.method)) return Number(e.barterValueSyp) || 0;
         const val = Number(e.amountValue) || 0;
-        if (e.currency === 'USD') return val * (Number(e.exchangeRate) || 0);
+        if (e.currency === 'USD') return Math.round(val * entryUsdRate(e));
         return val;
     };
     const newPaymentEntry = (): PaymentEntryDraft => ({
@@ -1160,8 +1227,8 @@ export default function ContractForm() {
             if (!e.barterName.trim()) errors.push('اسم المقايضة مطلوب');
             if (!(Number(e.barterValueSyp) > 0)) errors.push('قيمة المقايضة مطلوبة');
         }
-        if (e.currency === 'USD' && e.paymentCategory !== 'barter' && !(Number(e.exchangeRate) > 0)) {
-            errors.push('سعر الصرف مطلوب');
+        if (e.currency === 'USD' && e.paymentCategory !== 'barter' && !(entryUsdRate(e) > 0)) {
+            errors.push('لا يوجد سعر صرف معتمد اليوم — لا يمكن إدخال الدفعة بالدولار');
         }
         return errors;
     };
@@ -1194,7 +1261,8 @@ export default function ContractForm() {
     };
 
     const grandTotal = useMemo(() => lineItems.reduce((s, i) => s + i.quantity * i.unitPrice, 0), [lineItems]);
-    const totalPaidSyp = useMemo(() => paymentEntries.reduce((s, e) => s + entrySyp(e), 0), [paymentEntries]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- entrySyp reads only the rates listed
+    const totalPaidSyp = useMemo(() => paymentEntries.reduce((s, e) => s + entrySyp(e), 0), [paymentEntries, contractUsdRate, usdRate]);
     const totalInstallmentSyp = useMemo(() => installmentDrafts.reduce((s, i) => s + (Number(i.amountSyp) || 0), 0), [installmentDrafts]);
     const remainingAfterPayments = grandTotal - totalPaidSyp;
     const hasConfirmedPayments = useMemo(() => confirmedEntries.size > 0, [confirmedEntries]);
@@ -1244,14 +1312,14 @@ export default function ContractForm() {
                     responsibleBranchId: contextBranchId,
                 });
                 if (similar.count > 0) {
-                    const proceed = window.confirm(
+                    const proceed = await confirmDialog(
                         `تنبيه: يوجد ${similar.count} وعد/وعود غير منتهية مشابهة لهذا المستفيد. لا يمنع ذلك إنشاء وعد جديد. هل تريد المتابعة؟`,
                     );
                     if (!proceed) return;
                     similarPromiseWarningAcknowledged = true;
                 }
             } catch (error: any) {
-                window.alert(error?.message ?? 'تعذر فحص الوعود المشابهة قبل الحفظ');
+                void alertDialog(error?.message ?? 'تعذر فحص الوعود المشابهة قبل الحفظ');
                 return;
             }
         }
@@ -1289,6 +1357,47 @@ export default function ContractForm() {
     // proposed closer but does not activate the contract; full activation
     // validation runs in the explicit approval flow.
     const isDraftMode = true;
+
+    const sellerBranchId: number | null = isEdit
+        ? loadedSellerBranchId
+        : (visitCreationContext?.branchId ?? contextBranchId ?? currentUser?.branchId ?? null);
+    const installationLeafGeoId = deepestGeoId(geoSelection);
+
+    useEffect(() => {
+        api.branches.list()
+            .then(rows => setBranchNames(Object.fromEntries((rows || []).map((b: any) => [Number(b.id), String(b.name)]))))
+            .catch(() => { /* names fall back to the covering list */ });
+    }, []);
+
+    useEffect(() => {
+        if (!installationLeafGeoId) {
+            setCoveringBranches([]);
+            setServiceBranchId('');
+            return;
+        }
+        let cancelled = false;
+        api.geoUnits.coveringBranches(Number(installationLeafGeoId))
+            .then(rows => {
+                if (cancelled) return;
+                const list = Array.isArray(rows) ? rows : [];
+                setCoveringBranches(list);
+                // Location changed and the chosen service branch no longer covers it.
+                setServiceBranchId(prev => (prev && !list.some(b => String(b.branchId) === prev) ? '' : prev));
+            })
+            .catch(() => { if (!cancelled) setCoveringBranches([]); });
+        return () => { cancelled = true; };
+    }, [installationLeafGeoId]);
+
+    const serviceBranchOptions = useMemo(() => {
+        const map = new Map<number, string>();
+        if (sellerBranchId != null) map.set(sellerBranchId, branchNames[sellerBranchId] || `فرع #${sellerBranchId}`);
+        coveringBranches.forEach(b => map.set(Number(b.branchId), b.branchName));
+        return Array.from(map, ([id, name]) => ({ id, name }));
+    }, [sellerBranchId, coveringBranches, branchNames]);
+    const serviceBranchLocked = !installationLeafGeoId || serviceBranchOptions.length <= 1;
+    const effectiveServiceBranchId = (!serviceBranchLocked && serviceBranchId)
+        ? Number(serviceBranchId)
+        : sellerBranchId;
 
     // Plan 2026-06-10 §3 — legal info constraint is governed by payment type:
     //   • cash (active)    → documentary only, all 9 optional
@@ -1359,12 +1468,18 @@ export default function ContractForm() {
         }
         // كفالة محفوظة خارج كتالوج الموديل (عقود أُنشئت قبل ربط الكفالة بالجهاز):
         // لا تُمحى بصمت، بل يُطلب اختيار بند معرّف قبل الحفظ.
-        if (warrantyMonths > 0 && !deviceWarrantyPeriods.some(p => p.months === warrantyMonths)) {
+        if (warrantyMonths === null) {
+            issues.push('اختر مدة كفالة العقد من كفالات الجهاز، أو «بدون كفالة» صراحةً');
+        } else if (warrantyMonths > 0 && !deviceWarrantyPeriods.some(p => p.months === warrantyMonths)) {
             issues.push('مدة الكفالة المحفوظة غير معرّفة على هذا الموديل — اختر مدة من كفالات الجهاز أو «بدون كفالة»');
         }
 
         // National ID format applies always when entered (even in draft).
         if (!nidIsValid) issues.push('الرقم الوطني يجب أن يكون 11 رقم بالضبط');
+        // A USD down payment needs a rate to convert at (contract or today's).
+        if (paymentEntries.some(e => e.currency === 'USD' && e.paymentCategory !== 'barter' && !(entryUsdRate(e) > 0))) {
+            issues.push('لا يوجد سعر صرف معتمد اليوم — لا يمكن حفظ دفعة أولى بالدولار');
+        }
 
         // Plan 2026-06-10 (revised) — Financials are required even for drafts.
         // Without complete financial info the draft cannot be approved later
@@ -1388,6 +1503,11 @@ export default function ContractForm() {
             }
             if (paymentType === 'installment') {
                 if (!installmentsConfirmed) issues.push('عقد تقسيط — أكّد جدول الأقساط');
+                // USD link (migr 493): a new confirmation needs a rate in effect today.
+                // Global switch off (migr 497): the new schedule stays SYP, no rate needed.
+                if (usdLinkEnabled && installmentsConfirmed && !persistedInstallmentsConfirmed && !usdRateLoading && !usdRate) {
+                    issues.push('لا يوجد سعر صرف معتمد اليوم — لا يمكن تأكيد جدول الأقساط');
+                }
                 if (hasDownPayment) {
                     if (paymentEntries.length === 0) {
                         issues.push('عقد تقسيط — أدخل دفعة المقدم');
@@ -1429,6 +1549,10 @@ export default function ContractForm() {
         sourceTaskId, paymentType, paymentEntries, confirmedEntries,
         totalPaidSyp, grandTotal, hasDownPayment, installmentsConfirmed,
         totalInstallmentSyp, saleType, oldContractNumber,
+        persistedInstallmentsConfirmed, usdRate, usdRateLoading, usdLinkEnabled,
+        // The warranty gate above reads both; without them a new pick stayed
+        // blocked until some unrelated field happened to change.
+        warrantyMonths, deviceWarrantyPeriods,
     ]);
     const isValid = validationIssues.length === 0;
 
@@ -1459,8 +1583,8 @@ export default function ContractForm() {
                 contractDate,
                 deliveryDate: deliveryDate || null,
                 installationDate: installationDate || null,
-                warrantyMonths: warrantyMonths > 0 ? warrantyMonths : 0,
-                warrantyVisits: (warrantyMonths > 0 && warrantyVisits > 0) ? warrantyVisits : null,
+                warrantyMonths: warrantyMonths === null ? null : Math.max(0, warrantyMonths),
+                warrantyVisits: ((warrantyMonths ?? 0) > 0 && warrantyVisits > 0) ? warrantyVisits : null,
                 saleType,
                 oldContractNumber: saleType === 'tradein' ? oldContractNumber.trim() : null,
                 oldDeviceCondition: saleType === 'tradein' ? oldDeviceCondition : null,
@@ -1477,6 +1601,7 @@ export default function ContractForm() {
                 downPayment: 0,
                 installmentsCount: finalInstallmentsCount,
                 geoSelection,
+                serviceBranchId: effectiveServiceBranchId,
                 detailedAddress,
                 mapPosition,
                 fatherName: fatherNameOverride || selectedCustomer?.fatherName,
@@ -1520,7 +1645,8 @@ export default function ContractForm() {
                         method: e.method,
                         currency: e.currency,
                         amountValue: Number(e.amountValue) || 0,
-                        exchangeRate: e.currency === 'USD' ? Number(e.exchangeRate) || null : null,
+                        // Informational only — the server re-prices at the contract's rate.
+                        exchangeRate: e.currency === 'USD' ? entryUsdRate(e) || null : null,
                         amountSyp: entrySyp(e),
                         referenceNumber: e.paymentCategory === 'transfer' ? e.referenceNumber || null : null,
                         barterName: isBarter(e.method) ? e.barterName || null : null,
@@ -1601,7 +1727,7 @@ export default function ContractForm() {
         contractDate, saleType, oldContractNumber, oldDeviceCondition, saleSource, sourceTaskId, selectedDiscountId,
         paymentType, grandTotal, basePrice, installmentDrafts, installmentsConfirmed,
         persistedInstallmentsConfirmed, paymentEntries, closingEmployeeId,
-        invoiceNotes, lineItems, geoSelection, detailedAddress, mapPosition, fatherNameOverride,
+        invoiceNotes, lineItems, geoSelection, effectiveServiceBranchId, detailedAddress, mapPosition, fatherNameOverride,
         nationalIdOverride, saleSubtype, selectedReferrerIds, sourceOpenTaskId, sourceTaskOfferId, saleReferenceNumber, giftPromises,
         selectedOfferVisitId, selectedOfferTaskId, noClosingReasonId, saleOwnerId, navigate, visitCreationContext,
         warrantyMonths, warrantyVisits, deliveryDate, installationDate,
@@ -1649,7 +1775,7 @@ export default function ContractForm() {
         setSelectedOfferVisitId(null);
         setSelectedOfferTaskId(null);
         setSaleOwnerId('');
-        setWarrantyMonths(0);
+        setWarrantyMonths(null);
         setWarrantyVisits(0);
     };
 
@@ -2672,9 +2798,12 @@ export default function ContractForm() {
                                     كفالات الموديل حصراً. القائمة الثابتة السابقة (6/12/24/36)
                                     كانت تسمح بمنح كفالة لا يعرفها الكتالوج، ولأنها لا تحمل
                                     عدد زيارات كانت تُخزَّن بصفر فيسقط أثرها على الصيانة. */}
+                                {/* لا اختيار افتراضي (قرار 2026-11-18): -1 = «لم تُختر بعد»، و«بدون كفالة»
+                                    خيار صريح متاح دائماً حتى للموديل الذي لا كفالات له. */}
                                 <Select<number>
-                                    value={warrantyMonths}
+                                    value={warrantyMonths ?? -1}
                                     onChange={(months) => {
+                                        if (months === -1) { setWarrantyMonths(null); setWarrantyVisits(0); return; }
                                         const period = deviceWarrantyPeriods.find(p => p.months === months);
                                         // المدة والزيارات تُؤخذان معاً من نفس البند، فلا تُفبرك إحداهما.
                                         setWarrantyMonths(period ? period.months : 0);
@@ -2682,8 +2811,8 @@ export default function ContractForm() {
                                     }}
                                     ariaLabel="مدة الكفالة"
                                     className="w-full"
-                                    disabled={deviceWarrantyPeriods.length === 0}
                                     options={[
+                                        { value: -1, label: '— اختر مدة الكفالة —' },
                                         { value: 0, label: 'بدون كفالة' },
                                         ...deviceWarrantyPeriods.map(p => ({ value: p.months, label: p.label })),
                                     ]}
@@ -2695,7 +2824,7 @@ export default function ContractForm() {
                                     تُعرَّف من «إدارة الأجهزة ← الموديل ← فترات الكفالة».
                                 </p>
                             )}
-                            {warrantyMonths > 0 && (
+                            {(warrantyMonths ?? 0) > 0 && (
                                 <p className="text-xs text-slate-400 mt-1 pr-1">
                                     {warrantyVisits > 0 ? `${warrantyVisits} زيارة ضمن مدة الكفالة` : 'تطبق الكفالة عند تشغيل الجهاز ودخوله الخدمة الفعلية.'}
                                 </p>
@@ -2713,6 +2842,25 @@ export default function ContractForm() {
                         minSelectableLevel={3}
                         placeholder="ابحث: المنصور، الكرادة، حي العدل..."
                     />
+
+                    {/* Service branch */}
+                    <Field
+                        label="فرع الخدمة"
+                        hint={serviceBranchLocked
+                            ? (installationLeafGeoId ? 'فرع العقد هو الفرع الوحيد الذي يغطي موقع التركيب' : 'يُفتح الاختيار بعد تحديد موقع التركيب')
+                            : 'اختر الفرع الذي سيخدم الجهاز بعد التركيب'}
+                    >
+                        <select
+                            value={serviceBranchLocked ? '' : (serviceBranchId || String(sellerBranchId ?? ''))}
+                            onChange={e => setServiceBranchId(Number(e.target.value) === sellerBranchId ? '' : e.target.value)}
+                            disabled={serviceBranchLocked}
+                            className={`${inputClass} ${serviceBranchLocked ? 'bg-slate-50 text-slate-500 cursor-not-allowed' : ''}`}
+                        >
+                            {serviceBranchLocked
+                                ? <option value="">{serviceBranchOptions[0]?.name ?? 'فرع العقد'}</option>
+                                : serviceBranchOptions.map(b => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+                        </select>
+                    </Field>
 
                     {/* Detailed Address */}
                     <Field label="أقرب نقطة دالة / تفاصيل العنوان">
@@ -2854,8 +3002,8 @@ export default function ContractForm() {
                                                     {entry.paymentCategory !== 'barter' && entry.amountValue && (
                                                         <span className="text-xs text-slate-500 font-mono mr-2">
                                                             {String(Number(entry.amountValue))} {entry.currency === 'USD' ? '$' : 'ل.س'}
-                                                            {entry.currency === 'USD' && entry.exchangeRate && (
-                                                                <span className="text-slate-400"> = {String(Math.round(Number(entry.amountValue) * Number(entry.exchangeRate)))} ل.س</span>
+                                                            {entry.currency === 'USD' && (
+                                                                <span className="text-slate-400"> = {String(entrySyp(entry))} ل.س</span>
                                                             )}
                                                         </span>
                                                     )}
@@ -2906,14 +3054,20 @@ export default function ContractForm() {
                                                             placeholder={entry.currency === 'USD' ? 'المبلغ USD' : 'المبلغ ل.س'}
                                                             className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:border-sky-400 font-mono" dir="ltr" />
                                                     )}
+                                                    {/* عملة الدفعة: ليرة أو دولار. الدولار يُحوَّل بسعر صرف العقد. */}
                                                     {!isBarter(entry.method) && (
-                                                        <Select<'SYP' | 'USD'>
-                                                            value={entry.currency}
-                                                            onChange={(v) => updateEntry(idx, { currency: v, exchangeRate: v === 'SYP' ? '' : entry.exchangeRate })}
-                                                            ariaLabel="العملة"
-                                                            className="w-20"
-                                                            options={[{ value: 'SYP', label: 'ل.س' }, { value: 'USD', label: 'USD' }]}
-                                                        />
+                                                        <div className="flex shrink-0 rounded-lg border border-slate-200 overflow-hidden text-xs font-bold" role="group" aria-label="عملة الدفعة">
+                                                            {(['SYP', 'USD'] as const).map(cur => (
+                                                                <button key={cur} type="button"
+                                                                    aria-pressed={entry.currency === cur}
+                                                                    disabled={cur === 'USD' && !signingUsdRate}
+                                                                    title={cur === 'USD' && !signingUsdRate ? 'لا يوجد سعر صرف معتمد اليوم' : undefined}
+                                                                    onClick={() => updateEntry(idx, { currency: cur, exchangeRate: '' })}
+                                                                    className={`px-2.5 py-2 transition-colors disabled:opacity-40 ${entry.currency === cur ? (cur === 'USD' ? 'bg-blue-600 text-white' : 'bg-slate-700 text-white') : 'bg-white text-slate-500 hover:bg-slate-50'}`}>
+                                                                    {cur === 'USD' ? '$' : 'ل.س'}
+                                                                </button>
+                                                            ))}
+                                                        </div>
                                                     )}
                                                     <button type="button" onClick={() => deleteEntry(idx)}
                                                         className="p-1.5 rounded-lg text-red-400 hover:text-red-600 hover:bg-red-50 transition-colors">
@@ -2921,21 +3075,16 @@ export default function ContractForm() {
                                                     </button>
                                                 </div>
 
-                                                {/* Exchange rate row (USD only) */}
                                                 {entry.currency === 'USD' && entry.paymentCategory !== 'barter' && (
-                                                    <div className="flex gap-2 items-center">
-                                                        <input
-                                                            type="number" min={0} step="0.01"
-                                                            value={entry.exchangeRate}
-                                                            onChange={e => updateEntry(idx, { exchangeRate: e.target.value })}
-                                                            placeholder="سعر الصرف (ل.س لكل $)"
-                                                            className="flex-1 text-sm border border-orange-200 rounded-lg px-3 py-2 focus:outline-none focus:border-orange-400 bg-orange-50/30 font-mono"
-                                                            dir="ltr"
-                                                        />
-                                                        <span className="text-xs text-slate-500 shrink-0">
-                                                            = {String(Math.round(Number(entry.amountValue) * Number(entry.exchangeRate || 0)))} ل.س
-                                                        </span>
-                                                    </div>
+                                                    entryUsdRate(entry) > 0 ? (
+                                                        <p className="text-xs text-blue-700">
+                                                            بسعر صرف العقد <b className="font-mono">{entryUsdRate(entry).toLocaleString('en-US')} ل.س / $</b>
+                                                            {Number(entry.amountValue) > 0 && <> = <b className="font-mono">{entrySyp(entry).toLocaleString('en-US')} ل.س</b></>}
+                                                            {contractUsdRate == null && <span className="text-slate-400"> · يُثبَّت سعراً للعقد عند تأكيد جدول الأقساط</span>}
+                                                        </p>
+                                                    ) : (
+                                                        <p className="text-xs font-bold text-rose-600">لا يوجد سعر صرف معتمد اليوم — لا يمكن إدخال الدفعة بالدولار.</p>
+                                                    )
                                                 )}
 
                                                 {/* Row 2: conditional sub-fields */}
@@ -3059,6 +3208,19 @@ export default function ContractForm() {
                                     </p>
                                 )}
 
+                                {/* USD link (migr 493): the schedule is fixed in USD at confirmation —
+                                    unless management switched the link off (migr 497). */}
+                                {!scheduleShowsUsd ? (
+                                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
+                                        ربط الأقساط بالدولار موقوف حالياً من الإدارة — جدول الأقساط يُثبَّت بالليرة السورية فقط.
+                                    </div>
+                                ) : <div className={`rounded-xl border px-4 py-2.5 text-xs ${usdRate ? 'border-blue-200 bg-blue-50 text-blue-800' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>
+                                    {usdRateLoading ? 'جارِ تحميل سعر الصرف…'
+                                        : usdRate
+                                            ? <>سعر الصرف المركزي اليوم: <b>{formatPrice(usdRate)} / $</b>{usdRateFrom ? <> (ساري منذ {usdRateFrom})</> : null}. يمكن إدخال كل قسط بالليرة أو بالدولار، ويُثبَّت سعر العقد والمبلغ بالدولار لحظة التأكيد.</>
+                                            : <>لا يوجد سعر صرف معتمد اليوم — لا يمكن تأكيد جدول الأقساط حتى تُدخل الإدارة السعر.</>}
+                                </div>}
+
                                 {installmentDrafts.length > 0 && (
                                     <div className="rounded-xl border border-slate-200 overflow-hidden">
                                         <div className="bg-slate-50 px-4 py-2.5 flex items-center justify-between border-b border-slate-100">
@@ -3074,6 +3236,7 @@ export default function ContractForm() {
                                                     <th className="px-3 py-2 text-right">#</th>
                                                     <th className="px-3 py-2 text-right">تاريخ الاستحقاق</th>
                                                     <th className="px-3 py-2 text-right">المبلغ ل.س</th>
+                                                    {scheduleShowsUsd && <th className="px-3 py-2 text-right">بالدولار $</th>}
                                                     {!installmentsConfirmed && <th className="px-3 py-2" />}
                                                 </tr>
                                             </thead>
@@ -3093,10 +3256,28 @@ export default function ContractForm() {
                                                             {installmentsConfirmed
                                                                 ? <span className="text-sm font-mono font-bold text-slate-800">{formatPrice(Number(inst.amountSyp))}</span>
                                                                 : <input type="number" min={0} value={inst.amountSyp}
-                                                                    onChange={e => setInstallmentDrafts(prev => prev.map((d, i) => i === idx ? { ...d, amountSyp: e.target.value } : d))}
+                                                                    onChange={e => setInstallmentDrafts(prev => prev.map((d, i) => i === idx ? { ...d, amountSyp: e.target.value, amountUsd: undefined } : d))}
                                                                     className="w-28 text-sm border border-slate-200 rounded px-2 py-1 focus:outline-none focus:border-sky-400 font-mono" dir="ltr" />
                                                             }
                                                         </td>
+                                                        {scheduleShowsUsd && <td className="px-3 py-2">
+                                                            {installmentsConfirmed
+                                                                ? <span className="text-sm font-mono text-blue-700" dir="ltr">
+                                                                    {inst.serverAmountUsd != null
+                                                                        ? inst.serverAmountUsd.toFixed(2)
+                                                                        : usdRate ? usdFromSyp(Number(inst.amountSyp) || 0, usdRate).toFixed(2) : '—'}
+                                                                  </span>
+                                                                : <input type="number" min={0} step="0.01" disabled={!usdRate}
+                                                                    value={inst.amountUsd ?? (usdRate && inst.amountSyp !== '' ? String(usdFromSyp(Number(inst.amountSyp) || 0, usdRate)) : '')}
+                                                                    onChange={e => {
+                                                                        const v = e.target.value;
+                                                                        setInstallmentDrafts(prev => prev.map((d, i) => i === idx
+                                                                            ? { ...d, amountUsd: v, amountSyp: usdRate && v !== '' ? String(sypFromUsd(Number(v) || 0, usdRate)) : d.amountSyp }
+                                                                            : d));
+                                                                    }}
+                                                                    className="w-24 text-sm border border-blue-200 rounded px-2 py-1 focus:outline-none focus:border-blue-400 font-mono disabled:bg-slate-50" dir="ltr" />
+                                                            }
+                                                        </td>}
                                                         {!installmentsConfirmed && (
                                                             <td className="px-3 py-2">
                                                                 <button type="button" onClick={() => setInstallmentDrafts(prev => prev.filter((_, i) => i !== idx).map((d, i) => ({ ...d, installmentNumber: i + 1 })))}
@@ -3112,6 +3293,11 @@ export default function ContractForm() {
                                                 <tr>
                                                     <td colSpan={2} className="px-3 py-2 text-slate-500">المجموع</td>
                                                     <td className="px-3 py-2 font-mono text-slate-800">{formatPrice(totalInstallmentSyp)}</td>
+                                                    {scheduleShowsUsd && <td className="px-3 py-2 font-mono text-blue-700" dir="ltr">
+                                                        {installmentDrafts.every(d => d.serverAmountUsd != null) && installmentsConfirmed
+                                                            ? installmentDrafts.reduce((sum, d) => sum + (d.serverAmountUsd ?? 0), 0).toFixed(2)
+                                                            : usdRate ? installmentDrafts.reduce((sum, d) => sum + usdFromSyp(Number(d.amountSyp) || 0, usdRate), 0).toFixed(2) : '—'}
+                                                    </td>}
                                                     {!installmentsConfirmed && <td />}
                                                 </tr>
                                             </tfoot>
@@ -3119,6 +3305,8 @@ export default function ContractForm() {
                                         {!installmentsConfirmed && (
                                             <div className="px-4 py-3 bg-slate-50 border-t border-slate-200">
                                                 <button type="button"
+                                                    disabled={usdLinkEnabled && !usdRate}
+                                                    title={usdLinkEnabled && !usdRate ? 'لا يوجد سعر صرف معتمد اليوم' : undefined}
                                                     onClick={() => setInstallmentsConfirmed(true)}
                                                     className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition-colors">
                                                     <CheckCircle2 className="w-3.5 h-3.5" /> تأكيد الأقساط
@@ -3129,6 +3317,15 @@ export default function ContractForm() {
                                             <div className="px-4 py-3 bg-emerald-50 border-t border-emerald-200 flex items-center justify-center gap-1.5">
                                                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                                                 <span className="text-xs font-bold text-emerald-700">موثق ✓</span>
+                                                {contractUsdRate != null && persistedInstallmentsConfirmed && (
+                                                    <span className="text-xs font-bold text-blue-700 mr-2">سعر العقد: {contractUsdRate.toLocaleString('ar-SY')} ل.س / $</span>
+                                                )}
+                                                {!isOfferLocked && (
+                                                    <button type="button" onClick={handleUnconfirmSchedule} disabled={unconfirming}
+                                                        className="mr-3 text-xs font-bold text-rose-600 hover:text-rose-800 underline disabled:opacity-50">
+                                                        {unconfirming ? 'جارٍ…' : 'إلغاء تأكيد الجدول'}
+                                                    </button>
+                                                )}
                                             </div>
                                         )}
                                     </div>
@@ -3139,6 +3336,7 @@ export default function ContractForm() {
                                     <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-xs text-red-700">
                                         <AlertTriangle className="w-4 h-4 shrink-0" />
                                         مجموع الأقساط ({String(totalInstallmentSyp + (hasDownPayment ? totalPaidSyp : 0))}) لا يساوي الإجمالي ({String(grandTotal)})
+                                        {installmentsConfirmed && ' — الجدول مؤكَّد: ألغِ تأكيد الجدول لتعديله ثم أكّده من جديد.'}
                                     </div>
                                 )}
                             </div>

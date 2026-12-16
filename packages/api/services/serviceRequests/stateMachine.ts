@@ -183,7 +183,12 @@ export async function transitionStatus(
               EXISTS (
                 SELECT 1 FROM service_request_problems problem
                  WHERE problem.service_request_id = service_requests.id
-                   AND problem.deleted_at IS NULL
+                   AND problem.deleted_at IS NULL AND problem.status <> 'cancelled'
+                   AND problem.installed_device_id = service_requests.installed_device_id
+              ) AND NOT EXISTS (
+                SELECT 1 FROM service_request_problems wrong WHERE wrong.service_request_id=service_requests.id
+                  AND wrong.deleted_at IS NULL AND wrong.status <> 'cancelled'
+                  AND wrong.installed_device_id IS DISTINCT FROM service_requests.installed_device_id
               ) AS has_structured_problem,
               reviewed_by_user_id, reopen_count,
               review_required_flag, escalated_at, duplicate_flag, archived_at
@@ -301,6 +306,14 @@ export async function transitionStatus(
       if (row.request_type === 'emergency_maintenance' && !row.has_structured_problem) {
         await rollbackTx(tx);
         return { ok: false, code: 'resolved_at_intake_requires_structured_problem' };
+      }
+      if (['emergency_maintenance','periodic_maintenance'].includes(String(row.request_type))) {
+        const owner = await tx.client.query('SELECT 1 FROM installed_devices WHERE id=$1 AND customer_id=$2 FOR SHARE',
+          [row.installed_device_id, row.beneficiary_client_id]);
+        if (!owner.rowCount) {
+          await rollbackTx(tx);
+          return { ok: false, code: 'installed_device_beneficiary_mismatch' };
+        }
       }
       if (!input.triageNotes || input.triageNotes.trim().length === 0) {
         await rollbackTx(tx);

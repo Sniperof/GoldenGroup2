@@ -1,3 +1,4 @@
+import { contractStatusLabel } from '@golden-crm/shared';
 import { Router } from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -5,6 +6,7 @@ import { requirePermission, resolveTargetBranchId, getOrBuildAuthContext } from 
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
 import { authorizeContract, contractSaleOwnerSql } from '../policies/contractPolicy.js';
 import { assertGeoUnitInScope } from '../services/geoScopeService.js';
+import { resolveBranchForServiceGeoUnit } from '../services/serviceRequests/branchResolutionService.js';
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { promoteClientToLifecycleStatus } from '../services/clientLifecycleService.js';
 import { annotateDuplicateLinkReferrers } from '../services/candidateReferrer.js';
@@ -41,12 +43,51 @@ import {
   PeriodicMaintenanceTransferError,
 } from '../services/periodicMaintenanceTasks.js';
 import { checkContractWarranty } from '../lib/contractWarrantyPolicy.js';
+import { labelDeviceChange } from '../services/deviceActivityContext.js';
+import {
+  FxRateMissingError,
+  attachUsdDues,
+  ScheduleUnconfirmError,
+  confirmContractScheduleUsd,
+  getContractFxInfo,
+  snapshotContractUsdRate,
+  unconfirmContractSchedule,
+  fxReferenceDeleteMessage,
+  isUsdCashEntry,
+  priceContractSigningEntry,
+  resolveContractSigningRate,
+} from '../services/fxRates.js';
 import {
   isInstallationGeoLevel,
   readInstallationGeoUnitId,
   INSTALLATION_GEO_LEVEL_ERROR,
   INSTALLATION_GEO_LEVEL_ERROR_CODE,
 } from '../lib/installationGeoLevel.js';
+
+// «فرع الخدمة»: either the contract's own branch, or an active branch covering the
+// installation location. Returns the branch to store, or an Arabic error.
+async function resolveContractServiceBranch(
+  requested: unknown,
+  contractBranchId: number,
+  installationGeoUnitId: number | null,
+): Promise<{ ok: boolean; branchId: number; error: string }> {
+  if (requested === undefined || requested === null || requested === '') {
+    return { ok: true, branchId: contractBranchId, error: '' };
+  }
+  const wanted = Number(requested);
+  if (!Number.isInteger(wanted) || wanted <= 0) {
+    return { ok: false, branchId: contractBranchId, error: 'فرع الخدمة غير صالح' };
+  }
+  if (wanted === Number(contractBranchId)) return { ok: true, branchId: wanted, error: '' };
+  if (!installationGeoUnitId) {
+    return { ok: false, branchId: contractBranchId, error: 'لا يمكن اختيار فرع خدمة مختلف قبل تحديد موقع التركيب' };
+  }
+  const { candidates } = await resolveBranchForServiceGeoUnit(installationGeoUnitId);
+  if (!candidates.some(b => Number(b.branchId) === wanted)) {
+    return { ok: false, branchId: contractBranchId, error: 'فرع الخدمة المختار لا يغطي موقع تركيب الجهاز' };
+  }
+  return { ok: true, branchId: wanted, error: '' };
+}
 
 const router = Router();
 router.use(requireAuth);
@@ -128,8 +169,15 @@ const contractSelect = `
   (SELECT name FROM branches WHERE id = c.branch_id LIMIT 1) AS "branchName",
   (SELECT name FROM branches WHERE id = c.service_branch_id LIMIT 1) AS "serviceBranchName",
   (SELECT name FROM hr_users WHERE id = c.created_by LIMIT 1) AS "createdByName",
-  (SELECT name FROM employees WHERE id = c.sale_owner_id LIMIT 1) AS "saleOwnerName"
-`;
+  (SELECT name FROM employees WHERE id = c.sale_owner_id LIMIT 1) AS "saleOwnerName",
+  -- Installment currency (migr 493/497): USD when the schedule was fixed in USD,
+  -- SYP when confirmed without the link, NULL when there is no confirmed schedule yet.
+  CASE
+    WHEN c.payment_type IS DISTINCT FROM 'installment' THEN NULL
+    WHEN EXISTS (SELECT 1 FROM contract_installments ci WHERE ci.contract_id = c.id AND ci.amount_usd IS NOT NULL) THEN 'USD'
+    WHEN EXISTS (SELECT 1 FROM contract_installments ci WHERE ci.contract_id = c.id AND ci.confirmed) THEN 'SYP'
+  END AS "installmentCurrency"
+`
 
 function mapContract(c: any) {
   return {
@@ -370,7 +418,8 @@ async function fetchProjectedDuesByContractIds(dbClient: any, contractIds: numbe
       ORDER BY i.contract_id, i.installment_number`,
     [contractIds],
   );
-  return rows.map(mapDue);
+  // USD-linked installments carry today's due (usdDue); legacy → null.
+  return attachUsdDues(dbClient, rows.map(mapDue), 'id');
 }
 
 /**
@@ -757,7 +806,7 @@ router.get('/creation-context/visit/:visitId', requirePermission('contracts.crea
 // deliberately avoids the full client projection, aggregate KPIs and COUNT(*)
 // used by the clients records page.
 router.get('/customer-lookup', requirePermission('contracts.create'), async (req, res) => {
-  const targetBranchId = resolveTargetBranchId(req, res);
+  const targetBranchId = resolveTargetBranchId(req, res, undefined, 'contracts.create');
   if (targetBranchId == null) return;
 
   const query = typeof req.query.q === 'string' ? req.query.q : '';
@@ -789,7 +838,7 @@ router.get('/customer-context/:clientId', requirePermission('contracts.create'),
     return res.status(400).json({ error: 'معرف الزبون غير صالح', code: 'INVALID_CUSTOMER_ID' });
   }
 
-  const targetBranchId = resolveTargetBranchId(req, res);
+  const targetBranchId = resolveTargetBranchId(req, res, undefined, 'contracts.create');
   if (targetBranchId == null) return;
 
   try {
@@ -941,19 +990,27 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
       [contract.id],
     ),
     pool.query(
-      `SELECT id, method, currency, amount_value AS "amountValue", exchange_rate AS "exchangeRate",
-              amount_syp AS "amountSyp", reference_number AS "referenceNumber",
-              barter_name AS "barterName", barter_value_syp AS "barterValueSyp",
-              received_by_employee_id AS "receivedByEmployeeId", received_at AS "receivedAt", notes,
-              entry_type AS "entryType", installment_id AS "installmentId"
-       FROM contract_payment_entries WHERE contract_id = $1 ORDER BY id`,
+      `SELECT p.id, p.method, p.currency, p.amount_value AS "amountValue", p.exchange_rate AS "exchangeRate",
+              p.amount_syp AS "amountSyp", p.reference_number AS "referenceNumber",
+              p.barter_name AS "barterName", p.barter_value_syp AS "barterValueSyp",
+              p.received_by_employee_id AS "receivedByEmployeeId", p.received_at AS "receivedAt", p.notes,
+              p.entry_type AS "entryType", p.installment_id AS "installmentId",
+              p.reverses_entry_id AS "reversesEntryId",
+              u.name AS "receivedByName",
+              i.installment_number AS "installmentNumber"
+         FROM contract_payment_entries p
+         LEFT JOIN hr_users u ON u.id = p.received_by_employee_id
+         LEFT JOIN contract_installments i ON i.id = p.installment_id
+        WHERE p.contract_id = $1
+        ORDER BY p.received_at, p.id`,
       [contract.id],
     ),
     pool.query(
       `SELECT id, installment_number AS "installmentNumber", due_date AS "dueDate",
               amount_syp AS "amountSyp", status, paid_amount AS "paidAmount",
               remaining_balance AS "remainingBalance", confirmed,
-              collection_owner_id AS "collectionOwnerId"
+              collection_owner_id AS "collectionOwnerId",
+              amount_usd::float AS "amountUsd"
        FROM contract_installments WHERE contract_id = $1 ORDER BY installment_number`,
       [contract.id],
     ),
@@ -961,6 +1018,9 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
       ? pool.query(`SELECT id, label, percentage FROM device_discounts WHERE id = $1`, [contract.discountId])
       : Promise.resolve({ rows: [] as any[] }),
   ]);
+  // USD link (migr 493): today's due for USD-linked installments + contract rate info.
+  const installmentsWithUsd = await attachUsdDues(pool, installmentsResult.rows, 'id');
+  const fx = await getContractFxInfo(pool, Number(contract.id));
   const dues = installmentsResult.rows
     .filter((inst: any) => Number(inst.remainingBalance) > 0)
     .map((inst: any) => mapDue({
@@ -980,11 +1040,49 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
       escalated: false,
     }));
 
+  // USD-linked installments: the open-dues projection shows today's due.
+  const usdByInstallment = new Map(installmentsWithUsd.map((i: any) => [Number(i.id), i.usdDue]));
+  const duesWithUsd = dues.map((d: any) => ({ ...d, usdDue: usdByInstallment.get(Number(d.id)) ?? null }));
+
+  // Detail-only context (kept out of contractSelect so list queries stay lean):
+  // cancellation record, the device's warranties, and the source task's type.
+  const [cancellationResult, warrantiesResult, sourceTaskResult] = await Promise.all([
+    pool.query(
+      `SELECT c.cancellation_reason AS "reasonCode",
+              COALESCE(NULLIF(TRIM(sl.metadata->>'label'), ''), NULLIF(TRIM(c.cancellation_reason), '')) AS "reasonLabel",
+              c.cancelled_at AS "cancelledAt",
+              u.name AS "cancelledByName"
+         FROM contracts c
+         LEFT JOIN system_lists sl
+           ON sl.category = 'contract_cancellation_reasons' AND sl.value = c.cancellation_reason
+         LEFT JOIN hr_users u ON u.id = c.cancelled_by
+        WHERE c.id = $1 AND c.status = 'cancelled'`,
+      [contract.id],
+    ),
+    pool.query(
+      `SELECT w.id, w.warranty_type AS "warrantyType", w.status,
+              w.start_date AS "startDate", w.end_date AS "endDate", w.months,
+              w.activated_at AS "activatedAt", w.cancellation_reason AS "cancellationReason",
+              w.cancelled_at AS "cancelledAt"
+         FROM device_warranties w
+         JOIN installed_devices d ON d.id = w.device_id
+        WHERE d.contract_id = $1
+        ORDER BY (w.warranty_type = 'contract') DESC, w.start_date NULLS LAST, w.id`,
+      [contract.id],
+    ),
+    contract.sourceOpenTaskId
+      ? pool.query(`SELECT task_type AS "taskType" FROM open_tasks WHERE id = $1`, [contract.sourceOpenTaskId])
+      : Promise.resolve({ rows: [] as any[] }),
+  ]);
+
   res.json({
     ...contract,
+    cancellation: cancellationResult.rows[0] ?? null,
+    warranties: warrantiesResult.rows,
+    sourceOpenTaskType: sourceTaskResult.rows[0]?.taskType ?? null,
     installationGeoPath,
     ownershipDisplay,
-    dues,
+    dues: duesWithUsd,
     tasks,
     client: client ? {
       ...client,
@@ -993,7 +1091,11 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
     } : null,
     lineItems: lineItemResult.rows,
     paymentEntries: paymentEntriesResult.rows,
-    installments: installmentsResult.rows,
+    installments: installmentsWithUsd.map((inst) => ({
+      ...inst,
+      remainingUsd: inst.usdDue?.remainingUsd ?? null,
+    })),
+    fx,
     discount: discountResult.rows[0] ?? null,
   });
 });
@@ -1061,6 +1163,50 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
  *       500:
  *         description: Server error
  */
+// Owner decision 2026-11-17 (replaces D1 "signing payments SYP only"): a
+// contract's down payment may be received in USD, converted at the contract's
+// own rate (fxRates.resolveContractSigningRate). The server prices every USD
+// entry itself; the client's typed rate and SYP equivalent are never trusted.
+async function priceContractSigningEntries(db: any, contractId: number | null, entries: any[]): Promise<any[]> {
+  const list = Array.isArray(entries) ? entries : [];
+  const needsRate = list.some((e) => isUsdCashEntry(e?.currency, e?.method));
+  const rate = needsRate ? await resolveContractSigningRate(db, contractId) : null;
+  return list.map((e) => priceContractSigningEntry(e, rate));
+}
+
+async function insertContractSigningEntry(db: any, contractId: number, entry: any): Promise<void> {
+  await db.query(
+    `INSERT INTO contract_payment_entries
+      (contract_id, method, currency, amount_value, exchange_rate, amount_syp,
+       reference_number, barter_name, barter_value_syp, received_by_employee_id, notes,
+       entry_type, installment_id, ref_rate, ref_usd)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+    [contractId, entry.method, entry.currency || 'SYP', entry.amountValue || 0,
+     entry.exchangeRate || null, entry.amountSyp || 0,
+     entry.referenceNumber || null, entry.barterName || null,
+     entry.barterValueSyp || null, entry.receivedByEmployeeId || null,
+     entry.notes || null,
+     entry.entryType || 'collection',
+     entry.installmentId || null,
+     // null → the reference trigger (migr 494) stamps the day's central rate.
+     entry.refRate ?? null,
+     entry.refUsd ?? null],
+  );
+}
+/** Content identity of a contract payment entry (draft re-save keeps unchanged rows). */
+function paymentEntryContentKey(e: {
+  method: any; currency: any; amountValue: any; amountSyp: any; referenceNumber: any; barterName: any;
+  barterValueSyp: any; notes: any; entryType: any; installmentId: any;
+}): string {
+  const n = (v: any) => (v == null || v === '' ? '' : String(Number(v)));
+  const t = (v: any) => (v == null ? '' : String(v).trim());
+  // A USD down payment is identified by its USD amount: re-saving an unchanged
+  // draft keeps the row and the rate it was saved at (its SYP is server-derived).
+  const syp = isUsdCashEntry(e.currency, e.method) ? '' : n(e.amountSyp);
+  return [t(e.method), t(e.currency).toUpperCase() || 'SYP', n(e.amountValue), syp, t(e.referenceNumber),
+    t(e.barterName), n(e.barterValueSyp), t(e.notes), t(e.entryType) || 'collection', n(e.installmentId)].join('|');
+}
+
 router.post('/', requirePermission('contracts.create'), async (req, res) => {
   let c = { ...req.body };
   const rawSourceVisitId = c.sourceVisitId ?? c.source_visit_id ?? null;
@@ -1098,7 +1244,7 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     return res.status(400).json({ error: tradeinDetails.error, code: tradeinDetails.code });
   }
   const derivedStatus = deriveContractWriteStatus(c.status);
-  const targetBranchId = resolveTargetBranchId(req, res, c.branchId);
+  const targetBranchId = resolveTargetBranchId(req, res, c.branchId, 'contracts.create');
   if (targetBranchId == null) return;
 
   // Manual creation must not trust a posted customer id/name. Resolve the
@@ -1166,6 +1312,15 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
         code: geoCheck.reason,
       });
     }
+  }
+
+  const serviceBranchCheck = await resolveContractServiceBranch(
+    c.serviceBranchId,
+    targetBranchId,
+    installationGeoUnitForCheck ? Number(installationGeoUnitForCheck) : null,
+  );
+  if (!serviceBranchCheck.ok) {
+    return res.status(400).json({ error: serviceBranchCheck.error, code: 'invalid_service_branch' });
   }
 
   // Installation address must be a sub-district (ناحية) or a neighbourhood
@@ -1297,7 +1452,7 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
        derivedStatus, targetBranchId,
        // Service branch defaults to the sale branch (= client = entering employee
        // branch) until cross-branch service is wired up. Seeds the device branch.
-       c.serviceBranchId ?? targetBranchId,
+       serviceBranchCheck.branchId,
        tradeinDetails.saleType,
        c.discountId || null, c.saleSource || null,
        c.closingEmployeeId || null, c.invoiceNotes || null,
@@ -1355,21 +1510,12 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     }
 
     if (Array.isArray(c.paymentEntries) && c.paymentEntries.length > 0) {
-      for (const entry of c.paymentEntries) {
-        await client.query(
-          `INSERT INTO contract_payment_entries
-            (contract_id, method, currency, amount_value, exchange_rate, amount_syp,
-             reference_number, barter_name, barter_value_syp, received_by_employee_id, notes,
-             entry_type, installment_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-          [contract.id, entry.method, entry.currency || 'SYP', entry.amountValue || 0,
-           entry.exchangeRate || null, entry.amountSyp || 0,
-           entry.referenceNumber || null, entry.barterName || null,
-           entry.barterValueSyp || null, entry.receivedByEmployeeId || null,
-           entry.notes || null,
-           entry.entryType || 'collection',
-           entry.installmentId || null],
-        );
+      // USD down payment → the contract's rate (a new contract has no snapshot
+      // yet, so today's rate; the confirmation below snapshots that same rate
+      // and re-prices these entries if it ever differs).
+      const priced = await priceContractSigningEntries(client, null, c.paymentEntries);
+      for (const entry of priced) {
+        await insertContractSigningEntry(client, Number(contract.id), entry);
       }
     }
 
@@ -1381,6 +1527,10 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
            VALUES ($1,$2,$3,$4,$4,$5)`,
           [contract.id, inst.installmentNumber, inst.dueDate, inst.amountSyp || 0, inst.confirmed === true],
         );
+      }
+      // USD link (migr 493): a schedule saved already confirmed is a confirmation.
+      if (c.installments.some((inst: any) => inst?.confirmed === true)) {
+        await snapshotContractUsdRate(client, Number(contract.id));
       }
     }
 
@@ -1405,6 +1555,9 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     res.json({ ...mapContract(contract), dues: duesResult });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (err instanceof FxRateMissingError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     const conflict = deviceSerialConflictPayload(err);
     if (conflict) return res.status(409).json(conflict);
     const sourceConflict = contractSourceUniquenessConflictPayload(err);
@@ -1467,8 +1620,8 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
  */
 router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
   const authContext = req.authContext!;
-  // DEC-CT-15: we need the previous status to detect the draft→active transition
-  // and trigger the auto-freeze of the legal copy.
+  // Pre-read for validation only. The draft check is repeated under a row lock
+  // inside the write transaction, so a concurrent /approve cannot be overwritten.
   const { rows: existing } = await pool.query(
     `SELECT c.branch_id, c.status AS "prevStatus", c.device_model_id AS "deviceModelId",
             c.customer_id AS "customerId", c.customer_name AS "customerName",
@@ -1477,6 +1630,7 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
             c.source_task_offer_id AS "sourceTaskOfferId",
             c.sale_reference_number AS "saleReferenceNumber",
             c.sale_owner_id AS "saleOwnerId",
+            c.service_branch_id AS "serviceBranchId",
             COALESCE(d.installation_geo_unit_id, NULLIF(c.draft_device_payload->>'installationGeoUnitId', '')::int) AS "installationGeoUnitId"
        FROM contracts c
        LEFT JOIN installed_devices d ON d.contract_id = c.id
@@ -1506,6 +1660,38 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
     }
     throw error;
   }
+
+  // Manual drafts: the buyer is never taken on trust from the body, as in
+  // POST /contracts. A changed customer is re-resolved through the same
+  // branch/assignment scope as the picker; an unchanged one keeps the stored
+  // name. (Visit-bound drafts are already frozen by the provenance binding.)
+  if (existing[0].sourceVisitId == null) {
+    const requestedCustomerId = Number(c.customerId);
+    if (requestedCustomerId === Number(existing[0].customerId)) {
+      c.customerId = existing[0].customerId;
+      c.customerName = existing[0].customerName;
+    } else {
+      if (!Number.isInteger(requestedCustomerId) || requestedCustomerId <= 0) {
+        return res.status(400).json({ error: 'يجب اختيار زبون صالح', code: 'INVALID_CUSTOMER_ID' });
+      }
+      try {
+        const customer = await loadContractCustomerContext(
+          pool,
+          authContext,
+          Number(existing[0].branch_id),
+          requestedCustomerId,
+        );
+        c.customerId = customer.id;
+        c.customerName = customer.name;
+      } catch (error) {
+        if (error instanceof ContractCustomerLookupError) {
+          return res.status(error.status).json({ error: error.message, code: error.code });
+        }
+        throw error;
+      }
+    }
+  }
+
   const tradeinDetails = normalizeContractTradeinDetails(
     c.saleType,
     c.oldContractNumber,
@@ -1541,7 +1727,7 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
   // Visit provenance fixes the sale owner at creation. Manual contracts retain
   // the established rule: editable in draft, frozen once they leave draft.
   const requestedSaleOwnerId = c.saleOwnerId ? Number(c.saleOwnerId) : null;
-  const saleOwnerFrozen = prevStatus !== 'draft' || existing[0].sourceVisitId != null;
+  const saleOwnerFrozen = existing[0].sourceVisitId != null;
   if (!saleOwnerFrozen) {
     const currentUserEmployeeId = (req as any).user?.employeeId ?? null;
     if (!canAssignSaleOwner(authContext, existing[0].branch_id, currentUserEmployeeId, requestedSaleOwnerId)) {
@@ -1566,6 +1752,26 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
       });
     }
   }
+
+  // «فرع الخدمة» (draft only — approved contracts returned 409 above). An explicit
+  // value must be valid; when none is sent the stored one is kept, falling back to
+  // the contract branch if the (possibly changed) location is no longer covered by it.
+  const effectiveInstallGeo = installationGeoUnitForCheck
+    ? Number(installationGeoUnitForCheck)
+    : (existing[0].installationGeoUnitId ? Number(existing[0].installationGeoUnitId) : null);
+  const serviceBranchExplicit = c.serviceBranchId !== undefined && c.serviceBranchId !== null && c.serviceBranchId !== '';
+  let serviceBranchCheck = await resolveContractServiceBranch(
+    serviceBranchExplicit ? c.serviceBranchId : existing[0].serviceBranchId,
+    existing[0].branch_id,
+    effectiveInstallGeo,
+  );
+  if (!serviceBranchCheck.ok) {
+    if (serviceBranchExplicit) {
+      return res.status(400).json({ error: serviceBranchCheck.error, code: 'invalid_service_branch' });
+    }
+    serviceBranchCheck = { ok: true, branchId: Number(existing[0].branch_id), error: '' };
+  }
+  const serviceBranchIdToStore = serviceBranchCheck.branchId;
 
   // Neighborhood-level requirement (الحي / level 4). Enforced only when the
   // installation address actually changes, so legacy contracts with a coarser
@@ -1607,6 +1813,19 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
   const pgClient = await pool.connect();
   try {
     await pgClient.query('BEGIN');
+    // Same lock as /approve and /reject: re-check the draft state under it.
+    const { rows: locked } = await pgClient.query(
+      'SELECT status FROM contracts WHERE id = $1 FOR UPDATE',
+      [req.params.id],
+    );
+    if (locked[0]?.status !== 'draft') {
+      await pgClient.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'لا يمكن تعديل عقد بعد اعتماده',
+        code: 'contract_not_editable_after_approval',
+        status: locked[0]?.status ?? null,
+      });
+    }
     await syncClientLegalIdentity(pgClient, c.customerId, {
       fatherName: c.fatherName,
       nationalId: c.nationalId ?? c.buyerNationalId,
@@ -1636,7 +1855,8 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
         sale_reference_number=$30, no_closing_reason_id=$31, sale_subtype=$32,
         sale_owner_id = CASE WHEN $33::boolean THEN sale_owner_id ELSE $34 END,
         contract_referrers=$35, draft_device_payload=$36,
-        sale_type=$37, old_contract_number=$38, old_device_condition=$39
+        sale_type=$37, old_contract_number=$38, old_device_condition=$39,
+        service_branch_id=$41
         -- offer_team_snapshot is deliberately NOT updated here: DEC-CT-13 freezes it at creation.
       WHERE id=$40`,
       [c.contractNumber, c.customerId, c.customerName, c.contractDate,
@@ -1665,7 +1885,8 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
        tradeinDetails.saleType,
        tradeinDetails.oldContractNumber,
        tradeinDetails.oldDeviceCondition,
-       req.params.id]
+       req.params.id,
+       serviceBranchIdToStore]
     );
 
     // وسم التجربة لزوم: التعديل قد يبدّل النوع الفرعي وهو ما زال مسودة.
@@ -1798,27 +2019,49 @@ router.post('/:id/payment-entries', requirePermission('contracts.edit'), async (
         status: contract.status,
       });
     }
-    await pgClient.query('DELETE FROM contract_payment_entries WHERE contract_id = $1', [contractId]);
-    for (const entry of entries) {
-      await pgClient.query(
-        `INSERT INTO contract_payment_entries
-          (contract_id, method, currency, amount_value, exchange_rate, amount_syp,
-           reference_number, barter_name, barter_value_syp, received_by_employee_id, notes,
-           entry_type, installment_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-        [contractId, entry.method, entry.currency || 'SYP', entry.amountValue || 0,
-         entry.exchangeRate || null, entry.amountSyp || 0,
-         entry.referenceNumber || null, entry.barterName || null,
-         entry.barterValueSyp || null, entry.receivedByEmployeeId || null,
-         entry.notes || null,
-         entry.entryType || 'collection',
-         entry.installmentId || null],
-      );
+    // USD down payment → priced server-side at the contract's rate (snapshot
+    // if the schedule is already confirmed, otherwise today's rate).
+    const pricedEntries = await priceContractSigningEntries(pgClient, contractId, entries);
+    // D1: a draft re-save must not reset an unchanged entry (its received_at
+    // and its reference rate). Existing rows whose content matches an incoming
+    // entry are kept as they are; only the rest are deleted / inserted.
+    const { rows: existingEntries } = await pgClient.query(
+      `SELECT id, method, currency, amount_value, amount_syp, reference_number, barter_name,
+              barter_value_syp, notes, entry_type, installment_id
+         FROM contract_payment_entries WHERE contract_id = $1 ORDER BY id`,
+      [contractId],
+    );
+    const keptIds = new Set<number>();
+    const toInsert: any[] = [];
+    for (const entry of pricedEntries) {
+      const key = paymentEntryContentKey({
+        method: entry.method, currency: entry.currency || 'SYP', amountValue: entry.amountValue || 0,
+        amountSyp: entry.amountSyp || 0, referenceNumber: entry.referenceNumber, barterName: entry.barterName,
+        barterValueSyp: entry.barterValueSyp, notes: entry.notes, entryType: entry.entryType || 'collection',
+        installmentId: entry.installmentId,
+      });
+      const match = existingEntries.find((r: any) => !keptIds.has(Number(r.id)) && paymentEntryContentKey({
+        method: r.method, currency: r.currency, amountValue: r.amount_value, amountSyp: r.amount_syp,
+        referenceNumber: r.reference_number, barterName: r.barter_name, barterValueSyp: r.barter_value_syp,
+        notes: r.notes, entryType: r.entry_type, installmentId: r.installment_id,
+      }) === key);
+      if (match) keptIds.add(Number(match.id));
+      else toInsert.push(entry);
+    }
+    await pgClient.query(
+      'DELETE FROM contract_payment_entries WHERE contract_id = $1 AND NOT (id = ANY($2::int[]))',
+      [contractId, [...keptIds]],
+    );
+    for (const entry of toInsert) {
+      await insertContractSigningEntry(pgClient, contractId, entry);
     }
     await pgClient.query('COMMIT');
-    res.json({ success: true });
+    res.json({ success: true, kept: keptIds.size, inserted: toInsert.length });
   } catch (err) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof FxRateMissingError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     throw err;
   } finally {
     pgClient.release();
@@ -1920,6 +2163,7 @@ router.post('/:id/installments', requirePermission('contracts.edit'), async (req
     );
     const lockedNumbers = new Set(confirmedRows.map((r: any) => Number(r.installment_number)));
     await pgClient.query('DELETE FROM contract_installments WHERE contract_id = $1 AND confirmed = FALSE', [contractId]);
+    let insertedConfirmed = false;
     for (const inst of installments) {
       if (lockedNumbers.has(Number(inst.installmentNumber))) continue;
       await pgClient.query(
@@ -1928,11 +2172,26 @@ router.post('/:id/installments', requirePermission('contracts.edit'), async (req
          VALUES ($1,$2,$3,$4,$4,$5)`,
         [contractId, inst.installmentNumber, inst.dueDate, inst.amountSyp || 0, inst.confirmed === true],
       );
+      if (inst.confirmed === true) insertedConfirmed = true;
+    }
+    // USD link (migr 493, D2): confirming rows here is a confirmation. An
+    // existing snapshot is reused, never retaken. With no confirmed row left
+    // the snapshot is dropped; it is taken again at the next confirmation.
+    if (insertedConfirmed) {
+      await confirmContractScheduleUsd(pgClient, contractId, 1);
+    } else if (lockedNumbers.size === 0) {
+      await pgClient.query(
+        'UPDATE contracts SET usd_rate_snapshot = NULL, usd_rate_snapshot_at = NULL WHERE id = $1 AND usd_rate_snapshot IS NOT NULL',
+        [contractId],
+      );
     }
     await pgClient.query('COMMIT');
     res.json({ success: true });
   } catch (err) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof FxRateMissingError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     throw err;
   } finally {
     pgClient.release();
@@ -2000,14 +2259,63 @@ router.post('/:id/installments/confirm', requirePermission('contracts.edit'), as
         status: contract.status,
       });
     }
-    await pgClient.query(
-      'UPDATE contract_installments SET confirmed = TRUE WHERE contract_id = $1',
+    const newly = await pgClient.query(
+      'UPDATE contract_installments SET confirmed = TRUE WHERE contract_id = $1 AND confirmed = FALSE',
       [contractId],
     );
+    // USD link (migr 493, D2/D4): a fresh confirmation snapshots today's rate and
+    // fixes amount_usd server-side (no rate → refused). Confirming an already
+    // confirmed schedule is a no-op — never a silent re-snapshot, and a draft
+    // confirmed before the USD link stays legacy until unconfirmed + reconfirmed.
+    const usdRateSnapshot = await confirmContractScheduleUsd(pgClient, contractId, newly.rowCount ?? 0);
     await pgClient.query('COMMIT');
-    res.json({ success: true });
+    res.json({ success: true, usdRateSnapshot });
   } catch (err) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof FxRateMissingError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
+    throw err;
+  } finally {
+    pgClient.release();
+  }
+});
+
+// POST /api/contracts/:id/installments/unconfirm — «إلغاء تأكيد الجدول» (D2).
+// Draft only, contracts.edit. Unlocks the schedule for editing: every row back
+// to unconfirmed, amount_usd and the contract snapshot cleared. Refused when an
+// installment already carries a payment. The next confirmation takes today's rate.
+router.post('/:id/installments/unconfirm', requirePermission('contracts.edit'), async (req, res) => {
+  const contractId = Number(req.params.id);
+  const pgClient = await pool.connect();
+  try {
+    await pgClient.query('BEGIN');
+    const contract = await loadDraftContractForEdit(pgClient, contractId, true);
+    if (!contract) {
+      await pgClient.query('ROLLBACK');
+      return res.status(404).json({ error: 'العقد غير موجود' });
+    }
+    const editAccess = await authorizeContract(req.authContext!, 'contracts.edit', contract);
+    if (!editAccess.allowed) {
+      await pgClient.query('ROLLBACK');
+      return res.status(403).json({ error: 'غير مسموح' });
+    }
+    if (contract.status !== 'draft') {
+      await pgClient.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'لا يمكن إلغاء تأكيد جدول أقساط عقد بعد اعتماده',
+        code: 'contract_not_editable_after_approval',
+        status: contract.status,
+      });
+    }
+    const unconfirmed = await unconfirmContractSchedule(pgClient, contractId);
+    await pgClient.query('COMMIT');
+    res.json({ success: true, unconfirmed });
+  } catch (err) {
+    await pgClient.query('ROLLBACK');
+    if (err instanceof ScheduleUnconfirmError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     throw err;
   } finally {
     pgClient.release();
@@ -2060,7 +2368,14 @@ router.delete('/:id', requirePermission('contracts.delete'), async (req, res) =>
   if (!existing[0]) return res.status(404).json({ message: 'العقد غير موجود' });
   const access = authorize(authContext, { permission: 'contracts.delete', branchId: existing[0].branch_id });
   if (!access.allowed) return res.status(403).json({ message: 'غير مسموح' });
-  await pool.query('DELETE FROM contracts WHERE id = $1', [req.params.id]);
+  try {
+    await pool.query('DELETE FROM contracts WHERE id = $1', [req.params.id]);
+  } catch (err: any) {
+    // D7: rows referenced by the FX ledger / reversal links are RESTRICTed (migr 496).
+    const msg = fxReferenceDeleteMessage(err, 'contract');
+    if (msg) return res.status(409).json({ error: msg, message: msg, code: 'fx_reference_restrict' });
+    throw err;
+  }
   res.json({ success: true });
 });
 
@@ -2243,7 +2558,9 @@ function toNullableNumber(value: unknown): number | null {
 }
 
 function buildDraftDevicePayload(c: any) {
-  const warrantyMonths = Number(c.warrantyMonths) || 0;
+  // null = warranty not chosen yet (blocks approval); 0 = «بدون كفالة» chosen.
+  const warrantyChosen = c.warrantyMonths !== null && c.warrantyMonths !== undefined && c.warrantyMonths !== '';
+  const warrantyMonths = warrantyChosen ? Math.max(0, Number(c.warrantyMonths) || 0) : null;
   const warrantyVisits = Number(c.warrantyVisits) > 0 ? Number(c.warrantyVisits) : null;
   // أعمق وحدة مختارة: اختيار ناحية يملأ `subId` ويترك `neighborhoodId` فارغاً،
   // فقراءة الخانة الرابعة وحدها كانت ستُسقط عنوان التركيب بصمت.
@@ -2262,8 +2579,8 @@ function buildDraftDevicePayload(c: any) {
     installationAddressText: c.detailedAddress?.trim?.() || c.installationAddressText || null,
     installationLat: toNullableNumber(c.mapPosition?.[0] ?? c.installationLat),
     installationLng: toNullableNumber(c.mapPosition?.[1] ?? c.installationLng),
-    warrantyMonths: warrantyMonths > 0 ? warrantyMonths : null,
-    warrantyVisits,
+    warrantyMonths,
+    warrantyVisits: warrantyMonths ? warrantyVisits : null,
   };
 }
 
@@ -2304,7 +2621,8 @@ async function applyDevicePayloadToInstalledDevice(dbClient: any, contractId: nu
       payload.installationAddressText || null,
       payload.installationLat ?? null,
       payload.installationLng ?? null,
-      payload.warrantyMonths || null,
+      // 0 is kept: «بدون كفالة» chosen explicitly (null = legacy / unknown).
+      payload.warrantyMonths ?? null,
       payload.warrantyVisits || null,
       null,
       contractId,
@@ -2333,6 +2651,9 @@ async function collectApprovalIssues(
             c.buyer_national_id_issue_date, c.buyer_national_id_box,
             COALESCE(d.installation_geo_unit_id,
                      NULLIF(c.draft_device_payload->>'installationGeoUnitId', '')::int) AS geo_unit_id,
+            -- Warranty must be an explicit choice (a period or «بدون كفالة» = 0).
+            (d.id IS NULL AND c.draft_device_payload IS NOT NULL
+               AND NULLIF(c.draft_device_payload->>'warrantyMonths', '') IS NULL) AS warranty_not_chosen,
             (SELECT cu.father_name FROM clients cu WHERE cu.id = c.customer_id) AS father_name,
             (SELECT cu.national_id  FROM clients cu WHERE cu.id = c.customer_id) AS national_id
        FROM contracts c
@@ -2344,6 +2665,7 @@ async function collectApprovalIssues(
   if (!c) return ['العقد غير موجود'];
 
   if (!c.geo_unit_id) issues.push('عنوان التركيب مطلوب (الناحية أو الحي)');
+  if (c.warranty_not_chosen) issues.push('مدة كفالة العقد غير محددة — اختر مدة من كفالات الجهاز أو «بدون كفالة» صراحةً');
 
   const finalPrice = Number(c.final_price) || 0;
   const subtypeWaives = c.sale_subtype === 'temporary' || c.sale_subtype === 'free';
@@ -2419,6 +2741,8 @@ router.post('/:id/approve', async (req, res) => {
   const pgClient = await pool.connect();
   try {
     await pgClient.query('BEGIN');
+    // Labels the device created and filled by this approval (device log, 498).
+    await labelDeviceChange(pgClient, 'contract_approved');
 
     // Pessimistic lock so two approvers can't race.
     const { rows: cur } = await pgClient.query(
@@ -2446,7 +2770,7 @@ router.post('/:id/approve', async (req, res) => {
     if (c.status !== 'draft') {
       await pgClient.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن الموافقة على عقد بحالة "${c.status}". الموافقة متاحة فقط للعقود بحالة "draft".`,
+        error: `لا يمكن الموافقة على عقد بحالة «${contractStatusLabel(c.status)}». الموافقة متاحة فقط للعقود بحالة «${contractStatusLabel('draft')}».`,
       });
     }
 
@@ -2476,6 +2800,11 @@ router.post('/:id/approve', async (req, res) => {
         issues,
       });
     }
+
+    // USD link (migr 493): no recomputation at approval, and (D4) no snapshot
+    // either — a draft confirmed before the USD link stays legacy. A changed rate
+    // since confirmation is only a warning (UI before approving + response).
+    const fxAtApproval = await getContractFxInfo(pgClient, contractId);
 
     // Plan §4 — Approve is the freeze point for sale_owner_id. The approver may
     // pass a final saleOwnerId in the body; that requires contracts.assign_sale_owner.
@@ -2569,9 +2898,21 @@ router.post('/:id/approve', async (req, res) => {
     }
 
     await pgClient.query('COMMIT');
-    res.json({ success: true, contractId, status: 'active', closingEmployeeId: closerId });
+    res.json({
+      success: true,
+      contractId,
+      status: 'active',
+      closingEmployeeId: closerId,
+      fxWarning: fxAtApproval.snapshotRate != null && fxAtApproval.currentRate != null
+        && fxAtApproval.snapshotRate !== fxAtApproval.currentRate
+        ? fxAtApproval
+        : null,
+    });
   } catch (err: any) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof FxRateMissingError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     const conflict = deviceSerialConflictPayload(err);
     if (conflict) return res.status(409).json(conflict);
     console.error('[contracts] approve failed:', err);
@@ -2664,7 +3005,7 @@ router.post('/:id/settle', async (req, res) => {
     if (c.status !== 'active') {
       await pgClient.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن تثبيت بيعة عقد بحالة "${c.status}". التثبيت متاح للعقود الفعّالة فقط.`,
+        error: `لا يمكن تثبيت بيعة عقد بحالة «${contractStatusLabel(c.status)}». التثبيت متاح للعقود الفعّالة فقط.`,
       });
     }
 
@@ -2752,6 +3093,14 @@ router.post('/:id/settle', async (req, res) => {
           [contractId, Number(inst?.installmentNumber) || index + 1, inst.dueDate, amount],
         );
       }
+      // USD link (migr 493): a trial settled into installments counts as a new
+      // schedule confirmed today → snapshot the settle-day rate.
+      await snapshotContractUsdRate(pgClient, contractId);
+    } else {
+      await pgClient.query(
+        'UPDATE contracts SET usd_rate_snapshot = NULL, usd_rate_snapshot_at = NULL WHERE id = $1',
+        [contractId],
+      );
     }
 
     // 4) البوابة نفسها التي تحرس الاعتماد: العقد المُسوّى يجب أن يستوفي ما
@@ -2823,6 +3172,9 @@ router.post('/:id/settle', async (req, res) => {
     });
   } catch (err: any) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof FxRateMissingError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     console.error('[contracts] settle failed:', err);
     res.status(500).json({ error: 'فشل تثبيت البيعة', detail: err?.message });
   } finally {
@@ -2962,8 +3314,12 @@ router.post('/:id/cancel', async (req, res) => {
   const pgClient = await pool.connect();
   try {
     await pgClient.query('BEGIN');
+    // Labels the move to contract_cancelled in the device log (498).
+    await labelDeviceChange(pgClient, 'contract_cancelled', reasonText || reasonCode);
     const { rows: cur } = await pgClient.query(
       `SELECT id, status, branch_id, customer_id, final_price, created_at,
+              -- The remainder is voided on whoever pays it now (possession transfer, 500).
+              COALESCE(payer_client_id, customer_id) AS payer_id,
               sale_subtype AS "saleSubtype",
               COALESCE((SELECT SUM(amount_syp) FROM contract_installments WHERE contract_id = contracts.id), 0) AS installments_total,
               COALESCE((SELECT SUM(remaining_balance) FROM contract_installments WHERE contract_id = contracts.id AND remaining_balance > 0), 0) AS installments_remaining,
@@ -2981,7 +3337,7 @@ router.post('/:id/cancel', async (req, res) => {
 
     if (c.status !== 'active') {
       await pgClient.query('ROLLBACK');
-      return res.status(409).json({ error: `لا يمكن إلغاء عقد بحالة "${c.status}". الإلغاء متاح للعقود النشطة فقط.` });
+      return res.status(409).json({ error: `لا يمكن إلغاء عقد بحالة «${contractStatusLabel(c.status)}». الإلغاء متاح للعقود النشطة فقط.` });
     }
 
     // بوّابة: الإلغاء متاح فقط لعقد لم تُستوفَ مبالغه بالكامل. المتبقّي =
@@ -3019,14 +3375,17 @@ router.post('/:id/cancel', async (req, res) => {
         RETURNING id`,
       [contractId, reason],
     );
-    // 2ب) مهمة تسليم الجهاز المفتوحة تُلغى أيضاً — لا يُسلَّم جهاز على عقد
-    //     ملغى. هذا هو مخرج التجربة قبل التسليم، وهو صحيح لأي عقد يُلغى.
+    // 2ب) مهام مسار الجهاز المفتوحة (توصيل/تركيب/تشغيل) تُلغى أيضاً — لا
+    //     يُسلَّم ولا يُركَّب ولا يُشغَّل جهاز على عقد ملغى. بقاء مهمة تركيب أو
+    //     تشغيل مفتوحة كان يسمح لاحقاً بإعادة الجهاز إلى مسار الصيانة.
     const { rows: cancelledDelivery } = await pgClient.query(
       `UPDATE open_tasks
           SET status = 'cancelled',
               cancellation_reason = COALESCE(NULLIF($2, ''), cancellation_reason, 'إلغاء العقد'),
               updated_at = NOW()
-        WHERE task_type = 'device_delivery' AND contract_id = $1
+        WHERE task_type IN ('device_delivery', 'device_installation', 'device_activation')
+          AND (contract_id = $1
+               OR device_id IN (SELECT id FROM installed_devices WHERE contract_id = $1))
           AND status NOT IN ('completed', 'closed', 'cancelled')
         RETURNING id`,
       [contractId, reason],
@@ -3050,7 +3409,7 @@ router.post('/:id/cancel', async (req, res) => {
       const signingRemaining = Number(c.final_price) - Number(c.installments_total) - Number(c.signing_paid);
       if (signingRemaining > 0) {
         await recordMovement(pgClient, {
-          clientId: Number(c.customer_id), occurredAt: c.created_at, kind: 'discount', amountSyp: signingRemaining,
+          clientId: Number(c.payer_id), occurredAt: c.created_at, kind: 'discount', amountSyp: signingRemaining,
           sourceType: 'contract', sourceId: contractId, sourceRefId: contractId, contractId,
           description: 'إبطال متبقّي قيمة العقد عند الإلغاء', occurredBranchId: c.branch_id ?? null,
           recordedBy: userId, notes: reason || null,
@@ -3063,7 +3422,7 @@ router.post('/:id/cancel', async (req, res) => {
       );
       for (const inst of openInstallments) {
         await recordMovement(pgClient, {
-          clientId: Number(c.customer_id), occurredAt: inst.due_date, kind: 'discount', amountSyp: Number(inst.remaining_balance),
+          clientId: Number(c.payer_id), occurredAt: inst.due_date, kind: 'discount', amountSyp: Number(inst.remaining_balance),
           sourceType: 'contract_installment', sourceId: contractId, sourceRefId: Number(inst.id), contractId,
           description: 'إبطال قسط عند إلغاء العقد', occurredBranchId: c.branch_id ?? null,
           recordedBy: userId, notes: reason || null,
@@ -3102,6 +3461,7 @@ router.post('/:id/cancel', async (req, res) => {
     res.json({
       success: true, contractId, status: 'cancelled',
       cancelledCollectionTasks: cancelledTaskIds.length - cancelledDelivery.length,
+      // توصيل + تركيب + تشغيل (الاسم محفوظ للتوافق مع المستهلكين).
       cancelledDeliveryTasks: cancelledDelivery.length,
       cancelledPeriodicTasks, affectedDevices: contractDevices.length,
     });
@@ -3153,7 +3513,7 @@ router.post('/:id/reject', async (req, res) => {
     if (c.status !== 'draft') {
       await pgClient.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن رفض عقد بحالة "${c.status}". الرفض متاح فقط للعقود بحالة "draft".`,
+        error: `لا يمكن رفض عقد بحالة «${contractStatusLabel(c.status)}». الرفض متاح فقط للعقود بحالة «${contractStatusLabel('draft')}».`,
       });
     }
 

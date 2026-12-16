@@ -6,7 +6,7 @@ import {
     History, ArrowLeft, ChevronLeft,
     Plus, Briefcase, Activity, LayoutDashboard, Contact2, Navigation, Users, MessageCircle, ShieldCheck,
     X, Loader2, PhoneCall, Zap, FileText, CheckCircle2, Wrench, Check, Truck, Calendar, Layers, AlertCircle,
-    Cpu, Package, Sparkles, Gift, Clock, DollarSign, Star, ClipboardList
+    Cpu, Package, Sparkles, Gift, Clock, DollarSign, Star, ClipboardList, Route
 } from '../components/ui/icons';
 import { DevicesTab } from './clientProfile/DevicesTab'; // plan §1 — replaces legacy ContractsTab
 import { PurchaseHistoryTab } from './clientProfile/PurchaseHistoryTab';
@@ -20,7 +20,8 @@ import { taskDecisionLabel } from '../lib/taskDecisionLabels';
 import type { Client, GeoUnit } from '../lib/types';
 import { buildGeoPath, geoLevelLabel } from '../lib/geoPath';
 import ClientAvatar from '../components/ClientAvatar';
-import { getOutcomeMeta, OUTCOMES_BY_GROUP, TelemarketingOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY, OUTCOME_MAP } from '@golden-crm/shared';
+import OfficeCollectionButton from '../components/tasks/OfficeCollectionButton';
+import { FIELD_VISIT_STATUS_LABELS, labelOf, getOutcomeMeta, OUTCOMES_BY_GROUP, TelemarketingOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY, OUTCOME_MAP } from '@golden-crm/shared';
 import {
     getTaskPhase,
     OPEN_TASK_PHASE_LABELS,
@@ -36,10 +37,14 @@ import PhoneCallLog from '../components/customers/PhoneCallLog';
 import DeviceOfferModal from '../components/clients/DeviceOfferModal';
 import NewServiceRequestModal from '../components/service-requests/NewServiceRequestModal';
 import { usePermissions } from '../hooks/usePermissions';
+import { useCanCreateTask } from '../hooks/useCanCreateTask';
+import { useBranchContextStore } from '../hooks/useBranchContextStore';
 import ClientAppAccountCard from '../components/appAccounts/ClientAppAccountCard';
 import ServiceRequestsTab from './clientProfile/ServiceRequestsTab';
 import OwnershipTab from './clientProfile/OwnershipTab';
 import NetworkTab from './clientProfile/NetworkTab';
+import ActivityTab from './clientProfile/ActivityTab';
+import LifecycleTab from './clientProfile/LifecycleTab';
 import { buildMapsEmbedUrl, buildMapsUrl } from '../utils/addressUtils';
 
 type ClientProfileTabId =
@@ -56,7 +61,9 @@ type ClientProfileTabId =
     | 'gifts'
     | 'service_requests'
     | 'rating'
-    | 'account_statement';
+    | 'account_statement'
+    | 'activity'
+    | 'lifecycle';
 
 const referrerTypesAr: Record<string, string> = {
     'Personal': 'شخصي',
@@ -598,6 +605,8 @@ export default function ClientProfile() {
     const canViewPreOffers = hasAnyPermission('clients.pre_offers.view', 'contracts.view_list');
     const canViewNetwork = hasPermission('clients.network.view');
     const canViewOwnership = hasPermission('clients.ownership.view');
+    const canViewActivity = hasPermission('clients.activity_log.view');
+    const canViewLifecycle = hasPermission('clients.lifecycle.view');
     const canViewAccountStatement = hasPermission('clients.account_statement.view');
     const canViewRating = hasPermission('clients.rating.view');
     const canViewServiceRequests = hasAnyPermission(
@@ -695,6 +704,9 @@ export default function ClientProfile() {
         ...(canViewNetwork ? [{ id: 'network' as const, label: 'الشبكة', icon: Share2 }] : []),
         ...(canViewOwnership ? [{ id: 'ownership' as const, label: 'الملكية', icon: Users }] : []),
         ...(canViewAccountStatement ? [{ id: 'account_statement' as const, label: 'كشف الحساب', icon: FileText }] : []),
+        ...(canViewActivity ? [{ id: 'activity' as const, label: 'سجل التغييرات', icon: History }] : []),
+        // Own key (491); each category inside still follows its own tab's permission.
+        ...(canViewLifecycle ? [{ id: 'lifecycle' as const, label: 'دورة الحياة', icon: Route }] : []),
     ];
     const safeActiveTab: ClientProfileTabId = tabs.some(tab => tab.id === activeTab) ? activeTab : (tabs[0]?.id ?? 'contacts');
 
@@ -738,6 +750,8 @@ export default function ClientProfile() {
                                         { id: 'network', label: 'الشبكة', icon: Share2 },
                                         { id: 'ownership', label: 'الملكية', icon: Users },
                                         { id: 'account_statement', label: 'كشف الحساب', icon: FileText },
+                                        { id: 'lifecycle', label: 'دورة الحياة', icon: Route },
+                                        { id: 'activity', label: 'سجل التغييرات', icon: History },
                                     ].filter((tab) => tabs.some(allowedTab => allowedTab.id === tab.id))}
                                     activeId={safeActiveTab}
                                     onChange={(id) => setActiveTab(id as any)}
@@ -794,6 +808,8 @@ export default function ClientProfile() {
                                 )}
                                 {safeActiveTab === 'network' && <NetworkTab client={client} />}
                                 {safeActiveTab === 'ownership' && <OwnershipTab client={client} />}
+                                {safeActiveTab === 'activity' && <ActivityTab clientId={client.id} />}
+                                {safeActiveTab === 'lifecycle' && <LifecycleTab clientId={client.id} />}
                                 {safeActiveTab === 'account_statement' && <AccountStatementTab client={client} />}
                             </motion.div>
                         </AnimatePresence>
@@ -1209,6 +1225,11 @@ function ContactsTab({
                                 communicationChannel: extras?.communicationChannel ?? null,
                                 status: extras?.status ?? 'completed',
                                 callDate: toCallInstant(extras?.callDateTime),
+                                // The mandatory reason, recorded on the call only: a call
+                                // from the profile never changes the client's tasks.
+                                followUpReasonId: extras?.followUp?.reasonId ?? null,
+                                refusalReasonId: extras?.refusal?.reasonId ?? null,
+                                refusalReasonNote: extras?.refusal?.reasonNote ?? null,
                             });
 
                             // Auto-apply phone status update based on outcome
@@ -1248,17 +1269,7 @@ function ContactsTab({
 
 type TimelineItem = { kind: 'task' | 'visit'; ts: number; data: any };
 
-const VISIT_STATUS_LABELS: Record<string, string> = {
-    scheduled: 'مجدولة',
-    in_progress: 'قيد التنفيذ',
-    ended: 'منتهية ميدانياً',
-    completed: 'مكتملة',
-    not_completed: 'لم تكتمل',
-    cancelled: 'ملغاة',
-    postponed_by_company: 'مؤجلة (الشركة)',
-    postponed_by_customer: 'مؤجلة (الزبون)',
-    needs_reschedule: 'تحتاج إعادة جدولة',
-};
+const VISIT_STATUS_LABELS = FIELD_VISIT_STATUS_LABELS;
 
 // field_visits.visit_type values (marketing | service | mixed) — same set VisitsListPage labels.
 const VISIT_TYPE_LABELS: Record<string, string> = {
@@ -1371,11 +1382,11 @@ function timelineItemDevices(item: TimelineItem): InstalledDeviceRef[] {
     return item.data.devices ?? [];
 }
 
-function TaskNode({ task }: { task: any }) {
+function TaskNode({ task, onTaskUpdated }: { task: any; onTaskUpdated: () => void }) {
     const status = task.status as string;
     const phase = getTaskPhase(status as OpenTaskStatus);
-    const typeLabel = OPEN_TASK_TYPE_LABELS[task.taskType] ?? task.taskType ?? 'مهمة';
-    const statusLabel = OPEN_TASK_STATUS_LABELS[status as OpenTaskStatus] ?? status;
+    const typeLabel = labelOf(OPEN_TASK_TYPE_LABELS, task.taskType) ?? 'مهمة';
+    const statusLabel = labelOf(OPEN_TASK_STATUS_LABELS, status);
     const due = task.dueDate ?? task.due_date ?? null;
     const overdue = phase === 'waiting' && due && new Date(due) < startOfToday();
     const devices: any[] = task.devices ?? [];
@@ -1383,6 +1394,7 @@ function TaskNode({ task }: { task: any }) {
     const attempts: number = task.attemptsCount ?? 0;
     const lastAttempt = task.lastAttempt ?? null;
     const activeVisit = task.activeVisit ?? null;
+    const officeResult = task.officeCollection?.result;
 
     return (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1424,6 +1436,20 @@ function TaskNode({ task }: { task: any }) {
 
             {task.notes && <div className="mt-2 text-xs leading-relaxed text-slate-400">{task.notes}</div>}
 
+            {task.taskType === 'installment_collection' && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <OfficeCollectionButton task={task} onRecorded={onTaskUpdated} />
+                    {officeResult && (
+                        <Chip className={officeResult.reversedAt
+                            ? 'bg-slate-50 text-slate-600 border-slate-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'}>
+                            {officeResult.reversedAt ? 'تحصيل من المكتب · تم العكس' : 'تم التحصيل من المكتب'}
+                            {' · '}{Number(officeResult.paidAmountSyp).toLocaleString('ar-SY')} ل.س
+                        </Chip>
+                    )}
+                </div>
+            )}
+
             {(attempts > 0 || activeVisit || lastAttempt) && (
                 <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
                     {attempts > 0 && (
@@ -1443,8 +1469,8 @@ function TaskNode({ task }: { task: any }) {
 
 function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeof useNavigate> }) {
     const status = visit.status as string;
-    const statusLabel = VISIT_STATUS_LABELS[status] ?? status;
-    const visitTypeLabel = VISIT_TYPE_LABELS[visit.visitType] ?? visit.visitType ?? '—';
+    const statusLabel = labelOf(VISIT_STATUS_LABELS, status);
+    const visitTypeLabel = labelOf(VISIT_TYPE_LABELS, visit.visitType) ?? '—';
     const summary: any[] = visit.tasksSummary ?? [];
     const visitDevices: InstalledDeviceRef[] = visit.devices ?? [];
     const taskCount: number = visit.taskCount ?? 0;
@@ -1496,7 +1522,7 @@ function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeo
                 <div className="mt-3 flex flex-wrap gap-1.5">
                     {summary.map((t: any, i: number) => (
                         <Chip key={i} className="bg-slate-50 text-slate-600 border-slate-200">
-                            {OPEN_TASK_TYPE_LABELS[t.taskType] ?? t.taskType}
+                            {labelOf(OPEN_TASK_TYPE_LABELS, t.taskType)}
                         </Chip>
                     ))}
                 </div>
@@ -1519,7 +1545,9 @@ function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeo
     );
 }
 
-function TimelineRow({ item, isLast, navigate }: { item: TimelineItem; isLast: boolean; navigate: ReturnType<typeof useNavigate> }) {
+function TimelineRow({ item, isLast, navigate, onTaskUpdated }: {
+    item: TimelineItem; isLast: boolean; navigate: ReturnType<typeof useNavigate>; onTaskUpdated: () => void;
+}) {
     const isTask = item.kind === 'task';
     const Icon = isTask ? taskTypeIcon(item.data.taskType) : Navigation;
     const dotClass = isTask ? taskDotClass(item.data.status) : visitDotClass(item.data.status);
@@ -1532,7 +1560,7 @@ function TimelineRow({ item, isLast, navigate }: { item: TimelineItem; isLast: b
                 {!isLast && <span className="mt-1 w-px flex-1 bg-slate-200" />}
             </div>
             <div className="min-w-0 flex-1 pb-6">
-                {isTask ? <TaskNode task={item.data} /> : <VisitNode visit={item.data} navigate={navigate} />}
+                {isTask ? <TaskNode task={item.data} onTaskUpdated={onTaskUpdated} /> : <VisitNode visit={item.data} navigate={navigate} />}
             </div>
         </li>
     );
@@ -1552,11 +1580,14 @@ function SummaryStat({ label, value, icon: Icon, className }: { label: string; v
 
 export function VisitsTab({ client }: { client: Client }) {
     const navigate = useNavigate();
+    const branchId = useBranchContextStore(state => state.branchId);
     const [visits, setVisits] = useState<any[]>([]);
     const [tasks, setTasks] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
     const [modalOpen, setModalOpen] = useState(false);
     const [serviceRequestModalOpen, setServiceRequestModalOpen] = useState(false);
+    const canCreateTask = useCanCreateTask();
+    const canCreateDeviceDemo = canCreateTask('device_demo');
     const hasActiveDeviceDemo = tasks.some((task) => {
         const taskType = task.taskType ?? task.task_type ?? task.openTaskType;
         return taskType === 'device_demo' && !['completed', 'cancelled', 'closed'].includes(task.status);
@@ -1579,7 +1610,7 @@ export function VisitsTab({ client }: { client: Client }) {
             setVisits([]);
         }
         setLoading(false);
-    }, [client.id]);
+    }, [client.id, branchId]);
 
     useEffect(() => {
         fetchData();
@@ -1625,7 +1656,8 @@ export function VisitsTab({ client }: { client: Client }) {
                     </button>
                     <button
                         onClick={() => setModalOpen(true)}
-                        disabled={hasActiveDeviceDemo}
+                        disabled={hasActiveDeviceDemo || !canCreateDeviceDemo}
+                        title={!canCreateDeviceDemo ? 'تحتاج صلاحية إنشاء مهمة عرض جهاز' : undefined}
                         className="flex-1 sm:flex-none justify-center px-4 py-2 bg-sky-600 text-white font-bold rounded-xl shadow-sm hover:bg-sky-500 transition-all flex items-center gap-1.5 text-sm disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
                     >
                         <Plus className="w-4 h-4" /> عرض جهاز
@@ -1686,6 +1718,7 @@ export function VisitsTab({ client }: { client: Client }) {
                                 item={item}
                                 isLast={i === filteredTimeline.length - 1}
                                 navigate={navigate}
+                                onTaskUpdated={() => void fetchData()}
                             />
                         ))}
                     </ol>

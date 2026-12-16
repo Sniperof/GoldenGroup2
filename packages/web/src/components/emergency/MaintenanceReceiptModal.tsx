@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { Download, Loader2, MessageCircle, Printer } from '../ui/icons';
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
@@ -51,7 +52,7 @@ function buildReceiptHtml(data: ReceiptData): string {
 
   const entryRows = paymentEntries.length > 0
     ? paymentEntries.map((e: any, i: number) => {
-        let desc = METHOD_LABELS[e.method] ?? e.method;
+        let desc = labelOf(METHOD_LABELS, e.method);
         if (e.method === 'transfer' && e.transferCompanyName) desc += ` — ${e.transferCompanyName}`;
         if (e.method === 'barter' && e.barterDescription) desc += ` (${e.barterDescription})`;
         const amtStr = e.currency === 'usd' && e.exchangeRate

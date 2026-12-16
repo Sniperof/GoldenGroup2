@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronRight, Loader2 } from '../ui/icons';
-import { api, type EmergencyResultContext } from '../../lib/api';
+import { api, type EmergencyResultContext, type ResultReasonInput } from '../../lib/api';
 import TechStateForm from './result-phases/TechStateForm';
 import MaintenanceActionsForm from './result-phases/MaintenanceActionsForm';
 import CostsForm from './result-phases/CostsForm';
@@ -47,9 +47,11 @@ interface Props {
   visitTechnicianName?: string | null;
   /** Fires after the final phase (costs) saves successfully. */
   onCostsSaved?: () => void;
+  /** After the visit completed, every save carries the editor's reason. */
+  editReason?: ResultReasonInput | null;
 }
 
-export default function EmergencyResultWizard({ taskId, visitId = null, visitTaskId = null, contractId, maintenanceKind = 'emergency', readOnly = false, visitTechnicianEmployeeId = null, visitTechnicianName = null, onCostsSaved }: Props) {
+export default function EmergencyResultWizard({ taskId, visitId = null, visitTaskId = null, contractId, maintenanceKind = 'emergency', readOnly = false, visitTechnicianEmployeeId = null, visitTechnicianName = null, onCostsSaved, editReason = null }: Props) {
   const [result, setResult]       = useState<any>(null);
   const [loading, setLoading]     = useState(true);
   const [activePhase, setActive]  = useState<PhaseKey>('preState');
@@ -58,7 +60,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
   // device is NOT assumed to be out of warranty: parts pricing waits.
   const [warrantyUnverified, setWarrantyUnverified] = useState(false);
   const resultContext: EmergencyResultContext | null = visitId && visitTaskId
-    ? { visitId, visitTaskId }
+    ? { visitId, visitTaskId, editReason }
     : null;
 
   const load = () => {

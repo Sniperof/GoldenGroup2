@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -29,6 +29,7 @@ import {
 import { api, type PlanningCurationDashboardResponse } from '../../lib/api';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import type { DaySchedule, GeoUnit, Route, RouteAssignmentData } from '../../lib/types';
+import { isLockedTeam } from '@golden-crm/shared';
 import Modal from '../../components/ui/Modal';
 
 const formatDateArabic = (dateStr: string) => {
@@ -56,13 +57,16 @@ const getPlanningDate = () => {
 };
 
 type WorkScope = {
-  counts?: { marketing: number; emergency: number; service: number; other: number; total: number };
+  counts?: { marketing: number; emergency: number; service: number; other: number; total: number; byFamily?: Record<string, number> };
   tasks?: Array<{ ownershipType?: string }>;
+  /** DEC-026 D6: clients left whole to a team that can do every task. */
+  capabilityBlocked?: { grains: number; clients: number; taskTypes: string[] };
 };
 
 type TeamCard = {
   key: string;
   type: 'team' | 'solo';
+  typeName: string;
   label: string;
   supervisor: any | null;
   technician: any | null;
@@ -135,12 +139,13 @@ export default function PlanOverview() {
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [geoUnits, setGeoUnits] = useState<GeoUnit[]>([]);
   const [savedRoutes, setSavedRoutes] = useState<Route[]>([]);
-  const [currentSchedule, setCurrentSchedule] = useState<DaySchedule>({ teams: [], solos: [] });
+  const [currentSchedule, setCurrentSchedule] = useState<DaySchedule>({ teams: [] });
   const [routeAssignments, setRouteAssignments] = useState<Record<string, RouteAssignmentData>>({});
   const [employees, setEmployees] = useState<any[]>([]);
   const [teamDashboards, setTeamDashboards] = useState<Record<string, PlanningCurationDashboardResponse>>({});
   const [workScopes, setWorkScopes] = useState<Record<string, WorkScope>>({});
   const [dashboardFailures, setDashboardFailures] = useState(0);
+  const operationalDateRef = useRef<string | null>(null);
   const [scopeDialogTeamKey, setScopeDialogTeamKey] = useState<string | null>(null);
 
   const refresh = useCallback(() => setRefreshVersion(value => value + 1), []);
@@ -162,13 +167,13 @@ export default function PlanOverview() {
           api.geoUnits.list(),
           api.routes.list(),
           api.schedules.get(date),
-          api.routeAssignments.list(),
+          api.routeAssignments.list(date),
           api.employees.list(),
         ]);
         if (cancelled) return;
         setGeoUnits(geo);
         setSavedRoutes(routes);
-        setCurrentSchedule(schedule || { teams: [], solos: [] });
+        setCurrentSchedule(schedule || { teams: [] });
         setRouteAssignments(assignments || {});
         setEmployees(employeeRows);
       } catch (error) {
@@ -188,35 +193,25 @@ export default function PlanOverview() {
   );
 
   const teamCards = useMemo<TeamCard[]>(() => {
-    const cards: TeamCard[] = [];
-    (currentSchedule.teams || []).forEach((team, index) => {
-      if ((team as any)?.locked === true) return;
-      const key = `team_${index}`;
-      const supervisor = team.supervisor ? employeeById.get(team.supervisor) || null : null;
-      const technician = team.technician ? employeeById.get(team.technician) || null : null;
-      cards.push({
-        key,
-        type: 'team',
-        label: team.teamLabel || (supervisor ? `فريق ${supervisor.name}` : `فريق #${index + 1}`),
-        supervisor,
+    // DEC-026: teams carry their key and type; the lead is the responsible person.
+    return (currentSchedule.teams || []).flatMap((team): TeamCard[] => {
+      if (isLockedTeam(team)) return [];
+      const emergency = team.teamType === 'emergency';
+      const lead = team.leadEmployeeId != null ? employeeById.get(team.leadEmployeeId) || null : null;
+      const technicianId = team.members.technician?.[0];
+      const technician = technicianId != null && technicianId !== team.leadEmployeeId
+        ? employeeById.get(technicianId) || null
+        : (emergency ? lead : null);
+      return [{
+        key: team.key,
+        type: emergency ? 'solo' : 'team',
+        typeName: team.teamTypeName || (emergency ? 'فريق طوارئ' : 'فريق قياسي'),
+        label: team.teamLabel || team.key,
+        supervisor: emergency ? null : lead,
         technician,
-        assignment: routeAssignments[`${date}_${key}`] || null,
-      });
+        assignment: routeAssignments[`${date}_${team.key}`] || null,
+      }];
     });
-    (currentSchedule.solos || []).forEach((team, index) => {
-      if ((team as any)?.locked === true) return;
-      const key = `solo_${index}`;
-      const technician = team.technician ? employeeById.get(team.technician) || null : null;
-      cards.push({
-        key,
-        type: 'solo',
-        label: team.teamLabel || (technician ? `طوارئ: ${technician.name}` : `فريق طوارئ #${index + 1}`),
-        supervisor: null,
-        technician,
-        assignment: routeAssignments[`${date}_${key}`] || null,
-      });
-    });
-    return cards;
   }, [currentSchedule, date, employeeById, routeAssignments]);
 
   useEffect(() => {
@@ -228,9 +223,24 @@ export default function PlanOverview() {
       return () => { cancelled = true; };
     }
 
+    // Each team's numbers are shown as soon as its own requests return; the
+    // page no longer waits for the slowest team (2026-12-09). Values of teams
+    // still loading stay from the previous load instead of blinking to zero.
+    // Team keys repeat across days, so another day's values are never kept.
+    const sameDay = operationalDateRef.current === date;
+    operationalDateRef.current = date;
+    const keepCurrentTeams = <T,>(current: Record<string, T>) => {
+      if (!sameDay) return {};
+      const keys = new Set(teamCards.map(card => card.key));
+      return Object.fromEntries(Object.entries(current).filter(([key]) => keys.has(key)));
+    };
+
     const loadOperationalData = async () => {
       setOperationalLoading(true);
-      const results = await Promise.all(teamCards.map(async card => {
+      setTeamDashboards(current => keepCurrentTeams(current));
+      setWorkScopes(current => keepCurrentTeams(current));
+      setDashboardFailures(0);
+      await Promise.all(teamCards.map(async card => {
         const hasRoute = Boolean(card.assignment?.routes?.length);
         const [dashboard, scope] = await Promise.all([
           api.planning.curationDashboard({ date, teamKey: card.key, page: 1, limit: 1 })
@@ -242,14 +252,18 @@ export default function PlanOverview() {
             ? api.workScopes.get(date, card.key).catch(() => null)
             : Promise.resolve(null),
         ]);
-        return { key: card.key, dashboard, scope };
+        if (cancelled) return;
+        setTeamDashboards(current => {
+          const { [card.key]: _previous, ...rest } = current;
+          return dashboard ? { ...rest, [card.key]: dashboard } : rest;
+        });
+        setWorkScopes(current => {
+          const { [card.key]: _previous, ...rest } = current;
+          return scope ? { ...rest, [card.key]: scope } : rest;
+        });
+        if (!dashboard) setDashboardFailures(count => count + 1);
       }));
       if (cancelled) return;
-      setTeamDashboards(Object.fromEntries(
-        results.flatMap(item => item.dashboard ? [[item.key, item.dashboard] as const] : []),
-      ));
-      setWorkScopes(Object.fromEntries(results.filter(item => item.scope).map(item => [item.key, item.scope])));
-      setDashboardFailures(results.filter(item => !item.dashboard).length);
       setOperationalLoading(false);
     };
 
@@ -281,16 +295,9 @@ export default function PlanOverview() {
 
   const staffCount = useMemo(() => {
     const ids = new Set<number>();
-    [...(currentSchedule.teams || []), ...(currentSchedule.solos || [])].forEach(team => {
-      if ((team as any)?.locked === true) return;
-      [
-        ...('supervisor' in team ? [team.supervisor] : []),
-        team.technician,
-        team.trainee,
-        ...(team.telemarketers || []),
-      ]
-        .filter((id): id is number => typeof id === 'number')
-        .forEach(id => ids.add(id));
+    (currentSchedule.teams || []).forEach(team => {
+      if (isLockedTeam(team)) return;
+      Object.values(team.members).flat().forEach(id => ids.add(id));
     });
     return ids.size;
   }, [currentSchedule]);
@@ -574,7 +581,7 @@ export default function PlanOverview() {
                           </div>
                           <div>
                             <h3 className="font-black text-slate-950">{card.label}</h3>
-                            <p className="text-[11px] text-slate-500">{card.type === 'solo' ? 'فريق طوارئ' : 'فريق قياسي'}</p>
+                            <p className="text-[11px] text-slate-500">{card.typeName}</p>
                           </div>
                         </div>
                         <span className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${cycleStyles[cycleStatus]}`}>
@@ -611,6 +618,12 @@ export default function PlanOverview() {
                             </div>
                           )}
                         </div>
+
+                        {(scope?.capabilityBlocked?.clients ?? 0) > 0 && (
+                          <p className="mx-4 mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                            زبائن في نطاق الفريق لديهم مهام لا يقدر عليها هذا النوع: {scope!.capabilityBlocked!.clients}. يبقون لفريق يقدر على كل مهامهم.
+                          </p>
+                        )}
 
                         {hasAssignment ? (
                           <button

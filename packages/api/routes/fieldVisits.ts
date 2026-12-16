@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
+import { resolveResultReason, ResultReasonError, useResultReason, type ResolvedResultReason } from '../services/resultReason.js';
 import {
   getTeamReassignmentOptions,
   listVisitTeamChanges,
@@ -10,7 +11,7 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
-import { HIDDEN_OPERATIONAL_TASK_TYPES } from '@golden-crm/shared';
+import { HIDDEN_OPERATIONAL_TASK_TYPES, taskStatusLabel, taskTypeLabel, visitStatusLabel } from '@golden-crm/shared';
 import type { AuthContext, VisitResultTaskType } from '@golden-crm/shared';
 import {
   canViewFieldVisit,
@@ -20,6 +21,11 @@ import {
 } from '../policies/fieldVisitPolicy.js';
 import { supervisorAlertAccessPlan } from '../policies/supervisorAlertPolicy.js';
 import { checkAndCompleteVisit } from '../services/visitCompletion.js';
+import { refuseNewWorkOnClosedTeam } from '../services/closedTeamGuard.js';
+import {
+  assertVisitEditable, finishVisitEditSession, loadRevertChain, loadVisitEditState, revertVisitTaskResult,
+  VISIT_REVERTIBLE_TASK_TYPES, VisitResultRevertError,
+} from '../services/visitResultRevert.js';
 import { hasBlockingUndocumentedVisit } from '../services/visitEscalationJob.js';
 import { applyDeviceActivationResult, applyDeviceCheckupResult, applyDeviceDeliveryResult, applyDeviceDemoResult, applyDeviceDisconnectionResult, applyDeviceInstallationResult, applyDeviceRetrievalResult, applyDeviceReturnResult, applyDeviceTransferResult, applyEmergencyMaintenanceLifecycleResult, applyGiftDeliveryResult, applyGoldenWarrantyOfferResult, applyGoldenWarrantyCardDeliveryResult, applyInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
 import { GoldenWarrantyCardDeliveryError } from '../services/goldenWarrantyCardDelivery.js';
@@ -34,6 +40,10 @@ import { createInstantVisit, getInstantVisitOptions, BookingError } from '../ser
 import { refreshVisitType } from '../services/visitClassification.js';
 import { getOpenTaskLinkageIssue } from '../services/openTaskLinkagePolicy.js';
 import { loadVisitMaintenanceFinance } from '../services/visitMaintenanceFinance.js';
+import { attachReceivableUsdDues, getRateOn, getVisitCollectionDay } from '../services/fxRates.js';
+import { loadTeamTypeCatalog } from '../services/daySchedule.js';
+import { describeTeamSnapshot, describeTeamSnapshots, loadEmployeeNames, teamSnapshotEmployeeIds } from '../services/teamDisplay.js';
+import { FINISHED_VISIT_STATUSES_SQL } from '../services/currentTaskLocation.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -511,7 +521,20 @@ router.post('/:id/start', requirePermission('field_visits.edit'), async (req, re
 
     const now = new Date();
 
-    await pool.query(
+    const startDb = await pool.connect();
+    try {
+      await startDb.query('BEGIN');
+      // Serialize start with removing a scheduled task during office collection.
+      const started = await startDb.query(
+        `UPDATE field_visits SET status = 'in_progress', updated_at = NOW()
+          WHERE id = $1 AND status = 'scheduled' RETURNING id`,
+        [visitId],
+      );
+      if (!started.rowCount) {
+        await startDb.query('ROLLBACK');
+        return res.status(409).json({ error: 'تغيّرت حالة الزيارة ولم تعد مجدولة.' });
+      }
+      await startDb.query(
       `INSERT INTO visit_geo_logs (visit_id, actual_start_time, actual_start_lat, actual_start_lng,
          actual_start_accuracy, location_missing, location_missing_reason, started_by, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
@@ -536,12 +559,7 @@ router.post('/:id/start', requirePermission('field_visits.edit'), async (req, re
       ],
     );
 
-    await pool.query(
-      `UPDATE field_visits SET status = 'in_progress', updated_at = NOW()
-       WHERE id = $1 AND status = 'scheduled'`,
-      [visitId],
-    );
-    await pool.query(
+    await startDb.query(
       `UPDATE visit_scheduled_alerts SET resolved_at = NOW()
         WHERE visit_id = $1 AND resolved_at IS NULL`,
       [visitId],
@@ -549,15 +567,22 @@ router.post('/:id/start', requirePermission('field_visits.edit'), async (req, re
 
     // Propagate to linked open_tasks: scheduled → in_execution so the
     // group page derives the correct phase (execution, not planning).
-    await pool.query(
+    await startDb.query(
       `UPDATE open_tasks SET status = 'in_execution', updated_at = NOW()
          WHERE id IN (
            SELECT source_open_task_id FROM visit_tasks
-            WHERE field_visit_id = $1 AND source_open_task_id IS NOT NULL
+            WHERE field_visit_id = $1 AND status = 'pending' AND source_open_task_id IS NOT NULL
          )
            AND status IN ('scheduled', 'waiting_execution')`,
       [visitId],
     );
+      await startDb.query('COMMIT');
+    } catch (error) {
+      await startDb.query('ROLLBACK');
+      throw error;
+    } finally {
+      startDb.release();
+    }
 
     // Auto-create visit_source if not yet present
     const src = await resolveVisitSource(visitId);
@@ -859,8 +884,9 @@ router.get('/:id/reassign-team/options', requirePermission('field_visits.reassig
 });
 
 // POST /api/field-visits/:id/reassign-team
-// body: { supervisorEmployeeId, technicianEmployeeId, traineeEmployeeId, teamKey?, reasonId, note? }
-// The body is the full crew wanted; roles not being replaced are sent unchanged.
+// body: { slots: { <slotKey>: employeeId[] }, teamKey?, reasonId, note? }
+// (legacy: supervisorEmployeeId / technicianEmployeeId instead of slots).
+// The body is the full travelling crew wanted; members not replaced are sent unchanged.
 router.post('/:id/reassign-team', requirePermission('field_visits.reassign_team'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);
@@ -870,8 +896,12 @@ router.post('/:id/reassign-team', requirePermission('field_visits.reassign_team'
     const reasonId = toPositiveInteger(body.reasonId);
     if (!reasonId) return res.status(400).json({ error: 'سبب تغيير الفريق مطلوب.' });
 
+    const slots = body.slots && typeof body.slots === 'object' && !Array.isArray(body.slots)
+      ? body.slots as Record<string, number[]>
+      : null;
     const result = await reassignVisitTeam({
       visitId,
+      slots,
       members: {
         supervisor: toPositiveInteger(body.supervisorEmployeeId),
         technician: toPositiveInteger(body.technicianEmployeeId),
@@ -1158,12 +1188,10 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
       return res.json([]);
     }
     if (mineOnly && employeeId != null) {
-      conditions.push(`(
-        COALESCE(fv.reassigned_supervisor_id, NULLIF((fv.team_snapshot->>'supervisorEmployeeId')::text, '')::int) = $${idx++}
-        OR COALESCE(fv.reassigned_technician_id, NULLIF((fv.team_snapshot->>'technicianEmployeeId')::text, '')::int) = $${idx++}
-        OR COALESCE(fv.reassigned_trainee_id, NULLIF((fv.team_snapshot->>'traineeEmployeeId')::text, '')::int) = $${idx++}
-      )`);
-      params.push(employeeId, employeeId, employeeId);
+      // DEC-026: a member of any travelling slot of the team that goes (migr 507).
+      conditions.push(`${idx++} = ANY(public.field_visit_member_ids(fv.team_snapshot, fv.reassigned_supervisor_id,
+          fv.reassigned_technician_id, fv.reassigned_trainee_id, fv.reassigned_team_snapshot))`);
+      params.push(employeeId);
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -1173,11 +1201,15 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
          fv.visit_type AS "visitType",
          fv.visit_family AS "visitFamily",
          fv.status,
+         -- DEC-023 D6: an open result-edit session.
+         EXISTS (SELECT 1 FROM field_visit_edit_sessions es
+                  WHERE es.field_visit_id = fv.id AND es.finished_at IS NULL) AS "inEditMode",
          fv.scheduled_date AS "scheduledDate",
          fv.scheduled_time AS "scheduledTime",
          fv.client_id AS "clientId",
          fv.branch_id AS "branchId",
          fv.team_snapshot AS "teamSnapshot",
+         fv.reassigned_team_snapshot AS "reassignedTeamSnapshot",
          -- Resolved team (DEC-007 D47): combines names from team_snapshot IDs
          -- with reassignment overrides. teamName is "فريق + اسم المسؤول" -
          -- supervisor for standard teams, technician for emergency.
@@ -1241,7 +1273,9 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
          '[]'::json AS "ownershipPersonalAssignments",
          ownership."companyOwnershipScope" AS "ownershipCompanyOwnershipScope",
          ownership."effectiveOwnershipReason" AS "ownershipEffectiveOwnershipReason",
-         COUNT(DISTINCT vt.id)::int AS "taskCount",
+         -- Same rule as readVisitCompletionGuards: a task released by a
+         -- revert (cancelled, no live result) left the visit (DEC-023 D4).
+         COUNT(DISTINCT vt.id) FILTER (WHERE NOT (vt.status = 'cancelled' AND vtr.id IS NULL))::int AS "taskCount",
          COUNT(DISTINCT vtr.id) FILTER (WHERE vtr.final_decision IS NOT NULL)::int AS "documentedTaskCount",
          COALESCE(
            json_agg(DISTINCT jsonb_build_object('taskType', vt.task_type, 'taskFamily', vt.task_family, 'status', vt.status))
@@ -1262,10 +1296,16 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
        FROM field_visits fv
        JOIN clients c ON c.id = fv.client_id
        LEFT JOIN branches b ON b.id = fv.branch_id
-       LEFT JOIN geo_units neigh ON neigh.id = CASE
-         WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int
-         ELSE NULL
-       END
+       -- Client-address decision 5: a finished visit shows the place saved
+       -- with its booking; an open one shows the client's current place.
+       LEFT JOIN geo_units neigh ON neigh.id = COALESCE(
+         (SELECT ct_saved.work_location_geo_unit_id FROM contact_targets ct_saved
+                  WHERE ct_saved.latest_visit_id = fv.id AND fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                  ORDER BY ct_saved.id DESC LIMIT 1),
+         CASE
+           WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int
+           ELSE NULL
+         END)
        LEFT JOIN geo_units neigh_parent ON neigh_parent.id = neigh.parent_id
        LEFT JOIN geo_units district ON district.id = CASE
          WHEN NULLIF(c.district::text, '') ~ '^[0-9]+$' THEN c.district::int
@@ -1273,7 +1313,7 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
        END
        ${buildCustomerOwnershipSql({ clientAlias: 'c', branchNameExpression: 'b.name' })}
        LEFT JOIN visit_tasks vt ON vt.field_visit_id = fv.id
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        LEFT JOIN visit_surveys vs ON vs.field_visit_id = fv.id
        LEFT JOIN referral_sheets rs ON rs.field_visit_id = fv.id
        LEFT JOIN visit_geo_logs vgl ON vgl.visit_id = fv.id
@@ -1297,7 +1337,9 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
        ORDER BY fv.scheduled_date DESC, fv.scheduled_time ASC, fv.created_at DESC`,
       params,
     );
-    return res.json(rows.map((row: any) => ({ ...row, ownership: mapCustomerOwnership(row) })));
+    // DEC-026: the team that goes, by its own slots (teamDisplay.ts).
+    const teamViews = await describeTeamSnapshots(rows.map((row: any) => row.reassignedTeamSnapshot ?? row.teamSnapshot));
+    return res.json(rows.map((row: any, i: number) => ({ ...row, teamView: teamViews[i], ownership: mapCustomerOwnership(row) })));
   } catch (err: any) {
     console.error('[field-visits] GET / error:', err);
     res.status(500).json({ error: 'فشل في تحميل الزيارات' });
@@ -1348,7 +1390,7 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
       return res.json([]);
     }
 
-    const params: any[] = [date, employeeId, employeeId, employeeId, authContext.userId];
+    const params: any[] = [date, employeeId, authContext.userId];
     let statusClause = '';
     if (status !== null) {
       params.push(status);
@@ -1376,6 +1418,8 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
          sup.name   AS "supervisorName",
          tech.name  AS "technicianName",
          train.name AS "traineeName",
+         fv.team_snapshot AS "teamSnapshot",
+         fv.reassigned_team_snapshot AS "reassignedTeamSnapshot",
          (vsa.visit_id IS NOT NULL) AS "hasPendingStartAlert",
          COUNT(DISTINCT vt.id)::int AS "taskCount",
          COALESCE(
@@ -1386,8 +1430,11 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
          ${VISIT_DEVICES_SELECT}
        FROM field_visits fv
        JOIN clients c ON c.id = fv.client_id
-       LEFT JOIN geo_units neigh ON neigh.id = CASE
-         WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int ELSE NULL END
+       LEFT JOIN geo_units neigh ON neigh.id = COALESCE(
+         (SELECT ct_saved.work_location_geo_unit_id FROM contact_targets ct_saved
+                  WHERE ct_saved.latest_visit_id = fv.id AND fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                  ORDER BY ct_saved.id DESC LIMIT 1),
+         CASE WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int ELSE NULL END)
        LEFT JOIN geo_units neigh_parent ON neigh_parent.id = neigh.parent_id
        LEFT JOIN geo_units district ON district.id = CASE
          WHEN NULLIF(c.district::text, '') ~ '^[0-9]+$' THEN c.district::int ELSE NULL END
@@ -1396,22 +1443,21 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
        LEFT JOIN employees train ON train.id = COALESCE(fv.reassigned_trainee_id, NULLIF((fv.team_snapshot->>'traineeEmployeeId')::text, '')::int)
        LEFT JOIN visit_scheduled_alerts vsa
          ON vsa.visit_id = fv.id
-        AND vsa.responsible_user_id = $5
+        AND vsa.responsible_user_id = $3
         AND vsa.resolved_at IS NULL
        LEFT JOIN visit_tasks vt ON vt.field_visit_id = fv.id
        WHERE fv.scheduled_date = $1
-         AND (
-           COALESCE(fv.reassigned_supervisor_id, NULLIF((fv.team_snapshot->>'supervisorEmployeeId')::text, '')::int) = $2
-           OR COALESCE(fv.reassigned_technician_id, NULLIF((fv.team_snapshot->>'technicianEmployeeId')::text, '')::int) = $3
-           OR COALESCE(fv.reassigned_trainee_id, NULLIF((fv.team_snapshot->>'traineeEmployeeId')::text, '')::int) = $4
-         )
+         -- DEC-026: a member of any travelling slot of the team that goes (migr 507).
+         AND $2 = ANY(public.field_visit_member_ids(fv.team_snapshot, fv.reassigned_supervisor_id,
+               fv.reassigned_technician_id, fv.reassigned_trainee_id, fv.reassigned_team_snapshot))
          ${statusClause}
        GROUP BY fv.id, c.id, neigh.id, neigh.name, neigh.level, neigh_parent.id, neigh_parent.name,
                 district.id, district.name, sup.name, tech.name, train.name, vsa.visit_id
        ORDER BY fv.scheduled_date DESC, fv.scheduled_time ASC, fv.created_at DESC`,
       params,
     );
-    return res.json(rows);
+    const teamViews = await describeTeamSnapshots(rows.map((row: any) => row.reassignedTeamSnapshot ?? row.teamSnapshot));
+    return res.json(rows.map((row: any, i: number) => ({ ...row, teamView: teamViews[i] })));
   } catch (err: any) {
     console.error('[field-visits] GET /my-visits error:', err);
     return res.status(500).json({ error: 'فشل في تحميل زياراتي' });
@@ -1710,7 +1756,7 @@ router.get('/task-type-summary', requirePermission('field_visits.view'), async (
          COALESCE(COUNT(vtp.id) FILTER (WHERE vtp.status = 'pending')::int, 0)            AS pending,
          COALESCE(COUNT(vtp.id) FILTER (WHERE EXISTS (
            SELECT 1 FROM visit_task_results vtr
-           WHERE vtr.visit_task_id = vtp.id AND vtr.final_decision IS NOT NULL
+           WHERE vtr.visit_task_id = vtp.id AND vtr.final_decision IS NOT NULL AND vtr.reverted_at IS NULL
          ))::int, 0)                                                                     AS documented,
          CASE WHEN ttc.task_type = 'device_demo'
            THEN COALESCE((SELECT COUNT(*)::int FROM demo_offers), 0)
@@ -1769,6 +1815,14 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
               c.contacts          AS client_contacts,
               c.gps_coordinates   AS client_gps,
               c.detailed_address  AS client_detailed_address,
+              -- Decision 5: the visit's own address — saved at booking once
+              -- the visit finished, the client's current one while it is open.
+              (fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                AND NULLIF(fv.customer_snapshot->>'addressText', '') IS NOT NULL) AS visit_address_saved,
+              CASE WHEN fv.status IN (${FINISHED_VISIT_STATUSES_SQL})
+                THEN COALESCE(NULLIF(fv.customer_snapshot->>'addressText', ''), c.detailed_address)
+                ELSE c.detailed_address
+              END AS visit_address_text,
               c.occupation        AS client_occupation,
               c.spouse_occupation AS client_spouse_occupation,
               c.rating            AS client_rating,
@@ -1822,6 +1876,7 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
                 ${hasDeliveryAddressColumn ? 'ot.delivery_address' : 'idev.installation_address_text'} AS delivery_address,
                 ot.device_id, ot.service_branch_id, ot.retrieval_purpose,
                 ot.installment_id AS "installmentId",
+                ot.maintenance_installment_id AS "maintenanceInstallmentId",
                 ot.expected_amount_syp::float AS "expectedAmountSyp",
                 ot.receivable_source_type AS "receivableSourceType",
                 ot.receivable_source_id AS "receivableSourceId",
@@ -1838,7 +1893,7 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
                 COALESCE(task_dev.serial_number, task_dev.external_device_serial) AS device_serial_number
          FROM visit_tasks vt
          LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
          LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
          LEFT JOIN LATERAL (
            SELECT
@@ -1869,6 +1924,12 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
       pool.query(
         `WITH RECURSIVE station AS (
            SELECT COALESCE(
+             -- Decision 5: a finished visit keeps the place saved with its booking.
+             (SELECT ct_saved.work_location_geo_unit_id
+                FROM contact_targets ct_saved
+               WHERE ct_saved.latest_visit_id = $1
+                 AND $4::text IN (${FINISHED_VISIT_STATUSES_SQL})
+               ORDER BY ct_saved.id DESC LIMIT 1),
              (SELECT idev.installation_geo_unit_id
                 FROM visit_tasks vt
                 JOIN task_type_config ttc ON ttc.task_type = vt.task_type
@@ -1891,7 +1952,7 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
              FROM geo_units p JOIN ancestors a ON p.id = a.parent_id
          )
          SELECT id, name, level FROM ancestors ORDER BY level`,
-        [visitId, fv.client_id, Array.from(HIDDEN_OPERATIONAL_TASK_TYPES)],
+        [visitId, fv.client_id, Array.from(HIDDEN_OPERATIONAL_TASK_TYPES), String(fv.status)],
       ),
       pool.query(
         `SELECT id, status, target_candidates, total_candidates, owner_user_id
@@ -1989,53 +2050,64 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
 
     // Parts and money of each maintenance task in THIS visit (live + migrated paths).
     const maintenanceFinance = await loadVisitMaintenanceFinance(pool, tasksRes.rows);
-    const tasks = tasksRes.rows.map((t: any) => ({
+    // USD-linked installments (migr 493): the frozen expected_amount_syp is not
+    // the amount due — attach today's computed due (usdDue) instead.
+    // D5: the due is priced at the visit's collection day (its execution date).
+    const visitCollectionDay = await getVisitCollectionDay(pool, Number(fv.id));
+    const tasksWithUsd = await attachReceivableUsdDues(pool, tasksRes.rows, 'installmentId', 'maintenanceInstallmentId', visitCollectionDay);
+    // DEC-023 D5: reverted results stay visible under their task.
+    const { rows: revertedRows } = await pool.query(
+      `SELECT r.id, r.visit_task_id, r.final_decision, r.closed_at, r.reverted_at, r.revert_reason,
+              r.revert_operation_id, u.name AS reverted_by_name
+         FROM visit_task_results r
+         JOIN visit_tasks vt ON vt.id = r.visit_task_id
+         LEFT JOIN hr_users u ON u.id = r.reverted_by
+        WHERE vt.field_visit_id = $1 AND r.reverted_at IS NOT NULL
+        ORDER BY r.reverted_at`,
+      [visitId],
+    );
+    const revertedByTask = new Map<number, any[]>();
+    for (const row of revertedRows) {
+      const list = revertedByTask.get(Number(row.visit_task_id)) ?? [];
+      list.push({
+        id: Number(row.id), finalDecision: row.final_decision, closedAt: row.closed_at,
+        revertedAt: row.reverted_at, reason: row.revert_reason, operationId: row.revert_operation_id == null ? null : Number(row.revert_operation_id),
+        revertedBy: row.reverted_by_name ?? null,
+      });
+      revertedByTask.set(Number(row.visit_task_id), list);
+    }
+    const tasks = tasksWithUsd.map((t: any) => ({
       ...t,
+      revertedResults: revertedByTask.get(Number(t.id)) ?? [],
       directSuggestions: suggestByTask.get(String(t.id)) ?? [],
       preOffers: preOffersByOpenTask.get(Number(t.source_open_task_id)) ?? [],
       maintenanceFinance: maintenanceFinance.get(Number(t.id)) ?? null,
     }));
 
     // ── Resolve team member names (VDP §4) ─────────────────────────────────
-    // team_snapshot / reassigned_team_snapshot store employee IDs only.
-    const teamIds = new Set<number>();
-    const collectIds = (snap: any) => {
-      if (!snap) return;
-      for (const k of ['supervisorEmployeeId', 'technicianEmployeeId', 'traineeEmployeeId']) {
-        if (snap[k]) teamIds.add(Number(snap[k]));
-      }
-    };
-    collectIds(fv.team_snapshot);
-    collectIds(fv.reassigned_team_snapshot);
-    const empNames = new Map<number, string>();
-    if (teamIds.size > 0) {
-      const { rows: empRows } = await pool.query(
-        'SELECT id, name FROM employees WHERE id = ANY($1::int[])',
-        [[...teamIds]],
-      );
-      empRows.forEach((e: any) => empNames.set(Number(e.id), e.name));
-    }
+    // team_snapshot / reassigned_team_snapshot store employee IDs by slot
+    // (DEC-026); each team is shown by its own slots (teamDisplay.ts).
+    // History of «الفريق الرديف» changes (migration 478) is shown the same way.
+    const teamChangeRows = await listVisitTeamChanges(Number(fv.id));
+    const teamSnapshots = [fv.team_snapshot, fv.reassigned_team_snapshot,
+      ...teamChangeRows.flatMap((c: any) => [c.fromTeam, c.toTeam])];
+    const [teamCatalog, empNames] = await Promise.all([
+      loadTeamTypeCatalog(pool),
+      loadEmployeeNames(pool, teamSnapshots.flatMap(teamSnapshotEmployeeIds)),
+    ]);
     const buildTeam = (snap: any) => {
-      if (!snap) return null;
+      const view = describeTeamSnapshot(snap, teamCatalog, empNames);
+      if (!view) return null;
       const member = (id: any) =>
         id ? { id: Number(id), name: empNames.get(Number(id)) ?? `#${id}` } : null;
       return {
+        ...view,
+        // The fixed roles, kept for readers of the old shape.
         supervisor: member(snap.supervisorEmployeeId),
         technician: member(snap.technicianEmployeeId),
         trainee: member(snap.traineeEmployeeId),
       };
     };
-    // History of «الفريق الرديف» changes (migration 478), names resolved like the cards.
-    const teamChangeRows = await listVisitTeamChanges(Number(fv.id));
-    teamChangeRows.forEach((c: any) => { collectIds(c.fromTeam); collectIds(c.toTeam); });
-    const missingIds = [...teamIds].filter((id) => !empNames.has(id));
-    if (missingIds.length > 0) {
-      const { rows: moreRows } = await pool.query(
-        'SELECT id, name FROM employees WHERE id = ANY($1::int[])',
-        [missingIds],
-      );
-      moreRows.forEach((e: any) => empNames.set(Number(e.id), e.name));
-    }
     const team = {
       original: buildTeam(fv.team_snapshot),
       reassigned: buildTeam(fv.reassigned_team_snapshot),
@@ -2122,9 +2194,26 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
       }
     }
 
+    // DEC-023: who may revert results here, until when, and whether an edit
+    // session is open. Results of other types are not revertible yet.
+    const editState = await loadVisitEditState(pool, visitId);
+    let editBlockedReason: string | null = null;
+    try { assertVisitEditable(editState); } catch (error) { editBlockedReason = (error as Error).message; }
+    const resultEdit = editState ? {
+      allowed: authorize(authContext, { permission: 'field_visits.edit_results', branchId: editState.branchId }).allowed,
+      open: editBlockedReason == null,
+      // Past the window an open session may still be completed (no new revert).
+      sessionOpen: editState.editSessionId != null && editState.status === 'completed',
+      blockedReason: editBlockedReason,
+      windowEndsAt: editState.windowEndsAt,
+      editSessionId: editState.editSessionId,
+      revertibleTaskTypes: Object.keys(VISIT_REVERTIBLE_TASK_TYPES),
+    } : null;
+
     res.json({
       ...fv,
       tasks,
+      resultEdit,
       geo: geoRes.rows[0] ?? null,
       source,
       station: stationRes.rows,
@@ -2431,7 +2520,7 @@ router.post('/:id/close', requirePermission('field_visits.edit'), async (req, re
     }
     if (fvRows[0].status !== 'completed') {
       await pgClient.query('ROLLBACK');
-      return res.status(409).json({ error: `لا يمكن إقفال الزيارة قبل أن تكون مكتملة (الحالة: ${fvRows[0].status})` });
+      return res.status(409).json({ error: `لا يمكن إقفال الزيارة قبل أن تكون مكتملة (الحالة: «${visitStatusLabel(fvRows[0].status)}»)` });
     }
 
     const { rows: guardRows } = await pgClient.query(
@@ -2439,8 +2528,10 @@ router.post('/:id/close', requirePermission('field_visits.edit'), async (req, re
          COUNT(*)::int AS total,
          COUNT(vtr.id)::int AS documented
        FROM visit_tasks vt
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.final_decision IS NOT NULL
-       WHERE vt.field_visit_id = $1`,
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL AND vtr.final_decision IS NOT NULL
+       WHERE vt.field_visit_id = $1
+         -- A task released by a revert left the visit (DEC-023 D4).
+         AND NOT (vt.status = 'cancelled' AND vtr.id IS NULL)`,
       [visitId],
     );
     const total = Number(guardRows[0]?.total ?? 0);
@@ -2450,11 +2541,13 @@ router.post('/:id/close', requirePermission('field_visits.edit'), async (req, re
       return res.status(400).json({ error: 'لا يمكن الإقفال قبل تسجيل نتيجة كل مهام الزيارة' });
     }
 
+    // DEC-023 D9: only completed tasks become closed, so a reopen can bring
+    // them back without turning cancelled / not-completed tasks into completed.
     await pgClient.query(
       `UPDATE visit_tasks
           SET status = 'closed',
               updated_at = NOW()
-        WHERE field_visit_id = $1`,
+        WHERE field_visit_id = $1 AND status = 'completed'`,
       [visitId],
     );
 
@@ -2487,7 +2580,7 @@ router.post('/:id/close', requirePermission('field_visits.edit'), async (req, re
 //
 // Constraint (D7 expanded): the open_task must belong to the same client_id.
 // No task-type whitelist, no N-window check.
-router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, res) => {
+router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.edit_results'), async (req, res) => {
   const fieldVisitId = Number(req.params.id);
   if (!Number.isInteger(fieldVisitId) || fieldVisitId <= 0) {
     return res.status(400).json({ error: 'fieldVisitId غير صالح' });
@@ -2506,7 +2599,9 @@ router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, re
 
     // 1. Load and verify the field_visit is in_progress
     const { rows: visitRows } = await client.query(
-      `SELECT id, client_id, branch_id, status, team_responsible_user_id
+      `SELECT id, client_id, branch_id, status, team_responsible_user_id,
+              to_char(scheduled_date, 'YYYY-MM-DD') AS "scheduledDate",
+              NULLIF(COALESCE(reassigned_team_snapshot->>'teamKey', team_snapshot->>'teamKey'), '') AS "teamKey"
          FROM field_visits
         WHERE id = $1
         LIMIT 1`,
@@ -2517,15 +2612,43 @@ router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, re
       return res.status(404).json({ error: 'الزيارة غير موجودة' });
     }
     const visit = visitRows[0];
-    if (!canEditFieldVisit(authContext, visit.branch_id, visit.team_responsible_user_id).allowed) {
+    // DEC-028 D5/D6: no task is pulled into a visit of a team whose plan ended
+    // (emergency excepted). Pulls inside a result-edit session are corrections.
+    if (visit.status === 'in_progress' && visit.scheduledDate) {
+      const closedRefusal = await refuseNewWorkOnClosedTeam(client, {
+        date: visit.scheduledDate,
+        teamKey: visit.teamKey,
+        taskTypes: [taskType],
+      });
+      if (closedRefusal) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: closedRefusal, code: 'TEAM_PLAN_ENDED' });
+      }
+    }
+    // DEC-023 D4/D6: inside an edit session the editor pulls into THIS visit
+    // the task a re-entered result created, then records its result.
+    const editPull = visit.status !== 'in_progress';
+    if (editPull) {
+      const editState = await loadVisitEditState(client, fieldVisitId, true);
+      if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: visit.branch_id }).allowed) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'السحب أثناء تعديل النتائج يحتاج صلاحية تعديل نتائج الزيارة' });
+      }
+      try {
+        assertVisitEditable(editState, { completingSession: true });
+      } catch (error) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: (error as Error).message });
+      }
+      if (editState.editSessionId == null) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `إضافة مهمة متاحة لزيارة جارية، أو لزيارة في وضع التعديل (الحالة الحالية: «${visitStatusLabel(visit.status)}»)`,
+        });
+      }
+    } else if (!canEditFieldVisit(authContext, visit.branch_id, visit.team_responsible_user_id).allowed) {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: 'غير مسموح بتعديل هذه الزيارة ضمن نطاق صلاحيتك' });
-    }
-    if (visit.status !== 'in_progress') {
-      await client.query('ROLLBACK');
-      return res.status(409).json({
-        error: `إضافة مهمة cascading متاحة فقط لزيارة in_progress (الحالة الحالية: ${visit.status})`,
-      });
     }
 
     // 2. Verify task_type is active and resolve task_family
@@ -2538,7 +2661,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, re
     );
     if (configRows.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: `نوع المهمة "${taskType}" غير معروف أو معطّل.` });
+      return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير معروف أو معطّل.` });
     }
     const taskFamily = configRows[0].task_family;
 
@@ -2578,7 +2701,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, re
               ) AS "hasGoldenWarrantyLink"
          FROM open_tasks ot
         WHERE ot.id = $1
-        LIMIT 1`,
+        LIMIT 1 FOR UPDATE OF ot`,
       [openTaskId],
     );
     if (existingRows.length === 0) {
@@ -2595,7 +2718,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, re
     if (ot.taskType !== taskType) {
       await client.query('ROLLBACK');
       return res.status(400).json({
-        error: `نوع المهمة المطلوب (${taskType}) لا يطابق نوع open_task #${openTaskId} (${ot.taskType}).`,
+        error: `نوع المهمة المطلوب («${taskTypeLabel(String(taskType))}») لا يطابق نوع المهمة #${openTaskId} («${taskTypeLabel(ot.taskType)}»).`,
       });
     }
     if (Number(ot.branch_id) !== Number(visit.branch_id)) {
@@ -2607,7 +2730,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit'), async (req, re
     if (!PULLABLE_STATUSES.includes(ot.status)) {
       await client.query('ROLLBACK');
       return res.status(409).json({
-        error: `لا يمكن سحب المهمة — حالتها "${ot.status}". يُسمح فقط بمهام قيد الانتظار (open / needs_follow_up) (DEC-010 D-PB2).`,
+        error: `لا يمكن سحب المهمة — حالتها «${taskStatusLabel(ot.status)}». يُسمح فقط بمهام قيد الانتظار («${taskStatusLabel('open')}» أو «${taskStatusLabel('needs_follow_up')}»).`,
       });
     }
     const linkageIssue = getOpenTaskLinkageIssue(ot);
@@ -2758,7 +2881,8 @@ router.get('/:id/pullable-tasks', requirePermission('field_visits.view', 'field_
     const pullableRows = rows
       .filter((row: any) => getOpenTaskLinkageIssue(row) == null)
       .map(({ hasGiftDeliveryLink: _giftLink, hasGoldenWarrantyLink: _warrantyLink, ...row }: any) => row);
-    return res.json(pullableRows);
+    // USD-linked contract installments carry today's due (migr 493).
+    return res.json(await attachReceivableUsdDues(pool, pullableRows));
   } catch (err: any) {
     console.error('[field-visits] GET /:id/pullable-tasks error:', err);
     res.status(500).json({ error: err?.message ?? 'فشل جلب المهام القابلة للسحب' });
@@ -2772,7 +2896,7 @@ router.get('/:id/pullable-tasks', requirePermission('field_visits.view', 'field_
  *   2. has no result yet (still pending).
  * Effect: delete the visit_task, restore the open_task to its last_waiting_status.
  */
-router.delete('/:id/tasks/:visitTaskId', requirePermission('field_visits.edit'), async (req, res) => {
+router.delete('/:id/tasks/:visitTaskId', requirePermission('field_visits.edit', 'field_visits.edit_results'), async (req, res) => {
   const fieldVisitId = Number(req.params.id);
   const visitTaskId = Number(req.params.visitTaskId);
   if (!Number.isInteger(fieldVisitId) || fieldVisitId <= 0 ||
@@ -2784,11 +2908,12 @@ router.delete('/:id/tasks/:visitTaskId', requirePermission('field_visits.edit'),
     await client.query('BEGIN');
     const { rows } = await client.query(
       `SELECT vt.id, vt.source_open_task_id, vt.added_via,
-              fv.status AS visit_status,
-              vtr.id AS result_id
+              fv.status AS visit_status, fv.branch_id, fv.team_responsible_user_id,
+              vtr.id AS result_id,
+              EXISTS (SELECT 1 FROM visit_task_results old WHERE old.visit_task_id = vt.id) AS had_result
          FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.id = $1 AND vt.field_visit_id = $2
         LIMIT 1`,
       [visitTaskId, fieldVisitId],
@@ -2798,9 +2923,28 @@ router.delete('/:id/tasks/:visitTaskId', requirePermission('field_visits.edit'),
       return res.status(404).json({ error: 'المهمة غير موجودة ضمن هذه الزيارة' });
     }
     const row = rows[0];
+    const authContext = getAuthContext(req);
     if (row.visit_status !== 'in_progress') {
+      // DEC-023 D6: inside an edit session, a task pulled by mistake can be taken back out.
+      const editState = await loadVisitEditState(client, fieldVisitId, true);
+      let editable = true;
+      try { assertVisitEditable(editState, { completingSession: true }); } catch { editable = false; }
+      if (!editable || editState?.editSessionId == null) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'إلغاء السحب متاح أثناء سير الزيارة، أو في وضع التعديل.' });
+      }
+      if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: row.branch_id }).allowed) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'ليس لديك صلاحية تعديل نتائج زيارات هذا الفرع' });
+      }
+    } else if (!canEditFieldVisit(authContext, row.branch_id, row.team_responsible_user_id).allowed) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ error: 'إلغاء السحب متاح فقط أثناء سير الزيارة (in_progress).' });
+      return res.status(403).json({ error: 'غير مسموح بتعديل هذه الزيارة ضمن نطاق صلاحيتك' });
+    }
+    // A visit task that ever carried a result keeps its history (DEC-023 D5).
+    if (row.had_result && row.result_id == null) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'لهذه المهمة نتيجة متراجَع عنها في هذه الزيارة — أعد إدخال نتيجتها بدل إلغاء السحب.' });
     }
     if (row.added_via !== 'pull') {
       await client.query('ROLLBACK');
@@ -2918,7 +3062,7 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
     }
     if (visit.status !== 'in_progress' && visit.status !== 'ended') {
       return res.status(409).json({
-        error: `إنشاء اللائحة مسموح فقط بعد بدء الزيارة (الحالة الحالية: ${visit.status}) — DEC-007 D46`,
+        error: `إنشاء اللائحة مسموح فقط بعد بدء الزيارة (الحالة الحالية: «${visitStatusLabel(visit.status)}») — DEC-007 D46`,
       });
     }
 
@@ -3099,7 +3243,7 @@ router.post('/:id/survey', requirePermission('field_visits.edit'), async (req, r
     }
     if (visitRows[0].status !== 'in_progress' && visitRows[0].status !== 'ended') {
       return res.status(409).json({
-        error: `تعبئة الاستبيان مسموحة فقط بعد بدء الزيارة (الحالة الحالية: ${visitRows[0].status}) — DEC-007 D46`,
+        error: `تعبئة الاستبيان مسموحة فقط بعد بدء الزيارة (الحالة الحالية: «${visitStatusLabel(visitRows[0].status)}») — DEC-007 D46`,
       });
     }
 
@@ -3255,7 +3399,7 @@ router.post('/:id/reopen', requirePermission('field_visits.reopen_closed'), asyn
     if (!reason) return res.status(400).json({ error: 'سبب الفتح مطلوب' });
 
     const { rows: fvRows } = await pool.query(
-      'SELECT id, branch_id, status FROM field_visits WHERE id = $1',
+      'SELECT id, branch_id, status, completed_at FROM field_visits WHERE id = $1',
       [visitId],
     );
     if (!fvRows[0]) return res.status(404).json({ error: 'الزيارة غير موجودة' });
@@ -3263,12 +3407,18 @@ router.post('/:id/reopen', requirePermission('field_visits.reopen_closed'), asyn
       return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
     if (fvRows[0].status !== 'closed') {
-      return res.status(409).json({ error: `الزيارة ليست مُقفلة (الحالة: ${fvRows[0].status})` });
+      return res.status(409).json({ error: `الزيارة ليست مُقفلة (الحالة: «${visitStatusLabel(fvRows[0].status)}»)` });
     }
 
+    // DEC-023 D9: a visit with a completion stamp reopens to completed, and
+    // only while its edit window is open. Older visits keep the old path.
+    const editState = fvRows[0].completed_at ? await loadVisitEditState(pool, visitId) : null;
+    if (editState && !editState.windowOpen) {
+      return res.status(409).json({ error: 'انتهت مهلة تعديل هذه الزيارة — لا يمكن فتحها' });
+    }
     await pool.query(
       `UPDATE field_visits
-          SET status     = 'ended',
+          SET status     = ${editState ? "'completed'" : "'ended'"},
               closed_by  = NULL,
               closed_at  = NULL,
               field_notes = COALESCE(field_notes || E'\n\n', '') || $2,
@@ -3299,7 +3449,126 @@ router.post('/:id/reopen', requirePermission('field_visits.reopen_closed'), asyn
 // exhaustive shared registry. Each reflection service writes visit_task_results
 // plus its side tables, reflects onto open_tasks, and invokes the visit
 // completion guard in one transaction.
-router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.record'), async (req, res) => {
+// GET /api/field-visits/:visitId/tasks/:taskId/usd-due — D5: the collection
+// modal re-reads the USD-linked due (priced at the visit day) right before it
+// submits, so a changed rate shows the new amount instead of a rejection.
+router.get('/:visitId/tasks/:taskId/usd-due', requirePermission('tasks.results.record', 'field_visits.edit_results'), async (req, res) => {
+  try {
+    const authContext = getAuthContext(req);
+    const visitId = Number(req.params.visitId);
+    const taskId = Number(req.params.taskId);
+    const { rows } = await pool.query(
+      `SELECT vt.id, fv.branch_id, ot.installment_id AS "installmentId",
+              ot.maintenance_installment_id AS "maintenanceInstallmentId"
+         FROM visit_tasks vt
+         JOIN field_visits fv ON fv.id = vt.field_visit_id
+         LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
+        WHERE vt.id = $1 AND vt.field_visit_id = $2 LIMIT 1`,
+      [taskId, visitId],
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'المهمة غير موجودة ضمن هذه الزيارة' });
+    if (!['tasks.results.record', 'field_visits.edit_results'].some(permission =>
+      authorize(authContext, { permission, branchId: rows[0].branch_id }).allowed)) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية' });
+    }
+    const collectionDay = await getVisitCollectionDay(pool, visitId);
+    const [withDue] = await attachReceivableUsdDues(pool, [rows[0]], 'installmentId', 'maintenanceInstallmentId', collectionDay);
+    const dayRate = await getRateOn(pool, collectionDay);
+    return res.json({ collectionDay, rate: dayRate?.rate ?? null, usdDue: withDue.usdDue });
+  } catch (err: any) {
+    console.error('[field-visits] GET usd-due error:', err);
+    return res.status(500).json({ error: err?.message ?? 'فشل حساب المستحق' });
+  }
+});
+
+// ============================================================================
+// DEC-023 phase 1: «تراجع من هنا» on one task of a completed visit, and the
+// end of the edit session it opens. See services/visitResultRevert.ts.
+// ============================================================================
+// D1/D2: what «تراجع من هنا» will revert, for the confirmation dialog.
+router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visits.edit_results'), async (req, res) => {
+  try {
+    const authContext = getAuthContext(req);
+    const visitId = Number(req.params.visitId);
+    const taskId = Number(req.params.taskId);
+    if (![visitId, taskId].every(id => Number.isSafeInteger(id) && id > 0)) {
+      return res.status(400).json({ error: 'معرف الزيارة أو المهمة غير صالح' });
+    }
+    const state = await loadVisitEditState(pool, visitId);
+    if (!state) return res.status(404).json({ error: 'الزيارة غير موجودة' });
+    if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: state.branchId }).allowed) {
+      return res.status(403).json({ error: 'ليست لديك صلاحية تعديل نتائج زيارات هذا الفرع' });
+    }
+    const chain = await loadRevertChain(pool, visitId, taskId);
+    return res.json({
+      chain: chain.map(link => ({
+        ...link,
+        revertible: Boolean(VISIT_REVERTIBLE_TASK_TYPES[link.taskType]) && link.journaled,
+      })),
+    });
+  } catch (error) {
+    console.error('[field-visits] revert chain failed', error);
+    return res.status(500).json({ error: 'فشل تحميل سلسلة التراجع' });
+  }
+});
+
+router.post('/:visitId/tasks/:taskId/revert', requirePermission('field_visits.edit_results'), async (req, res) => {
+  const authContext = getAuthContext(req);
+  const visitId = Number(req.params.visitId);
+  const taskId = Number(req.params.taskId);
+  if (![visitId, taskId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف الزيارة أو المهمة غير صالح' });
+  }
+  // Owner decision 2026-12-02 (migr 521): the reason comes from its list.
+  let revertReason: ResolvedResultReason;
+  try {
+    revertReason = await resolveResultReason(pool, 'revert', req.body);
+  } catch (error) {
+    if (error instanceof ResultReasonError) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await revertVisitTaskResult(db, visitId, taskId, revertReason.text, authContext.userId,
+      branchId => authorize(authContext, { permission: 'field_visits.edit_results', branchId }).allowed);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error: any) {
+    await db.query('ROLLBACK');
+    if (error instanceof VisitResultRevertError || (Number.isInteger(error?.status) && /ReversalError$/.test(String(error?.name)))) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    console.error('[field-visits] revert result failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن النتيجة' });
+  } finally {
+    db.release();
+  }
+});
+
+router.post('/:id/edit-session/finish', requirePermission('field_visits.edit_results'), async (req, res) => {
+  const authContext = getAuthContext(req);
+  const visitId = Number(req.params.id);
+  if (!Number.isSafeInteger(visitId) || visitId <= 0) return res.status(400).json({ error: 'معرف الزيارة غير صالح' });
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const result = await finishVisitEditSession(db, visitId, authContext.userId,
+      branchId => authorize(authContext, { permission: 'field_visits.edit_results', branchId }).allowed);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error: any) {
+    await db.query('ROLLBACK');
+    if (error instanceof VisitResultRevertError) return res.status(error.status).json({ error: error.message });
+    console.error('[field-visits] finish edit session failed', error);
+    return res.status(500).json({ error: 'فشل إنهاء التعديل' });
+  } finally {
+    db.release();
+  }
+});
+
+router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.record', 'field_visits.edit_results'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);
     const visitId = Number(req.params.visitId);
@@ -3309,15 +3578,39 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
 
     // Verify the visit_task belongs to the requested visit and resolve task_type.
     const { rows: vtRows } = await pool.query(
-      `SELECT vt.id, vt.task_type, vt.field_visit_id, fv.branch_id
+      `SELECT vt.id, vt.task_type, vt.field_visit_id, fv.branch_id, fv.completed_at, fv.status AS visit_status
          FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
         WHERE vt.id = $1 AND vt.field_visit_id = $2 LIMIT 1`,
       [taskId, visitId],
     );
     if (vtRows.length === 0) return res.status(404).json({ error: 'المهمة غير موجودة ضمن هذه الزيارة' });
-    // Unified result gate: one permission records results for every task type.
-    if (!authorize(authContext, { permission: 'tasks.results.record', branchId: vtRows[0].branch_id }).allowed) {
+    // DEC-023 D4/D6/D7: once the visit has completed, a missing result can only
+    // be one that was reverted, entered again by the editor inside the edit
+    // session and the window.
+    const { rowCount: activeResults } = await pool.query(
+      'SELECT 1 FROM visit_task_results WHERE visit_task_id = $1 AND reverted_at IS NULL LIMIT 1', [taskId],
+    );
+    const redo = vtRows[0].completed_at != null && !activeResults;
+    if (redo) {
+      if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: vtRows[0].branch_id }).allowed) {
+        return res.status(403).json({ error: 'إعادة إدخال النتيجة بعد اكتمال الزيارة تحتاج صلاحية تعديل نتائج الزيارة' });
+      }
+      const editState = await loadVisitEditState(pool, visitId);
+      try {
+        assertVisitEditable(editState, { completingSession: true });
+      } catch (error) {
+        return res.status(409).json({ error: (error as Error).message });
+      }
+      if (editState.editSessionId == null) {
+        return res.status(409).json({ error: 'الزيارة ليست في وضع التعديل — تراجع عن النتيجة أولاً' });
+      }
+    } else if (
+      // The editor's maintenance edit is checked below (owner decision 2026-12-03).
+      !(vtRows[0].visit_status === 'completed' && activeResults && !VISIT_REVERTIBLE_TASK_TYPES[vtRows[0].task_type])
+      && !authorize(authContext, { permission: 'tasks.results.record', branchId: vtRows[0].branch_id }).allowed
+    ) {
+      // Unified result gate: one permission records results for every task type.
       return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل نتائج المهام' });
     }
 
@@ -3329,17 +3622,51 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
       // version is kept in visit_task_result_revisions (migration 475) and
       // the task log marks the resulting changes as 'result_edit'.
       const { rows: existingResult } = await pool.query(
-        `SELECT 1 FROM visit_task_results WHERE visit_task_id = $1 LIMIT 1`,
+        `SELECT 1 FROM visit_task_results WHERE visit_task_id = $1 AND reverted_at IS NULL LIMIT 1`,
         [taskId],
       );
       const isEdit = existingResult.length > 0;
-      const editReason = typeof body.edit_reason === 'string' && body.edit_reason.trim()
+      // DEC-023 §3: a type that can be reverted is corrected only by reverting.
+      if (isEdit && VISIT_REVERTIBLE_TASK_TYPES[taskType]) {
+        return res.status(409).json({
+          error: 'لهذه المهمة نتيجة مسجّلة. لتعديلها استخدم «تراجع من هنا» بعد اكتمال الزيارة',
+        });
+      }
+      // D11: the new result is tied to the revert operation it replaces.
+      const { rows: [lastRevert] } = redo ? await pool.query(
+        `SELECT revert_operation_id FROM visit_task_results
+          WHERE visit_task_id = $1 AND reverted_at IS NOT NULL ORDER BY reverted_at DESC LIMIT 1`,
+        [taskId],
+      ) : { rows: [] as any[] };
+      let editReason = typeof body.edit_reason === 'string' && body.edit_reason.trim()
         ? body.edit_reason.trim()
         : null;
+      // Owner decision 2026-12-03 (until the maintenance revert exists, DEC-027 §3):
+      // after completion a maintenance result is saved again only by the results
+      // editor (D7), inside the window (D8), with a reason from the revert list (D18).
+      if (isEdit && vtRows[0].visit_status === 'completed') {
+        if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: vtRows[0].branch_id }).allowed) {
+          return res.status(403).json({ error: 'تعديل النتيجة بعد اكتمال الزيارة يحتاج صلاحية تعديل نتائج الزيارة' });
+        }
+        try {
+          assertVisitEditable(await loadVisitEditState(pool, visitId), { completingSession: true });
+        } catch (error) {
+          return res.status(409).json({ error: (error as Error).message });
+        }
+        try {
+          editReason = (await resolveResultReason(pool, 'revert', body)).text;
+        } catch (error) {
+          if (error instanceof ResultReasonError) return res.status(error.status).json({ error: error.message });
+          throw error;
+        }
+      }
       const result = await runWithChangeContext(
         {
-          changeContext: isEdit ? 'result_edit' : 'visit_result',
+          changeContext: isEdit ? 'result_edit' : redo ? 'result_redo' : 'visit_result',
           changeReason: isEdit ? editReason : null,
+          referenceId: lastRevert?.revert_operation_id != null ? Number(lastRevert.revert_operation_id) : undefined,
+          // Lets the device activity log (498) name the task behind a status move.
+          visitTaskId: taskId,
         },
         () => applyResult(taskId, body, authContext.userId),
       );
@@ -3347,7 +3674,7 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
     }
 
     return res.status(501).json({
-      error: `تسجيل نتيجة موحَّد غير مدعوم بعد لنوع المهمة "${taskType}"`,
+      error: `تسجيل نتيجة موحَّد غير مدعوم بعد لنوع المهمة «${taskTypeLabel(String(taskType))}»`,
     });
   } catch (err: any) {
     if (

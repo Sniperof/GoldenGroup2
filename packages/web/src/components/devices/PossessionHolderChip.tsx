@@ -3,6 +3,7 @@
 // holderType drives the icon + color; reason is shown as a soft secondary line.
 // holderName is resolved by the possession API projection; this component only renders it.
 
+import { labelOf } from '@golden-crm/shared';
 import { Warehouse, Wrench, User, Hammer, Building2, HelpCircle } from '../ui/icons';
 import type { PossessionHolderType, PossessionReason } from '@golden-crm/shared';
 
@@ -47,9 +48,9 @@ export function PossessionHolderChip({
     );
   }
   const cfg = HOLDER_CONFIG[holderType as PossessionHolderType] ?? {
-    Icon: HelpCircle, cls: 'bg-slate-100 text-slate-600', label: holderType as string,
+    Icon: HelpCircle, cls: 'bg-slate-100 text-slate-600', label: labelOf({}, holderType),
   };
-  const reasonLabel = reason ? (REASON_LABEL[reason as PossessionReason] ?? reason) : null;
+  const reasonLabel = reason ? (labelOf(REASON_LABEL, reason)) : null;
 
   return (
     <span className={`inline-flex flex-col gap-0.5 ${className}`}>

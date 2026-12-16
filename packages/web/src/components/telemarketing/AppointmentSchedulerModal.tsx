@@ -16,6 +16,8 @@ export interface CustomerOpenTask {
     openTaskStatus: string | null;
     openTaskExpectedDate?: string | null;
     openTaskExpectedTime?: string | null;
+    /** DEC-031 live state of an open periodic task; absent without the tracking permission. */
+    periodicCommitmentState?: 'neutral' | 'within' | 'outside' | null;
 }
 
 export interface SelectedTaskEntry {

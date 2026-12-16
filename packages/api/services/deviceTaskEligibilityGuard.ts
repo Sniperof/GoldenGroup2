@@ -50,7 +50,7 @@ async function hasSuccessfulDisconnection(db: Queryable, installedDeviceId: numb
   const { rows } = await db.query(
     `SELECT vtr.id
        FROM visit_tasks vt
-       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
       WHERE vt.task_type = 'device_disconnection'
         AND vt.source_open_task_id IN (
           SELECT id FROM open_tasks WHERE device_id = $1 AND task_type = 'device_disconnection'
@@ -68,7 +68,7 @@ async function hasSuccessfulMaintenanceRetrieval(db: Queryable, installedDeviceI
     `SELECT ot.id
        FROM open_tasks ot
        JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
-       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        JOIN visit_task_device_retrieval_results rr ON rr.visit_task_result_id = vtr.id
       WHERE ot.device_id = $1
         AND ot.task_type = 'device_retrieval'

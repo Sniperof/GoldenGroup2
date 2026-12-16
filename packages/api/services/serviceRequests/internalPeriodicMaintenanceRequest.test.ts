@@ -10,6 +10,7 @@ function base(request: Record<string, unknown>, beneficiaryClientId: number | nu
     requesterClientId: 9,
     beneficiaryClientId,
     sourceCallLogId: '00000000-0000-4000-8000-000000000001',
+    authContext: { userId: 4, roleId: 1, actingBranchId: 1, isSuperAdmin: true, grants: [], allowedBranchIds: [] },
     actorUserId: 4,
   };
 }

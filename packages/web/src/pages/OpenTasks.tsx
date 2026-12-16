@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getGeoUnits, type GeoUnit } from '../lib/geoUnitsCache';
 import { Loader2, Target, Filter } from '../components/ui/icons';
 import { useOpenTaskStore } from '../hooks/useOpenTaskStore';
 import { useBranchListScope } from '../hooks/useBranchListScope';
 import ClientCardPopup from '../components/ClientCardPopup';
-import {
+import { labelOf,
   OPEN_TASK_STATUS_LABELS,
   OPEN_TASK_TYPE_LABELS,
   OPEN_TASK_REASON_LABELS,
@@ -15,6 +16,7 @@ import Select from '../components/ui/Select';
 import PageHeader from '../components/ui/PageHeader';
 import SmartTable from '../components/SmartTable';
 import type { ColumnDef } from '../components/SmartTable';
+import { travellingSlots, typedTeam } from '../components/teams/TeamView';
 
 const STATUS_COLORS: Record<string, string> = {
   open: 'bg-sky-50 text-sky-700 border border-sky-200',
@@ -49,22 +51,21 @@ function formatDate(dateStr: string): string {
   }
 }
 
-function getTaskLocation(task: any): string {
-  const snapshotAddress = task.clientSnapshot?.address;
-  if (snapshotAddress) {
-    return [
-      snapshotAddress.neighborhood,
-      snapshotAddress.subArea,
-      snapshotAddress.district,
-      snapshotAddress.governorate,
-    ].filter(Boolean).join('، ') || '—';
-  }
-
+// The client's CURRENT address, never the task's saved copy: the task is
+// planned and executed there (PL-R013). Name and mobile stay on the copy (DEC-030 D1).
+function getTaskLocation(task: any, geoMap: Map<number, GeoUnit>): string {
+  const name = (value: unknown) => {
+    const id = Number(value);
+    return Number.isInteger(id) && id > 0 ? geoMap.get(id)?.name ?? '' : '';
+  };
+  const neighborhood = geoMap.get(Number(task.clientNeighborhood));
+  const subArea = neighborhood?.parentId ? geoMap.get(neighborhood.parentId)?.name ?? '' : '';
   return [
-    task.clientNeighborhood,
-    task.clientDistrict,
-    task.clientGovernorate,
-  ].filter(Boolean).join('، ') || '—';
+    name(task.clientNeighborhood),
+    subArea,
+    name(task.clientDistrict),
+    name(task.clientGovernorate),
+  ].filter((part, index, all) => part && all.indexOf(part) === index).join('، ') || '—';
 }
 
 function OwnershipBadge({ ownership }: { ownership?: CustomerOwnership | null }) {
@@ -88,6 +89,9 @@ export default function OpenTasks() {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [taskTypeFilter, setTaskTypeFilter] = useState<string>('');
   const [clientPopupId, setClientPopupId] = useState<number | null>(null);
+  const [geoUnits, setGeoUnits] = useState<GeoUnit[]>([]);
+  useEffect(() => { getGeoUnits().then(setGeoUnits).catch(() => setGeoUnits([])); }, []);
+  const geoMap = useMemo(() => new Map(geoUnits.map(unit => [unit.id, unit])), [geoUnits]);
 
   useEffect(() => {
     if (needsBranchSelection) return;
@@ -141,44 +145,53 @@ export default function OpenTasks() {
     },
     {
       key: 'location', label: 'المنطقة', sortable: true,
-      getValue: (task) => getTaskLocation(task),
-      render: (task) => <span className="text-slate-600">{getTaskLocation(task)}</span>,
+      getValue: (task) => getTaskLocation(task, geoMap),
+      render: (task) => <span className="text-slate-600">{getTaskLocation(task, geoMap)}</span>,
     },
     {
       key: 'taskType', label: 'نوع المهمة', sortable: true,
-      getValue: (task) => OPEN_TASK_TYPE_LABELS[task.taskType] || task.taskType,
+      getValue: (task) => labelOf(OPEN_TASK_TYPE_LABELS, task.taskType),
       render: (task) => (
         <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-purple-50 text-purple-700 text-xs font-medium border border-purple-100">
-          {OPEN_TASK_TYPE_LABELS[task.taskType] || task.taskType}
+          {labelOf(OPEN_TASK_TYPE_LABELS, task.taskType)}
         </span>
       ),
     },
     {
       key: 'taskFamily', label: 'العائلة', sortable: true,
-      getValue: (task) => OPEN_TASK_FAMILY_LABELS[task.taskFamily] || task.taskFamily,
+      getValue: (task) => labelOf(OPEN_TASK_FAMILY_LABELS, task.taskFamily),
       render: (task) => (
         <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-medium ${FAMILY_COLORS[task.taskFamily] || 'bg-slate-100 text-slate-600'}`}>
-          {OPEN_TASK_FAMILY_LABELS[task.taskFamily] || task.taskFamily}
+          {labelOf(OPEN_TASK_FAMILY_LABELS, task.taskFamily)}
         </span>
       ),
     },
     {
       key: 'status', label: 'الحالة', sortable: true,
-      getValue: (task) => OPEN_TASK_STATUS_LABELS[task.status] || task.status,
+      getValue: (task) => labelOf(OPEN_TASK_STATUS_LABELS, task.status),
       render: (task) => (
         <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-medium ${STATUS_COLORS[task.status] || 'bg-slate-100 text-slate-600'}`}>
-          {OPEN_TASK_STATUS_LABELS[task.status] || task.status}
+          {labelOf(OPEN_TASK_STATUS_LABELS, task.status)}
         </span>
       ),
     },
     {
       key: 'reason', label: 'السبب', sortable: true,
-      getValue: (task) => OPEN_TASK_REASON_LABELS[task.reason] || task.reason,
-      render: (task) => <span className="text-slate-600">{OPEN_TASK_REASON_LABELS[task.reason] || task.reason}</span>,
+      getValue: (task) => labelOf(OPEN_TASK_REASON_LABELS, task.reason),
+      render: (task) => <span className="text-slate-600">{labelOf(OPEN_TASK_REASON_LABELS, task.reason)}</span>,
     },
     {
       key: 'team', label: 'الفريق', sortable: false,
-      render: (task) => task.teamSnapshot ? (
+      render: (task) => typedTeam(task.teamView) ? (
+        // DEC-026: each slot under its own name.
+        <div className="flex flex-wrap gap-1">
+          {travellingSlots(typedTeam(task.teamView)!).map(slot => (
+            <span key={slot.slotKey} className={`rounded px-1.5 py-0.5 text-xs ${slot.slotFunction === 'lead' ? 'bg-purple-50 text-purple-700' : 'bg-emerald-50 text-emerald-700'}`}>
+              {slot.label}: {slot.members.map(m => m.name).join('، ')}
+            </span>
+          ))}
+        </div>
+      ) : task.teamSnapshot ? (
         <div className="flex flex-wrap gap-1">
           {task.teamSnapshot.supervisor && (
             <span className="rounded bg-purple-50 px-1.5 py-0.5 text-xs text-purple-700">م:{task.teamSnapshot.supervisor.name}</span>

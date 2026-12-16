@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from 'react';
+import { useEffect, useLayoutEffect, useState, type ComponentType } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useAuthStore } from '../hooks/useAuthStore';
@@ -6,6 +6,7 @@ import { usePermissions } from '../hooks/usePermissions';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
 import { canSeeFieldVisitManagementSurface } from '../lib/fieldVisitPermissionPolicy';
 import { isGlobalOnlyPath } from '../lib/branchContext';
+import { sectionBranchLimit } from '../lib/sectionBranchReach';
 import { HIDDEN_FEATURES_ENABLED } from '../lib/hiddenFeatures';
 import EdgeQuickAdd from '../components/EdgeQuickAdd';
 import AddCandidateModal from '../components/candidates/AddCandidateModal';
@@ -17,7 +18,7 @@ import {
   MapPinned, ChevronDown, Gem, Eye, Briefcase, AlertTriangle, DollarSign,
   RefreshCw, Headset, Settings, UserPlus, Menu, X as CloseIcon, ChevronRight,
   BadgeCheck, GraduationCap, Mic2, LogOut, Building2, SlidersHorizontal,
-  ShieldCheck, Shield, Monitor, Settings2, GalleryHorizontal, BellRing, Bell,
+  ShieldCheck, Shield, Monitor, Settings2, GalleryHorizontal, BellRing, Bell, Scale,
   Wrench, Gift, UserCheck, CalendarCheck, Layers, HardDrive,
   Unplug, PackageMinus, Undo2, ArrowLeftRight, Beaker, Package, ClipboardCheck, Link2, BarChart3, FilePlus2, FileText,
 } from '../components/ui/icons';
@@ -161,6 +162,15 @@ export default function MainLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user: authUser, logout, grants } = useAuthStore();
+  const setSectionBranchIds = useBranchContextStore(s => s.setSectionBranchIds);
+
+  // Per-section switcher reach (lib/sectionBranchReach.ts). A LAYOUT effect on
+  // purpose: it runs after the new page's render but before the page's own
+  // effects, so the page's first fetch already carries the effective branch
+  // for THIS section, not one that only another section allowed.
+  useLayoutEffect(() => {
+    setSectionBranchIds(sectionBranchLimit(location.pathname, authUser, grants));
+  }, [location.pathname, authUser, grants, setSectionBranchIds]);
   const { hasPermission } = usePermissions();
   const { branchId: selectedBranchId } = useBranchContextStore();
   const isSuperAdmin = authUser?.isSuperAdmin === true;
@@ -187,6 +197,7 @@ export default function MainLayout() {
       ...(canSeeBranchModules && can('tasks.demo.view') ? [{ path: '/tasks/group/device-demo', label: 'عروض الأجهزة', icon: Monitor }] : []),
       ...(can('contracts.view_list') ? [{ path: '/contracts', label: 'العقود', icon: FileText }] : []),
       ...(canSeeBranchModules && can('tasks.collection.view') ? [{ path: '/tasks/group/collection', label: 'تحصيل الذمم', icon: DollarSign }] : []),
+      ...(canSeeBranchModules && can('tasks.collection.view') ? [{ path: '/receivables/uncovered', label: 'ذمم بلا مهمة تحصيل', icon: AlertTriangle }] : []),
       ...(can('complaints.view_list') ? [{ path: '/complaints', label: 'الشكاوى', icon: AlertTriangle }] : []),
       ...(canSeeBranchModules && can('name_nomination.view') ? [{ path: '/service-requests/name-nomination', label: 'طلبات ترشيح الأسماء', icon: UserCheck, dividerLabel: 'طلبات المبيعات والشراكات' }] : []),
       ...(canSeeBranchModules && can('agent_license.view') ? [{ path: '/service-requests/agent-license', label: 'طلبات ترخيص الوكلاء', icon: ClipboardCheck, dividerLabel: 'طلبات المبيعات والشراكات' }] : []),
@@ -226,6 +237,7 @@ export default function MainLayout() {
     { id: 'devices', label: 'الأجهزة والمخزون', icon: Gem, items: [
       ...((can('devices.nav') || can('devices.view') || can('device_models.manage') || can('spare_parts.manage')) ? [{ path: '/devices', label: 'دليل الأجهزة وقطع الغيار', icon: Gem }] : []),
       ...(can('installed_devices.view') ? [{ path: '/installed-devices', label: 'الأجهزة المركّبة', icon: HardDrive }] : []),
+      ...(can('installed_devices.periodic_tracking.view') ? [{ path: '/periodic-tracking', label: 'متابعة الصيانة الدورية', icon: CalendarCheck }] : []),
     ] },
     { id: 'hr', label: 'الموارد البشرية', icon: Users, items: [
       ...(can('employees.nav') ? [{ path: '/employees', label: 'الموظفون', icon: Users }] : []),
@@ -249,7 +261,10 @@ export default function MainLayout() {
       ...(canSeeBranchModules && can('account_requests.view') ? [{ path: '/account-requests', label: 'طلبات إنشاء الحساب', icon: UserPlus, dividerLabel: 'المستخدمون والوصول' }] : []),
       ...(canAccessAdminSurface('admin.system_lists.view') ? [{ path: '/system-lists', label: 'القوائم المرجعية', icon: SlidersHorizontal, dividerLabel: 'ضبط النظام' }] : []),
       ...(canAccessAdminSurface('admin.task_types.view') ? [{ path: '/admin/task-types', label: 'أنواع المهام', icon: Settings2, dividerLabel: 'ضبط النظام' }] : []),
+      ...(canAccessAdminSurface('planning.team_types.manage') ? [{ path: '/admin/team-types', label: 'أنواع الفرق', icon: UsersRound, dividerLabel: 'ضبط النظام' }] : []),
       ...(canAccessAdminSurface('settings.view') ? [{ path: '/settings', label: 'إعدادات النظام', icon: Settings, dividerLabel: 'ضبط النظام' }] : []),
+      ...(canAccessAdminSurface('exchange_rates.view') ? [{ path: '/admin/exchange-rates', label: 'سعر الصرف', icon: DollarSign, dividerLabel: 'ضبط النظام' }] : []),
+      ...(can('fx_differences.view') ? [{ path: '/fx-differences', label: 'فروقات سعر الصرف', icon: Scale, dividerLabel: 'ضبط النظام' }] : []),
       ...(HIDDEN_FEATURES_ENABLED.taskEvaluationLab && canSeeBranchModules && can('tasks.demo.view') ? [{ path: '/tasks/evaluation-lab', label: 'تقييم المهام', icon: Beaker, dividerLabel: 'ضبط النظام' }] : []),
       ...(canAccessAdminSurface('admin.app_home_banners.view') ? [{ path: '/admin/app-home-banners', label: 'بانرات التطبيق', icon: GalleryHorizontal, dividerLabel: 'تطبيق الزبائن' }] : []),
       ...(canAccessAdminSurface('app_accounts.view') ? [{ path: '/admin/customer-app-users', label: 'مستخدمو تطبيق الزبائن', icon: Users, dividerLabel: 'تطبيق الزبائن' }] : []),

@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom';
 import { FileText, Zap, Wrench } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
-import EmergencyDetailsTab from '../../taskTypes/emergency_maintenance/EmergencyDetailsTab';
+import EmergencyDetailsTab, { MaintenanceIndicator } from '../../taskTypes/emergency_maintenance/EmergencyDetailsTab';
 import MaintenanceReceiptModal from '../../components/emergency/MaintenanceReceiptModal';
 import Button from '../../components/ui/Button';
 
@@ -26,14 +26,16 @@ export default function EmergencyTaskDetail() {
   const [showReceipt, setShowReceipt] = useState(false);
 
   const emergencyExtension: TaskTypeExtension = {
-    extraTabs: [
+    typeSections: [
       {
-        id: 'emergency',
-        label: 'تفاصيل الصيانة',
+        id: 'maintenance',
+        title: 'طلب الصيانة',
+        subtitle: 'ما اشتكى منه الزبون وأين وصلت الأعطال',
         render: (data: TaskDetailData) => <EmergencyDetailsTab data={data} />,
       },
     ],
-    tabBarActions: () => (
+    indicator: (data: TaskDetailData) => <MaintenanceIndicator task={data.task} />,
+    headerActions: (data: TaskDetailData) => hasResultFor(data) && (
       <Button
         variant="secondary"
         size="sm"

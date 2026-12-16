@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpCircle, Beaker, CheckCircle2, ExternalLink, Link2, MapPin, User, AlertTriangle } from 'lucide-react';
 import type { GeoUnit } from '@golden-crm/shared';
@@ -114,7 +115,7 @@ const TASK_PRIORITY_LABELS: Record<string, string> = {
 function labelFromMap(labels: Record<string, string>, value: unknown): string {
   if (value == null || value === '') return '-';
   const key = String(value);
-  return labels[key] ?? key;
+  return labelOf(labels, key);
 }
 
 type HandoffControls = {

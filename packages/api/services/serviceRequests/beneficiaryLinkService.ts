@@ -42,10 +42,12 @@ interface RequestRow {
   submission_type: string;
   branch_id: number | null;
   reviewed_by_user_id: number | null;
+  escalated_at: string | null;
   reported_device_snapshot: Record<string, unknown> | null;
 }
 
 interface DeviceRow {
+  device_source: string;
   customer_id: number | null;
   contract_id: number | null;
   branch_id: number | null;
@@ -124,7 +126,7 @@ export async function linkBeneficiary(
     const { rows } = await tx.client.query<RequestRow>(
       `SELECT beneficiary_client_id, beneficiary_candidate_id,
               installed_device_id, contract_id, request_type, status,
-              submission_type, branch_id, reviewed_by_user_id,
+              submission_type, branch_id, reviewed_by_user_id, escalated_at,
               reported_device_snapshot
          FROM service_requests
         WHERE id = $1
@@ -141,7 +143,8 @@ export async function linkBeneficiary(
       reviewedByUserId: request.reviewed_by_user_id,
     });
     if (!access.allowed) return await fail('forbidden', undefined, { reason: access.reason });
-    if (request.status !== 'in_review') {
+    if (request.escalated_at) return await fail('forbidden');
+    if (request.status !== 'in_review' || !request.reviewed_by_user_id) {
       return await fail(
         'link_requires_claim',
         'تولَّ الطلب أولاً (in_review) قبل ربطه بزبون أو مرشح.',
@@ -252,7 +255,7 @@ export async function linkBeneficiary(
     );
     if (deviceToValidate != null) {
       const deviceResult = await tx.client.query<DeviceRow>(
-        `SELECT customer_id, contract_id, branch_id, serial_number
+        `SELECT customer_id, contract_id, branch_id, serial_number, device_source
            FROM installed_devices
           WHERE id = $1
           FOR UPDATE`,
@@ -282,6 +285,20 @@ export async function linkBeneficiary(
       }
     }
 
+    const maintenance = ['emergency_maintenance','periodic_maintenance'].includes(request.request_type);
+    if (maintenance && request.installed_device_id !== effectiveDeviceId) {
+      const wrong = await tx.client.query(
+        `SELECT 1 FROM service_request_problems WHERE service_request_id=$1 AND deleted_at IS NULL
+          AND installed_device_id IS DISTINCT FROM $2::integer LIMIT 1`, [input.serviceRequestId, effectiveDeviceId]);
+      if (wrong.rows.length) return await fail('review_device_problems_first', 'راجع الأعطال المسجلة قبل تغيير الجهاز.');
+    }
+    if (maintenance && selectedDevice) {
+      const conflict = await tx.client.query(
+        `SELECT 1 FROM device_possession_log WHERE device_id=$1 AND end_at IS NULL
+         AND (holder_type <> 'customer' OR holder_id IS DISTINCT FROM $2::integer) LIMIT 1`,
+        [effectiveDeviceId, effectiveClientId]);
+      if (conflict.rows.length) return await fail('device_possession_mismatch', 'الحيازة الحالية لا تطابق المستفيد.');
+    }
     if (selectedDevice) {
       linkedDeviceBranchId = selectedDevice.branch_id == null ? null : Number(selectedDevice.branch_id);
       linkedDeviceSerial = selectedDevice.serial_number == null ? null : String(selectedDevice.serial_number);
@@ -292,7 +309,8 @@ export async function linkBeneficiary(
         selectedDevice.contract_id == null ? null : Number(selectedDevice.contract_id)
       );
 
-      if (request.request_type === 'periodic_maintenance' || request.request_type === 'golden_warranty') {
+      if (['emergency_maintenance', 'periodic_maintenance', 'golden_warranty'].includes(request.request_type)) {
+        if (!linkedDeviceBranchId) return await fail('device_branch_required');
         const targetAccess = authorize(input.authContext, {
           permission,
           branchId: linkedDeviceBranchId,
@@ -330,23 +348,29 @@ export async function linkBeneficiary(
           SET beneficiary_client_id = $2,
               beneficiary_candidate_id = $3,
               requester_client_id = CASE
-                WHEN submission_type = 'apply' AND $2::bigint IS NOT NULL THEN $2
+                WHEN submission_type = 'apply' AND $2::integer IS NOT NULL THEN $2
                 ELSE requester_client_id
+              END,
+              device_source = CASE
+                WHEN request_type IN ('emergency_maintenance','periodic_maintenance') AND $4::integer IS NOT NULL
+                  THEN $8::varchar
+                ELSE device_source
               END,
               installed_device_id = $4,
               contract_id = $5,
               branch_id = CASE
-                WHEN request_type IN ('periodic_maintenance', 'golden_warranty') AND $4::bigint IS NOT NULL THEN $7
-                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::bigint IS NOT NULL THEN $6
+                WHEN request_type IN ('emergency_maintenance', 'periodic_maintenance', 'golden_warranty') AND $4::integer IS NOT NULL THEN $7
+                WHEN request_type IN ('device_request', 'golden_warranty') AND $2::integer IS NOT NULL THEN $6
                 ELSE branch_id
               END,
               branch_resolution_status = CASE
-                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::bigint IS NOT NULL THEN 'resolved'
+                WHEN request_type IN ('emergency_maintenance','periodic_maintenance') AND $4::integer IS NOT NULL THEN 'resolved'
+                WHEN request_type IN ('device_request', 'golden_warranty') AND $2::integer IS NOT NULL THEN 'resolved'
                 ELSE branch_resolution_status
               END,
               branch_resolution_reason = CASE
-                WHEN request_type IN ('periodic_maintenance', 'golden_warranty') AND $4::bigint IS NOT NULL THEN 'installed_device_branch'
-                WHEN request_type IN ('device_request', 'periodic_maintenance', 'golden_warranty') AND $2::bigint IS NOT NULL THEN 'beneficiary_client_branch'
+                WHEN request_type IN ('emergency_maintenance', 'periodic_maintenance', 'golden_warranty') AND $4::integer IS NOT NULL THEN 'installed_device_branch'
+                WHEN request_type IN ('device_request', 'golden_warranty') AND $2::integer IS NOT NULL THEN 'beneficiary_client_branch'
                 ELSE branch_resolution_reason
               END,
               updated_at = NOW()
@@ -359,6 +383,7 @@ export async function linkBeneficiary(
         effectiveContractId,
         linkedClientBranchId,
         linkedDeviceBranchId,
+        selectedDevice?.device_source === 'external' ? 'external_device' : 'company_device',
       ],
     );
 
@@ -372,12 +397,14 @@ export async function linkBeneficiary(
       payload: eventType === 'linkage_changed'
         ? {
             old_target: {
+              branch_id: request.branch_id,
               beneficiary_client_id: request.beneficiary_client_id,
               beneficiary_candidate_id: request.beneficiary_candidate_id,
               installed_device_id: request.installed_device_id,
               contract_id: request.contract_id,
             },
             new_target: {
+              branch_id: linkedDeviceBranchId ?? (maintenance ? request.branch_id : linkedClientBranchId ?? request.branch_id),
               beneficiary_client_id: effectiveClientId,
               beneficiary_candidate_id: effectiveCandidateId,
               installed_device_id: effectiveDeviceId,

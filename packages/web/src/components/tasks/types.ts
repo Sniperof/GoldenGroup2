@@ -31,26 +31,31 @@ export interface TaskResultModalProps {
 }
 
 /**
- * Definition of an extra tab contributed by a task type.
+ * The type's own section in «نظرة عامة» (task-detail-page.md §2.2).
+ * The six tabs are fixed for every type; a type adds content only here,
+ * in the fourth indicator, and in the result fields.
  */
-export interface ExtraTabDef {
+export interface TypeSectionDef {
   id: string;
-  label: string;
-  icon?: ComponentType<{ className?: string }>;
-  /** Render the tab content given the full task data. */
+  title: string;
+  subtitle?: string;
   render: (data: TaskDetailData) => ReactNode;
+  /** The content brings its own section cards (no SectionShell wrapper). */
+  bare?: boolean;
 }
 
 /**
  * A task type extension provides task-type-specific UI on top of the base template.
  */
 export interface TaskTypeExtension {
-  /** Extra cards appended below the 4 base cards in the Overview tab. */
-  overviewExtraCards?: (data: TaskDetailData) => ReactNode;
-  /** Extra tabs inserted between base tabs and the Result tab. */
-  extraTabs?: ExtraTabDef[];
-  /** Renderer for the Result tab content. If omitted, only base summary is shown. */
+  /** The type's own sections, shown in «نظرة عامة» after the appointment and team. */
+  typeSections?: TypeSectionDef[];
+  /** The fourth indicator of the operational strip (§2.1). Defaults to the expected follow-up. */
+  indicator?: (data: TaskDetailData) => ReactNode;
+  /** Primary actions in the header card, e.g. «تسجيل تحصيل من المكتب» or the maintenance receipt. */
+  headerActions?: (data: TaskDetailData) => ReactNode;
+  /** Actions shown under the effective result — only for an office result (§3.5). */
+  resultActions?: (data: TaskDetailData) => ReactNode;
+  /** Renderer for extra result details (e.g. device demo offers). */
   ResultRenderer?: ComponentType<TaskResultRendererProps>;
-  /** Action buttons rendered at the end of the tab bar (e.g. receipt button). Only shown when hasResult is true. */
-  tabBarActions?: (data: TaskDetailData) => ReactNode;
 }

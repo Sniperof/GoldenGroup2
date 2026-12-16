@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Filter, ChevronDown, X, ArrowDownUp, UserSearch, MapPin, History, Layers, Tag, Star } from '../ui/icons';
+import { Filter, ChevronDown, X, ArrowDownUp, UserSearch, MapPin, History, Layers, Tag, Star, ShieldCheck } from '../ui/icons';
 import Select from '../ui/Select';
 
 export interface FilterOption { value: string; label: string; }
@@ -37,6 +37,11 @@ interface Props {
     rating: string[];
     toggleRating: (v: string) => void;
 
+    /** DEC-031: periodic commitment states; empty options = no tracking permission → hidden. */
+    periodicStates: string[];
+    togglePeriodicState: (v: string) => void;
+    periodicStateOptions: { value: string; label: string; count: number }[];
+
     sortMode: QueueSortMode;
     setSortMode: (v: QueueSortMode) => void;
 }
@@ -51,6 +56,12 @@ const RATING_CHIPS: { value: string; label: string; on: string }[] = [
     { value: 'Committed', label: 'ملتزم', on: 'bg-emerald-600 border-emerald-600 text-white' },
     { value: 'NotCommitted', label: 'غير ملتزم', on: 'bg-amber-500 border-amber-500 text-white' },
 ];
+
+const PERIODIC_STATE_ON: Record<string, string> = {
+    outside: 'bg-rose-600 border-rose-600 text-white',
+    within: 'bg-emerald-600 border-emerald-600 text-white',
+    neutral: 'bg-slate-600 border-slate-600 text-white',
+};
 
 const SORT_CHIPS: { value: QueueSortMode; label: string }[] = [
     { value: 'station', label: 'ترتيب نطاق العمل' },
@@ -76,6 +87,7 @@ export default function CustomerQueueFilters(props: Props) {
         taskType, setTaskType, taskTypeOptions,
         classification, toggleClassification,
         rating, toggleRating,
+        periodicStates, togglePeriodicState, periodicStateOptions,
         sortMode, setSortMode,
     } = props;
 
@@ -154,6 +166,23 @@ export default function CustomerQueueFilters(props: Props) {
                         <FieldLabel icon={Layers}>نوع مهمة جهة الاتصال</FieldLabel>
                         <Select<string> value={taskType} onChange={setTaskType} className="w-full" options={withAll(taskTypeOptions, 'الكل')} />
                     </div>
+
+                    {periodicStateOptions.length > 0 && (
+                        <div>
+                            <FieldLabel icon={ShieldCheck} hint="(مهمة دورية واحدة على الأقل)">حالة الالتزام بالدورية</FieldLabel>
+                            <div className="flex gap-1.5">
+                                {periodicStateOptions.map(c => {
+                                    const on = periodicStates.includes(c.value);
+                                    return (
+                                        <button key={c.value} type="button" onClick={() => togglePeriodicState(c.value)}
+                                            className={`flex-1 text-center text-xs font-bold py-1.5 rounded-lg border-2 transition-all ${on ? PERIODIC_STATE_ON[c.value] : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
+                                            {c.label} ({c.count})
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
 
                     <div>
                         <FieldLabel icon={Tag}>التصنيف</FieldLabel>

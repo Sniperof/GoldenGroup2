@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle, ArrowRight, CheckCircle2, Loader2, Plus, Save,
@@ -7,6 +8,7 @@ import DateField from '../../ui/DateField';
 import { useSystemListItems } from '../../../hooks/useSystemListItems';
 import PaymentEntriesList, { type PaymentEntry, newEntry } from '../PaymentEntriesList';
 import InstallmentsSchedule, { type Installment } from '../InstallmentsSchedule';
+import { useCurrentUsdRate } from '../../../hooks/useCurrentUsdRate';
 import Select from '../../ui/Select';
 import Card from '../../ui/Card';
 import Badge from '../../ui/Badge';
@@ -33,11 +35,18 @@ type DecisionOption = (typeof DECISIONS[number] | typeof PERIODIC_DECISIONS[numb
 type DecisionValue = typeof DECISIONS[number]['value'] | typeof PERIODIC_DECISIONS[number]['value'];
 type MaintenanceKind = 'emergency' | 'periodic';
 
+// Values open_tasks.priority accepts (high / medium / low); the old Critical /
+// High / Normal values broke the follow-up task insert.
 const PRIORITY_META = [
-  { value: 'Critical', label: 'حرجة',  cls: 'border-red-300 bg-red-50 text-red-700' },
-  { value: 'High',     label: 'عالية', cls: 'border-amber-300 bg-amber-50 text-amber-700' },
-  { value: 'Normal',   label: 'عادية', cls: 'border-slate-200 bg-slate-50 text-slate-600' },
+  { value: 'high',   label: 'عالية',   cls: 'border-red-300 bg-red-50 text-red-700' },
+  { value: 'medium', label: 'متوسطة', cls: 'border-amber-300 bg-amber-50 text-amber-700' },
+  { value: 'low',    label: 'منخفضة', cls: 'border-slate-200 bg-slate-50 text-slate-600' },
 ];
+
+function normalizeFollowUpPriority(value: unknown): string {
+  const p = String(value ?? '').toLowerCase();
+  return p === 'medium' || p === 'normal' ? 'medium' : p === 'low' ? 'low' : 'high';
+}
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2.5">{children}</p>;
@@ -92,7 +101,7 @@ const DERIVED_TO_LEGACY: Record<string, DecisionValue> = {
   no_problems: 'resolved',
 };
 
-const DERIVED_LABELS: Record<string, string> = {
+export const DERIVED_LABELS: Record<string, string> = {
   fully_resolved: 'محلولة بالكامل',
   partially_resolved: 'محلولة جزئياً',
   all_deferred: 'كل الأعطال مُؤجَّلة',
@@ -138,8 +147,10 @@ export default function CostsForm({
   // ── Decision ───────────────────────────────────────────────────────────────
   const [finalDecision, setFinalDecision]       = useState<DecisionValue | ''>(initialData?.finalDecision ?? '');
   const [decisionReasonId, setDecisionReasonId] = useState(initialData?.decisionReasonId ? String(initialData.decisionReasonId) : '');
-  const [followUpPriority, setFollowUpPriority] = useState(initialData?.followUpPriority ?? 'High');
+  const [followUpPriority, setFollowUpPriority] = useState(normalizeFollowUpPriority(initialData?.followUpPriority));
   const [followUpExpectedDate, setFollowUpExpectedDate] = useState(initialData?.followUpExpectedDate ?? '');
+  const [operationRestored, setOperationRestored] = useState(false);
+  useEffect(() => setOperationRestored(false), [installedDeviceId, finalDecision]);
   const [closingNotes, setClosingNotes]         = useState(initialData?.closingNotes ?? '');
   const [coverPeriodic, setCoverPeriodic]       = useState(false);
   const directRetrievalRecorded = directWorkshopRetrieval != null;
@@ -166,6 +177,10 @@ export default function CostsForm({
   // ── Installments ──────────────────────────────────────────────────────────
   const [installments, setInstallments]         = useState<Installment[]>([]);
   const [installmentsConfirmed, setInstallmentsConfirmed] = useState(false);
+  // USD link (migr 495): central rate of the day — USD cash is priced at it and
+  // the deferred schedule is fixed in USD when confirmed.
+  const { rate: usdRate, usdLinkEnabled } = useCurrentUsdRate();
+  const [usdRateSnapshot, setUsdRateSnapshot] = useState<number | null>(null);
 
   // ── Employee ───────────────────────────────────────────────────────────────
   const [closingEmployeeId, setClosingEmployeeId] = useState(initialData?.closingEmployeeId ? String(initialData.closingEmployeeId) : '');
@@ -203,7 +218,8 @@ export default function CostsForm({
       api.emergencyResult.getInstallments(taskId)
         .then(data => {
           if (data.installments?.length) {
-            setInstallments(data.installments.map((i: any) => ({ ...i, amountSyp: String(i.amountSyp) })));
+            setInstallments(data.installments.map((i: any) => ({ ...i, amountSyp: String(i.amountSyp), amountUsdFixed: i.amountUsd ?? null })));
+            setUsdRateSnapshot((data as any).usdRateSnapshot ?? null);
             setInstallmentsConfirmed(data.confirmed);
             setHasFirstPayment(data.hasFirstPayment);
           }
@@ -251,7 +267,8 @@ export default function CostsForm({
   const entrySyp = (e: PaymentEntry) => {
     const v = Number(e.amountValue) || 0;
     if (e.method === 'barter') return v;
-    return e.currency === 'usd' ? v * (Number(e.exchangeRate) || 0) : v;
+    // USD cash counts at the central rate of the day (the server re-applies it).
+    return e.currency === 'usd' ? Math.round(v * (usdRate || 0)) : v;
   };
   const totalFirstPaymentSyp = paymentType === 'installment' && hasFirstPayment
     ? paymentEntries.reduce((s, e) => s + entrySyp(e), 0)
@@ -267,6 +284,7 @@ export default function CostsForm({
     }
     await api.emergencyResult.saveCosts(taskId, {
       finalDecision,
+      operationRestored: operationRestored && finalDecision === 'resolved',
       closingNotes:        closingNotes.trim() || null,
       partsCost:           partsCostTotal,
       transportFee:        transport,
@@ -337,6 +355,15 @@ export default function CostsForm({
     await api.emergencyResult.confirmInstallments(taskId, resultContext);
     setInstallmentsConfirmed(true);
     setInstallments(rows);
+    // Re-read so the USD amounts fixed by the server (migr 495) are shown.
+    api.emergencyResult.getInstallments(taskId)
+      .then((data: any) => {
+        if (Array.isArray(data?.installments)) {
+          setInstallments(data.installments.map((i: any) => ({ ...i, amountSyp: String(i.amountSyp), amountUsdFixed: i.amountUsd ?? null })));
+        }
+        setUsdRateSnapshot(data?.usdRateSnapshot ?? null);
+      })
+      .catch(() => {});
     setSaved(true);
     onSaved();
   };
@@ -365,7 +392,7 @@ export default function CostsForm({
               <div className={`rounded-xl border-2 px-4 py-3 flex items-center justify-between ${DERIVED_COLORS[derivedOutcome.outcome] ?? 'border-slate-200 bg-slate-100 text-slate-600'}`}>
                 <div>
                   <div className="text-sm font-black">
-                    {DERIVED_LABELS[derivedOutcome.outcome] ?? derivedOutcome.outcome}
+                    {labelOf(DERIVED_LABELS, derivedOutcome.outcome)}
                   </div>
                   <div className="text-xs opacity-80 mt-0.5">
                     {Object.entries(derivedOutcome.counts).map(([k, n]) => `${k}: ${n}`).join(' • ') || '—'}
@@ -444,6 +471,12 @@ export default function CostsForm({
         )}
 
         {/* ══ needs_followup — hidden on new path (no cascade per V-R007) ══ */}
+        {!isPeriodic && installedDeviceId && finalDecision === 'resolved' && (!isNewPath || derivedOutcome?.outcome === 'fully_resolved') && (
+          <label className="flex items-center gap-2 rounded-xl border p-3">
+            <input type="checkbox" checked={operationRestored} onChange={e => setOperationRestored(e.target.checked)} />
+            اختبرت الجهاز وأؤكد عودته للعمل بعد الإصلاح
+          </label>
+        )}
         {!isPeriodic && installedDeviceId && finalDecision === 'unresolved' && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 space-y-3">
             <label className={`flex items-start gap-3 ${directRetrievalRecorded || readOnly ? '' : 'cursor-pointer'}`}>
@@ -632,6 +665,8 @@ export default function CostsForm({
                 onChange={setPaymentEntries}
                 disabled={readOnly}
                 grandTotal={grandTotal}
+                fixedUsdRate={usdRate}
+                requireCentralRate
                 label="الدفعات الجزئية"
               />
             )}
@@ -663,6 +698,8 @@ export default function CostsForm({
                     onChange={setPaymentEntries}
                     disabled={readOnly}
                     grandTotal={grandTotal}
+                    fixedUsdRate={usdRate}
+                requireCentralRate
                     label="الدفعة الأولى (الجزء المقدّم)"
                   />
                 )}
@@ -681,6 +718,9 @@ export default function CostsForm({
                     installableAmount={installableAmount}
                     initialInstallments={installments.length ? installments : undefined}
                     confirmed={installmentsConfirmed}
+                    usdRate={usdRate}
+                    usdRateSnapshot={usdRateSnapshot}
+                    usdLinkEnabled={usdLinkEnabled}
                     onSave={handleSaveInstallments}
                     onConfirm={handleConfirmInstallments}
                     disabled={readOnly}

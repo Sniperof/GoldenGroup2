@@ -46,6 +46,7 @@ import serviceAgreementsRouter from './routes/serviceAgreements.js';
 import duesRouter from './routes/dues.js';
 import deviceModelsRouter from './routes/deviceModels.js';
 import installedDevicesRouter from './routes/installedDevices.js';
+import periodicTrackingRouter from './routes/periodicTracking.js';
 import sparePartsRouter from './routes/spareParts.js';
 import maintenanceRequestsRouter from './routes/maintenanceRequests.js';
 import emergencyTicketsRouter from './routes/emergencyTickets.js';
@@ -55,7 +56,6 @@ import routeAssignmentsRouter from './routes/routeAssignments.js';
 import planningRouter from './routes/planning.js';
 import zoneStudyRouter from './routes/zoneStudy.js';
 import zoneMapStudyRouter from './routes/zoneMapStudy.js';
-import contactTargetsRouter from './routes/contactTargets.js';
 import telemarketingRouter from './routes/telemarketing.js';
 import vacanciesRouter from './routes/vacancies.js';
 import publicVacanciesRouter from './routes/publicVacancies.js';
@@ -92,6 +92,7 @@ import rolesRouter from './routes/roles.js';
 import departmentsRouter from './routes/departments.js';
 import openTasksRouter from './routes/openTasks.js';
 import workScopesRouter from './routes/workScopes.js';
+import teamTypesRouter from './routes/teamTypes.js';
 import fieldVisitsRouter from './routes/fieldVisits.js';
 import customerCallsRouter from './routes/customerCalls.js';
 import customerPreOffersRouter from './routes/customerPreOffers.js';
@@ -102,6 +103,8 @@ import deviceWarrantiesRouter from './routes/deviceWarranties.js';
 import devicePossessionRouter from './routes/devicePossession.js';
 import devicePartsRouter from './routes/deviceParts.js';
 import systemSettingsRouter from './routes/systemSettings.js';
+import { exchangeRatesRouter, fxDifferencesRouter } from './routes/exchangeRates.js';
+import uncoveredReceivablesRouter from './routes/uncoveredReceivables.js';
 import giftsRouter from './routes/gifts.js';
 import reportsRouter from './routes/reports.js';
 import dashboardLayoutRouter from './routes/dashboardLayout.js';
@@ -232,6 +235,11 @@ app.use('/api/admin/account-requests', adminAccountRequestsRouter);
 // Admin direct + bulk app-account activation. DEC-013 §2.5.10.
 app.use('/api/admin', adminAppAccountsRouter);
 app.use('/api/system-settings', requireAuth, systemSettingsRouter);
+// USD-linked installments (migr 493): central exchange rate + FX differences ledger.
+app.use('/api/exchange-rates', requireAuth, exchangeRatesRouter);
+app.use('/api/fx-differences', requireAuth, fxDifferencesRouter);
+// «ذمم بلا مهمة تحصيل»: receivable installments with no active collection task.
+app.use('/api/receivables', requireAuth, uncoveredReceivablesRouter);
 app.use('/api/geo-units', geoUnitsRouter);
 app.use('/api/branches', branchesRouter);
 app.use('/api/employees', employeesRouter);
@@ -251,12 +259,13 @@ app.use('/api/emergency-tickets', ...branchOnly, emergencyTicketsRouter);
 // service_requests intake (٠.١٦ — GLOBAL by design, no branch context required)
 app.use('/api/service-requests', requireAuth, serviceRequestsRouter);
 app.use('/api/complaints', complaintsRouter);
+// Team types catalog is company-wide (DEC-026); branch selection reads the switcher.
+app.use('/api/team-types', requireAuth, teamTypesRouter);
 app.use('/api/schedules', ...branchOnly, schedulesRouter);
 app.use('/api/route-assignments', ...branchOnly, routeAssignmentsRouter);
 app.use('/api/planning/zone-study', ...branchOnly, zoneStudyRouter);
 app.use('/api/planning/zone-map', ...branchOnly, zoneMapStudyRouter);
 app.use('/api/planning', ...branchOnly, planningRouter);
-app.use('/api/contact-targets', ...branchOnly, contactTargetsRouter);
 app.use('/api/telemarketing', ...branchOnly, telemarketingRouter);
 app.use('/api/open-tasks', ...branchOnly, openTasksRouter);
 app.use('/api/work-scopes', ...branchOnly, workScopesRouter);
@@ -273,6 +282,7 @@ app.use('/api/gifts', requireAuth, giftsRouter);
 app.use('/api/service-agreements', serviceAgreementsRouter); // DEC-CT-02
 app.use('/api/device-models', deviceModelsRouter);
 app.use('/api/installed-devices', installedDevicesRouter);
+app.use('/api/periodic-tracking', periodicTrackingRouter);
 app.use('/api/device-warranties', deviceWarrantiesRouter);
 app.use('/api/devices', devicePossessionRouter); // DEC-CT-09
 app.use('/api/device-parts', devicePartsRouter);
@@ -340,6 +350,13 @@ export async function start() {
       } else {
         console.log(`  mode: production (serving built frontend from packages/web/dist)`);
       }
+      // Local runs pointed at a shared DB (e.g. staging) must not duplicate the
+      // server's background jobs.
+      if (process.env.DISABLE_BACKGROUND_JOBS === '1') {
+        console.log('  background jobs: DISABLED (DISABLE_BACKGROUND_JOBS=1)');
+        resolve();
+        return;
+      }
       // DEC-005 D26: launch daily contact_targets cleanup job after the
       // listener is up so a failing job never blocks the server from booting.
       void import('./services/contactTargetsCleanupJob.js').then((mod) =>
@@ -366,6 +383,10 @@ export async function start() {
       );
       void import('./services/reporting/tabularReportCleanupJob.js').then((mod) =>
         mod.startTabularReportCleanupJob(),
+      );
+      // Migration 492: keep the FOP evidence table true after bulk copies.
+      void import('./services/clientOfferPresentedJob.js').then((mod) =>
+        mod.startClientOfferPresentedJob(),
       );
       resolve();
     });

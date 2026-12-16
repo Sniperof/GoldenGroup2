@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { Wrench } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import RequestsListView, {
@@ -75,10 +76,10 @@ export default function PeriodicMaintenanceRequestsPage() {
         {
           key: 'channel',
           label: 'القناة',
-          getValue: (row) => REQUEST_CHANNEL_LABELS[row.raw.channel] ?? row.raw.channel ?? '',
+          getValue: (row) => labelOf(REQUEST_CHANNEL_LABELS, row.raw.channel) ?? '',
           render: (row) => (
             <span className="text-sm text-slate-700">
-              {REQUEST_CHANNEL_LABELS[row.raw.channel] ?? row.raw.channel}
+              {labelOf(REQUEST_CHANNEL_LABELS, row.raw.channel)}
             </span>
           ),
         },

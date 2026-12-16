@@ -5,6 +5,7 @@ import {
   buildPlanningContactContextAvailablePredicate,
   buildPlanningTaskAvailablePredicate,
   buildPlanningTaskExcludedPredicate,
+  buildRefusalDeferralClearPredicate,
 } from './planningContactTargetScope.js';
 import {
   applyClientDoNotContactState,
@@ -12,7 +13,6 @@ import {
   normalizePlanningCurationSelector,
   normalizePlanningDashboardFilters,
   PlanningCurationError,
-  resolvePlanningTeamLabel,
   type PlanningContactTask,
 } from './planningTaskCuration.js';
 import {
@@ -57,26 +57,6 @@ test('planning DATE normalization preserves the local calendar day and accepts S
   );
   assert.equal(normalizePlanningDateOnly(null), null);
   assert.equal(normalizePlanningDateOnly('invalid'), null);
-});
-
-test('planning team labels prefer the scheduled responsible person over technical keys', () => {
-  assert.equal(
-    resolvePlanningTeamLabel('team_0', {
-      teamLabel: 'فريق سعاد زيتون',
-      supervisorName: 'سعاد زيتون',
-    }),
-    'فريق سعاد زيتون',
-  );
-  assert.equal(
-    resolvePlanningTeamLabel('team_1', { supervisorName: 'نور أحمد' }),
-    'فريق نور أحمد',
-  );
-  assert.equal(
-    resolvePlanningTeamLabel('solo_0', { technicianName: 'علي خالد' }),
-    'طوارئ: علي خالد',
-  );
-  assert.equal(resolvePlanningTeamLabel('team_2', {}), 'الفريق رقم 3');
-  assert.equal(resolvePlanningTeamLabel('solo_1', {}), 'فريق طوارئ رقم 2');
 });
 
 test('company ownership renders one branch prefix regardless of stored branch name', () => {
@@ -129,7 +109,9 @@ test('planning exclusion predicate combines legacy, all-team, and current-team l
   assert.match(predicate, /planning_exclusion\.team_key = \$3/);
 
   const available = buildPlanningTaskAvailablePredicate('ot', '$3', '$4');
-  assert.equal(available, `NOT ${predicate}`);
+  // DEC-033 D3: available also requires the refusal deferral to have passed.
+  assert.equal(available, `(NOT ${predicate}
+    AND ${buildRefusalDeferralClearPredicate('ot', '$4')})`);
 });
 
 test('contact-grain predicate prevents another team owning a sibling task or target', () => {
@@ -216,6 +198,19 @@ test('dashboard filters normalize identifiers, enums, ranges, and ordering deter
     phoneState: 'VALID',
     exclusionLayers: ['CLIENT_DO_NOT_CONTACT', 'TEAM_DAY'],
   });
+});
+
+test('periodic commitment filter keeps only the three open-periodic states (DEC-031)', () => {
+  assert.deepEqual(
+    normalizePlanningDashboardFilters({
+      periodicCommitmentStates: ['within', 'outside', 'within', 'no_periodic' as never, 'x' as never],
+    }),
+    { periodicCommitmentStates: ['outside', 'within'] },
+  );
+  assert.deepEqual(
+    normalizePlanningDashboardFilters({ periodicCommitmentStates: ['not_covered' as never] }),
+    {},
+  );
 });
 
 test('explicit task and contact selectors normalize deterministically without silent widening', () => {
@@ -484,8 +479,8 @@ test('closed contact targets and client contact controls block every execution e
   );
   assert.equal(
     (telemarketingRouteSource.match(/rejectBlockedContactExecution\(/g) ?? []).length,
-    5,
-    'the shared guard must be defined once and called by item patch, claim, call-log, and book-visit',
+    6,
+    'the shared guard must be defined once and called by item patch, claim, call-log, refusal (DEC-033), and book-visit',
   );
 
   const bookingStart = telemarketingRouteSource.indexOf(

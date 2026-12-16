@@ -32,11 +32,14 @@ import { api } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchListScope } from '../../hooks/useBranchListScope';
 import { usePermissions } from '../../hooks/usePermissions';
-import { OPEN_TASK_TYPE_LABELS, isHiddenOperationalTaskType } from '@golden-crm/shared';
+import { FIELD_VISIT_STATUS_LABELS, labelOf, OPEN_TASK_TYPE_LABELS, isHiddenOperationalTaskType } from '@golden-crm/shared';
+import { travellingSlots, typedTeam } from '../../components/teams/TeamView';
 
 type VisitView = 'daily' | 'branch' | 'team' | 'documentation' | 'tasks';
 
 interface VisitRow {
+  /** DEC-023 D6: an open result-edit session. */
+  inEditMode?: boolean;
   id: number;
   visitType: string | null;
   visitFamily: string | null;
@@ -47,6 +50,7 @@ interface VisitRow {
   branchId: number;
   branchName?: string | null;
   teamSnapshot?: any;
+  teamView?: any;
   /** Resolved team object built by the list endpoint (DEC-007 D47):
    *  { supervisor:{id,name}, technician:{id,name}, trainee:{id,name},
    *    teamName: "فريق <اسم المسؤول>", reassigned: boolean }. */
@@ -80,15 +84,9 @@ interface VisitRow {
   updatedAt?: string | null;
 }
 
-const VISIT_STATUS_LABELS: Record<string, string> = {
-  scheduled: 'مجدولة',
-  in_progress: 'قيد التنفيذ',
-  ended: 'منتهية ميدانياً',
-  completed: 'مكتملة',
-  not_completed: 'لم تكتمل',
-  cancelled: 'ملغاة',
-  closed: 'مغلقة',
-};
+const VISIT_STATUS_LABELS: Record<string, string> = Object.fromEntries(
+  ['scheduled', 'in_progress', 'ended', 'completed', 'not_completed', 'cancelled', 'closed'].map(key => [key, FIELD_VISIT_STATUS_LABELS[key]]),
+);
 
 const VISIT_STATUS_COLORS: Record<string, string> = {
   scheduled: 'bg-sky-50 text-sky-700 border-sky-200',
@@ -312,6 +310,9 @@ function ResponsibleCell({ row }: { row: VisitRow }) {
 /** Returns the responsible person's name for a visit — supervisor first, technician fallback.
  *  DEC-007 D47: standard team → supervisor; emergency → technician. */
 function responsibleName(row: VisitRow): string {
+  // DEC-026: the lead of the team that goes, whatever its type.
+  const lead = typedTeam(row.teamView)?.lead?.name;
+  if (lead) return compact(lead);
   const team = row.team || null;
   const snap = row.teamSnapshot || {};
   return compact(team?.supervisor?.name ?? snap.supervisor?.name ?? snap.supervisorName)
@@ -333,7 +334,7 @@ function StatusWithTier({ row }: { row: VisitRow }) {
   const tier = maxTier(row);
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
-      <StatusBadge status={row.status} />
+      <StatusBadge status={row.status} editing={Boolean(row.inEditMode)} />
       {tier > 0 && <TierBadge row={row} />}
     </div>
   );
@@ -343,10 +344,18 @@ function taskTypeLabel(taskType: string) {
   return (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskType] || taskType;
 }
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({ status, editing = false }: { status: string; editing?: boolean }) {
   return (
-    <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-bold ${VISIT_STATUS_COLORS[status] || 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-      {VISIT_STATUS_LABELS[status] || status}
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-bold ${VISIT_STATUS_COLORS[status] || 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+        {labelOf(VISIT_STATUS_LABELS, status)}
+      </span>
+      {/* DEC-023 D6: results of this visit are being corrected. */}
+      {editing && (
+        <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700">
+          وضع التعديل
+        </span>
+      )}
     </span>
   );
 }
@@ -382,14 +391,16 @@ function TeamCell({ row }: { row: VisitRow }) {
   const supervisor = compact(team?.supervisor?.name ?? row.teamSnapshot?.supervisor?.name ?? row.teamSnapshot?.supervisorName);
   const technician = compact(team?.technician?.name ?? row.teamSnapshot?.technician?.name ?? row.teamSnapshot?.technicianName);
   const trainee    = compact(team?.trainee?.name    ?? row.teamSnapshot?.trainee?.name    ?? row.teamSnapshot?.traineeName);
-  const teamName = compact(team?.teamName)
+  const typedLead = typedTeam(row.teamView)?.lead?.name;
+  const teamName = (typedLead ? `فريق ${compact(typedLead)}` : '') || compact(team?.teamName)
     || (supervisor ? `فريق ${supervisor}` : technician ? `فريق ${technician}` : '');
 
   if (!teamName && !supervisor && !technician && !trainee) {
     return <span className="text-slate-400">—</span>;
   }
 
-  const labels = [
+  const typed = typedTeam(row.teamView);
+  const labels = typed ? travellingSlots(typed).map(slot => `${slot.label}: ${slot.members.map(m => m.name).join('، ')}`) : [
     supervisor ? `مشرف: ${supervisor}` : '',
     technician ? `فني: ${technician}` : '',
     trainee ? `متدرب: ${trainee}` : '',
@@ -744,13 +755,13 @@ export default function VisitsListPage() {
         minWidth: '230px',
         getValue: (row) => row.displayOrder,
         render: (row) => {
-          const fam = familyMeta[row.taskFamily] ?? { label: row.taskFamily, cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+          const fam = familyMeta[row.taskFamily] ?? { label: labelOf({}, row.taskFamily), cls: 'bg-slate-100 text-slate-600 border-slate-200' };
           return (
             <div className="flex flex-col gap-1 min-w-[210px]">
               <span className="font-black text-slate-800">{row.arabicLabel}</span>
               <div className="flex items-center gap-1.5">
                 <span className={`rounded-full border px-2 py-0.5 text-xs font-bold ${fam.cls}`}>{fam.label}</span>
-                <span className="font-mono text-xs text-slate-400">{row.taskType}</span>
+                
               </div>
             </div>
           );
@@ -896,7 +907,7 @@ export default function VisitsListPage() {
           label: 'الحالة',
           sortable: true,
           width: '130px',
-          render: (row) => <StatusBadge status={row.status} />,
+          render: (row) => <StatusBadge status={row.status} editing={Boolean(row.inEditMode)} />,
         },
         {
           key: 'responsible',
@@ -1125,7 +1136,7 @@ export default function VisitsListPage() {
         label: 'الحالة',
         sortable: true,
         width: '150px',
-        render: (row) => <StatusBadge status={row.status} />,
+        render: (row) => <StatusBadge status={row.status} editing={Boolean(row.inEditMode)} />,
       },
       {
         key: 'clientName',

@@ -1,17 +1,35 @@
+import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
 import { Router } from 'express';
 import pool from '../db.js';
+import { runWithChangeContext } from '../auditContext.js';
+import { describeTeamSnapshots } from '../services/teamDisplay.js';
+import { labelDeviceChange } from '../services/deviceActivityContext.js';
 import {
   HIDDEN_OPERATIONAL_TASK_TYPES,
   canCancelOpenTaskBeforeScheduling,
   evaluateDeviceTaskEligibility,
   getTaskPhase,
   isHiddenOperationalTaskType,
+  taskCreatePermissionKey,
+  taskStatusLabel,
+  taskTypeLabel,
   type OpenTaskStatus,
   type AuthContext,
 } from '@golden-crm/shared';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission, getOrBuildAuthContext } from '../middleware/permission.js';
+import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
+import { CollectionReversalError, loadReversalTarget, reverseOfficeInstallmentCollection } from '../services/collectionReversal.js';
+import { applyCustomerSelfActivationResult, applyOfficeDeviceDemoResult, applyOfficeDeviceDeliveryResult, applyOfficeGiftDeliveryResult, applyOfficeGoldenWarrantyCardDeliveryResult, applyOfficeGoldenWarrantyOfferResult, applyOfficeInstallmentCollectionResult, ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { GoldenOfferReversalError, reverseOfficeGoldenOffer } from '../services/goldenOfferReversal.js';
+import { DeviceDemoReversalError, reverseOfficeDeviceDemo } from '../services/deviceDemoReversal.js';
+import { DeviceStageReversalError, reverseVisitDeviceActivation } from '../services/installationActivationReversal.js';
+import { GoldenCardReversalError, reverseOfficeGoldenCardDelivery } from '../services/goldenCardDeliveryReversal.js';
+import { GiftDeliveryReversalError, reverseOfficeGiftDelivery } from '../services/giftDeliveryReversal.js';
+import { canRecordOfficeCollection, canRecordOfficeTaskResult, canReverseOfficeCollection } from '../policies/officeCollectionPolicy.js';
+import { DeliveryReversalError, reverseOfficeDeviceDelivery } from '../services/deliveryReversal.js';
+import { getTaskResultEditWindowHours, isWithinEditWindow } from '../services/taskResultEditWindow.js';
 import { canViewOpenTask, canEditOpenTask, getOpenTaskListAccessPlan } from '../policies/openTaskPolicy.js';
 import { canViewClient } from '../policies/clientPolicy.js';
 import { supervisorAlertAccessPlan } from '../policies/supervisorAlertPolicy.js';
@@ -44,6 +62,7 @@ import {
 } from '../services/goldenWarrantyCardDelivery.js';
 import { lockPlanningDayMutation } from '../services/planningTaskCuration.js';
 import { isInstallationGeoLevel, INSTALLATION_GEO_LEVEL_ERROR } from '../lib/installationGeoLevel.js';
+import { attachReceivableUsdDues, attachUsdDues, getRateOn, getVisitCollectionDay } from '../services/fxRates.js';
 import {
   INSTALLMENT_FK_COLUMN,
   loadCollectableInstallment,
@@ -216,9 +235,46 @@ const GIFT_DELIVERY_INFO_LATERAL = `
   ) gift_info ON true
 `;
 
+// DEC-027 D3: attempts come from every channel. A visit attempt is a
+// visit_task; an office / customer-self attempt is its result row itself.
+// Reverted results stay attempts in the count but are never the last result.
+const TASK_LAST_ATTEMPT_LATERAL = `
+  LEFT JOIN LATERAL (
+    SELECT * FROM (
+      SELECT fv.id AS visit_id, vt.id AS visit_task_id, fv.scheduled_date, fv.scheduled_time,
+             vtr.final_decision, vtr.closed_at, vtr.execution_channel::text AS channel
+        FROM visit_tasks vt
+        JOIN field_visits fv ON fv.id = vt.field_visit_id
+        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
+       WHERE vt.source_open_task_id = ot.id AND vtr.reverted_at IS NULL
+      UNION ALL
+      SELECT NULL::bigint, NULL::bigint, r.closed_at::date, to_char(r.closed_at, 'HH24:MI')::varchar,
+             r.final_decision, r.closed_at, r.execution_channel::text
+        FROM visit_task_results r
+       WHERE r.open_task_id = ot.id AND r.execution_channel <> 'field_visit' AND r.reverted_at IS NULL
+    ) attempt
+    ORDER BY attempt.closed_at DESC NULLS LAST, attempt.visit_task_id DESC NULLS FIRST
+    LIMIT 1
+  ) last_attempt ON true`;
+
+const TASK_ATTEMPTS_COUNT_LATERAL = `
+  LEFT JOIN LATERAL (
+    -- A visit is one attempt whatever its results; an office result is its own
+    -- attempt unless it was reverted. A reverted result stays visible in the
+    -- attempts list but is not counted (owner rule 2026-11-29, visit and office).
+    SELECT ((SELECT COUNT(*) FROM visit_tasks vt WHERE vt.source_open_task_id = ot.id)
+          + (SELECT COUNT(*) FROM visit_task_results r
+              WHERE r.open_task_id = ot.id AND r.execution_channel <> 'field_visit'
+                AND r.reverted_at IS NULL))::int AS count
+  ) attempts_agg ON true`;
+
 const OPEN_TASK_SELECT = `
   SELECT
     ot.*, 
+    COALESCE(
+      (SELECT ci.installment_number FROM contract_installments ci WHERE ci.id = ot.installment_id),
+      (SELECT mi.installment_number FROM emergency_installments mi WHERE mi.id = ot.maintenance_installment_id)
+    ) AS "installmentNumber",
     ot.client_snapshot AS "clientSnapshot",
     ot.contract_snapshot AS "contractSnapshot",
     ot.device_snapshot AS "deviceSnapshot",
@@ -261,7 +317,8 @@ const OPEN_TASK_SELECT = `
       'visitTaskId',   active_visit.visit_task_id
     ) END AS "activeVisit",
     -- Last completed attempt (final_decision recorded). Null if no attempts have results yet.
-    CASE WHEN last_attempt.visit_task_id IS NOT NULL THEN json_build_object(
+    CASE WHEN last_attempt.final_decision IS NOT NULL THEN json_build_object(
+      'channel',       last_attempt.channel,
       'visitId',       last_attempt.visit_id,
       'visitTaskId',   last_attempt.visit_task_id,
       'scheduledDate', last_attempt.scheduled_date,
@@ -310,29 +367,16 @@ const OPEN_TASK_SELECT = `
       vt.id AS visit_task_id
     FROM visit_tasks vt
     JOIN field_visits fv ON fv.id = vt.field_visit_id
-    LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+    LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
     WHERE vt.source_open_task_id = ot.id
+      AND vt.status <> 'cancelled'
       AND fv.status IN ('scheduled', 'in_progress', 'ended')
       AND vtr.final_decision IS NULL
     ORDER BY fv.scheduled_date ASC, fv.scheduled_time ASC, vt.id ASC
     LIMIT 1
   ) active_visit ON true
   -- Last attempt: most recent recorded result across all attempts for this open_task.
-  LEFT JOIN LATERAL (
-    SELECT
-      fv.id           AS visit_id,
-      vt.id           AS visit_task_id,
-      fv.scheduled_date,
-      fv.scheduled_time,
-      vtr.final_decision,
-      vtr.closed_at
-    FROM visit_tasks vt
-    JOIN field_visits fv ON fv.id = vt.field_visit_id
-    JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-    WHERE vt.source_open_task_id = ot.id
-    ORDER BY vtr.closed_at DESC NULLS LAST, vt.id DESC
-    LIMIT 1
-  ) last_attempt ON true
+  ${TASK_LAST_ATTEMPT_LATERAL}
   LEFT JOIN LATERAL (
     SELECT tal.created_at AS completed_at
     FROM task_activity_log tal
@@ -342,11 +386,7 @@ const OPEN_TASK_SELECT = `
     ORDER BY tal.created_at ASC, tal.id ASC
     LIMIT 1
   ) completed_activity ON true
-  LEFT JOIN LATERAL (
-    SELECT COUNT(*)::int AS count
-    FROM visit_tasks vt
-    WHERE vt.source_open_task_id = ot.id
-  ) attempts_agg ON true
+  ${TASK_ATTEMPTS_COUNT_LATERAL}
   ${buildCustomerOwnershipSql({ clientAlias: 'c', branchNameExpression: 'cb.name' })}
 `;
 
@@ -386,6 +426,12 @@ async function resolveCreationReasonFromList(
   return rows.length > 0 ? String(rows[0].value) : null;
 }
 
+/** DEC-026: list rows with the team by its own slots (teamDisplay.ts). */
+async function mapOpenTaskRowsWithTeam(rows: any[]) {
+  const views = await describeTeamSnapshots(rows.map(row => row.teamSnapshot ?? null));
+  return rows.map((row, i) => ({ ...mapOpenTaskRow(row), teamView: views[i] }));
+}
+
 function mapOpenTaskRow(row: any) {
   return {
     id: row.id,
@@ -394,6 +440,13 @@ function mapOpenTaskRow(row: any) {
     contractId: row.contract_id ?? null,
     deviceId: row.device_id ?? null,
     installmentId: row.installment_id ?? null, // DEC-CT-07
+    maintenanceInstallmentId: row.maintenance_installment_id ?? null, // migr 484/495
+    // Receivable (collection) tasks: what the debt is and which installment.
+    receivableSourceType: row.receivable_source_type ?? null,
+    receivableSourceId: row.receivable_source_id ?? null,
+    receivableSourceLabel: row.receivable_source_label ?? null,
+    expectedAmountSyp: row.expected_amount_syp != null ? Number(row.expected_amount_syp) : null,
+    installmentNumber: row.installmentNumber ?? null,
     branchName: row.branchName ?? null,
     displayBranchName: row.branchName ?? row.clientBranchName ?? row.taskBranchName ?? null,
     displayCreatedByName: row.createdByName ?? row.createdBy?.name ?? row.createdBy?.username ?? null,
@@ -713,6 +766,7 @@ export async function buildContractSnapshotForTask(db: Queryable, contractId?: n
        COALESCE(NULLIF(c.device_model_name, ''), dm.name_ar, dm.name) AS device_model_name,
        c.maintenance_plan,
        c.payment_type, c.base_price, c.final_price, c.down_payment, c.installments_count,
+       c.usd_rate_snapshot,
        d.id AS installed_device_id, d.serial_number, d.warranty_months, d.warranty_visits,
        d.installation_geo_unit_id, d.installation_address_text,
        d.installation_lat, d.installation_lng,
@@ -797,6 +851,8 @@ export async function buildContractSnapshotForTask(db: Queryable, contractId?: n
       installmentsCount: cr.installments_count || 0,
       currency: 'SYP',
       noFinancialObligations: isFree,
+      // USD link (migr 493): SYP per 1 USD snapshotted at schedule confirmation.
+      usdRateSnapshot: cr.usd_rate_snapshot != null ? Number(cr.usd_rate_snapshot) : null,
     },
 
     policy: {
@@ -990,24 +1046,13 @@ router.get('/', requirePermission('open_tasks.view'), async (req, res) => {
     params.push(Array.from(HIDDEN_OPERATIONAL_TASK_TYPES));
     conditions.push(`ot.task_type <> ALL($${params.length}::text[])`);
 
-    // Branch predicate from grant scope (engineering standard §3-5/§3-6):
-    // GLOBAL sees every branch (optionally narrowed by ?branchId); BRANCH and
-    // ASSIGNED are confined to the union of the actor's effective assignments.
-    const requestedBranchId = Number(req.query.branchId);
-    const hasRequestedBranch = Number.isFinite(requestedBranchId) && requestedBranchId > 0;
-    if (plan.scope === 'GLOBAL') {
-      if (hasRequestedBranch) {
-        params.push(requestedBranchId);
-        conditions.push(`ot.branch_id = $${params.length}`);
-      }
-    } else {
-      if (plan.allowedBranchIds.length === 0) {
-        return res.status(403).json({ error: 'لا يوجد فرع متاح' });
-      }
-      if (hasRequestedBranch && !plan.allowedBranchIds.includes(requestedBranchId)) {
-        return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذا الفرع' });
-      }
-      params.push(hasRequestedBranch ? [requestedBranchId] : plan.allowedBranchIds);
+    // Branch predicate from grant scope (services/branchViewService.ts):
+    // GLOBAL sees every branch (optionally narrowed by ?branchId); BRANCH is
+    // confined to the actor's assignments. (ASSIGNED is already NONE here.)
+    const view = resolveBranchView(authContext, 'open_tasks.view', readRequestedBranchId(req.query.branchId));
+    if (!view.ok) return sendBranchViewRefusal(res, view);
+    if (view.branchIds != null) {
+      params.push(view.branchIds);
       conditions.push(`ot.branch_id = ANY($${params.length}::int[])`);
     }
 
@@ -1034,7 +1079,7 @@ router.get('/', requirePermission('open_tasks.view'), async (req, res) => {
     `;
 
     const { rows } = await pool.query(query, params);
-    res.json(rows.map(mapOpenTaskRow));
+    res.json(await mapOpenTaskRowsWithTeam(rows));
   } catch (err: any) {
     console.error('[open-tasks] GET / error:', err);
     res.status(500).json({ error: 'فشل في تحميل المهام' });
@@ -1116,7 +1161,16 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
   const preOffers = req.body?.preOffers as any[] | undefined;
   const taskType = typeof req.body?.taskType === 'string' ? req.body.taskType.trim() : 'device_demo';
   if (isHiddenOperationalTaskType(taskType)) {
-    return res.status(400).json({ error: `نوع المهمة "${taskType}" غير مفعل حاليا` });
+    return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مفعل حاليا` });
+  }
+  // DEC-032 D1: the type's own create key, alongside open_tasks.edit. Checked
+  // here at endpoint level, and again on the task's branch below.
+  const typeCreatePermission = taskCreatePermissionKey(taskType);
+  if (!authorize(authContext, { permission: typeCreatePermission }).allowed) {
+    return res.status(403).json({
+      code: 'TASK_TYPE_CREATE_FORBIDDEN',
+      error: `ليس لديك صلاحية إنشاء مهمة «${taskTypeLabel(taskType)}»`,
+    });
   }
   const taskFamily = typeof req.body?.taskFamily === 'string' ? req.body.taskFamily.trim() : 'marketing';
   let contractId = Number(req.body?.contractId) || null;
@@ -1232,12 +1286,12 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     [taskType],
   );
   if (taskTypeRows.length === 0) {
-    return res.status(400).json({ error: `نوع المهمة "${taskType}" غير مدعوم — يجب أن يكون من أنواع المهام المعتمدة في النظام` });
+    return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مدعوم — يجب أن يكون من أنواع المهام المعتمدة في النظام` });
   }
 
   const taskTypeConfig = taskTypeRows[0];
   if (!taskTypeConfig.isActive) {
-    return res.status(400).json({ error: `نوع المهمة "${taskType}" غير مفعل حاليا` });
+    return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مفعل حاليا` });
   }
   if (!taskTypeConfig.allowMultiple && !['device_delivery', 'device_installation', 'device_activation', 'device_checkup', 'device_disconnection', 'device_retrieval', 'device_return', 'device_transfer'].includes(taskType)) {
     const { rows: activeDuplicateRows } = await pool.query(
@@ -1532,7 +1586,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     const { rows: disconnectionRows } = await pool.query(
       `SELECT vtr.id
          FROM visit_tasks vt
-         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.task_type = 'device_disconnection'
           AND vt.source_open_task_id IN (
             SELECT id FROM open_tasks WHERE device_id = $1 AND task_type = 'device_disconnection'
@@ -1596,7 +1650,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
       `SELECT ot.id
          FROM open_tasks ot
          JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
-         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
          JOIN visit_task_device_retrieval_results rr ON rr.visit_task_result_id = vtr.id
         WHERE ot.device_id = $1
           AND ot.task_type = 'device_retrieval'
@@ -1640,7 +1694,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     const { rows: disconnectionRows } = await pool.query(
       `SELECT vtr.id
          FROM visit_tasks vt
-         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.task_type = 'device_disconnection'
           AND vt.source_open_task_id IN (
             SELECT id FROM open_tasks WHERE device_id = $1 AND task_type = 'device_disconnection'
@@ -1737,7 +1791,8 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
 
   if (!canDeriveBranchFromInstallment) {
     const branchAccess = authorize(authContext, { permission: 'open_tasks.edit', branchId });
-    if (!branchAccess.allowed) {
+    const typeBranchAccess = authorize(authContext, { permission: typeCreatePermission, branchId });
+    if (!branchAccess.allowed || !typeBranchAccess.allowed) {
       return res.status(403).json({ error: 'ليس لديك صلاحية إنشاء مهمة ضمن هذا الفرع' });
     }
 
@@ -1899,6 +1954,14 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
   try {
     await pgClient.query('BEGIN');
 
+    if (taskType === 'emergency_maintenance' || taskType === 'periodic_maintenance') {
+      const locked = await lockMaintenanceDevice(pgClient, Number(clientId), deviceIdFromContract, contractId || null,
+        taskType === 'periodic_maintenance');
+      if (!locked || Number(locked.branch_id) !== Number(branchId)) {
+        await pgClient.query('ROLLBACK');
+        return res.status(409).json({ error: 'راجع حالة الجهاز وفرعه وطرازه وموقعه وأساس الخدمة قبل إنشاء المهمة.' });
+      }
+    }
     const lockedGoldenWarrantyCards = taskType === 'golden_warranty_card_delivery'
       ? await lockEligibleGoldenWarrantyCards(pgClient, goldenWarrantyIds, clientId, branchId)
       : [];
@@ -1914,6 +1977,7 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     }
 
     if (taskType === 'device_installation') {
+      await labelDeviceChange(pgClient, 'installation_task_planned');
       await pgClient.query(
         `UPDATE installed_devices
             SET installation_geo_unit_id = $2,
@@ -1950,7 +2014,9 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
       const inst = await loadCollectableInstallment(pgClient, requestedInstallmentKind, installmentId);
       if (!inst) {
         await pgClient.query('ROLLBACK');
-        return res.status(400).json({ error: 'القسط المحدد غير موجود' });
+        return res.status(400).json({
+          error: 'القسط المحدد غير موجود أو غير قابل للتحصيل (جدول غير مؤكد أو عقد غير فعّال)',
+        });
       }
       if (Number(inst.customerId) !== clientId) {
         await pgClient.query('ROLLBACK');
@@ -1995,7 +2061,8 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
       receivableSourceLabel = receivableSourceLabelInput ?? inst.sourceLabel;
 
       const collectionBranchAccess = authorize(authContext, { permission: 'open_tasks.edit', branchId });
-      if (!collectionBranchAccess.allowed) {
+      const collectionTypeAccess = authorize(authContext, { permission: typeCreatePermission, branchId });
+      if (!collectionBranchAccess.allowed || !collectionTypeAccess.allowed) {
         await pgClient.query('ROLLBACK');
         return res.status(403).json({ error: 'ليس لديك صلاحية إنشاء مهمة تسديد ذمة ضمن فرع هذا القسط' });
       }
@@ -2176,6 +2243,9 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
         error: 'توجد مهمة تسليم نشطة أو مكتملة لإحدى الكفالات المحددة',
       });
     }
+    if (err?.constraint === 'open_tasks_unique_active_emergency_per_device') {
+      return res.status(409).json({ error: 'توجد مهمة طارئة نشطة للجهاز.' });
+    }
     if (err?.code === '23505' && String(err?.constraint ?? '').includes('idx_open_tasks_unique_active')) {
       return res.status(409).json({ error: 'لا يمكن إنشاء مهمة ثانية من نفس النوع لهذا الزبون قبل إغلاق المهمة النشطة' });
     }
@@ -2239,13 +2309,16 @@ router.get('/client/:clientId/collectable-installments', requirePermission('open
        LEFT JOIN LATERAL (
          SELECT vtr.final_decision, vtr.closed_at
            FROM visit_tasks vt
-           JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+           JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
           WHERE vt.source_open_task_id = last_task.id
           ORDER BY vtr.closed_at DESC
           LIMIT 1
        ) last_result ON TRUE
        WHERE c.customer_id = $1
          AND i.remaining_balance > 0
+         -- same collectability rule as loadCollectableInstallment
+         AND i.confirmed = TRUE
+         AND c.status = 'active'
          ${branchPredicate}
          AND NOT EXISTS (
            SELECT 1
@@ -2269,7 +2342,7 @@ router.get('/client/:clientId/collectable-installments', requirePermission('open
        ) last_task ON TRUE
        LEFT JOIN LATERAL (
          SELECT vtr.final_decision, vtr.closed_at
-           FROM visit_tasks vt JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+           FROM visit_tasks vt JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
           WHERE vt.source_open_task_id = last_task.id
           ORDER BY vtr.closed_at DESC LIMIT 1
        ) last_result ON TRUE`;
@@ -2319,7 +2392,11 @@ router.get('/client/:clientId/collectable-installments', requirePermission('open
       params,
     );
 
-    const all = [...rows, ...maintenanceRows, ...warrantyRows].sort((a: any, b: any) =>
+    // USD-linked contract installments carry today's due (migr 493). Only the
+    // contract rows: maintenance/warranty installment ids are another id space.
+    const contractRows = await attachUsdDues(pool, rows, 'installmentId');
+    const maintenanceRowsUsd = await attachUsdDues(pool, maintenanceRows, 'installmentId', 'maintenance');
+    const all = [...contractRows, ...maintenanceRowsUsd, ...warrantyRows].sort((a: any, b: any) =>
       new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime()
       || Number(a.installmentNumber) - Number(b.installmentNumber));
     return res.json(all);
@@ -2423,6 +2500,9 @@ router.get('/client/:clientId', requirePermission('clients.visits.view', 'open_t
           FROM installed_devices d WHERE d.id = ot.device_id) AS "installedDevice",
        ot.task_type AS "taskType",
        ot.task_family AS "taskFamily",
+       ot.branch_id AS "officeBranchId",
+       office_client.branch_id AS "officeClientBranchId",
+       office_result.payload AS "officeResult",
        ot.reason,
        ot.status,
        ot.due_date AS "dueDate",
@@ -2441,7 +2521,8 @@ router.get('/client/:clientId', requirePermission('clients.visits.view', 'open_t
          'scheduledTime', active_visit.scheduled_time,
          'visitTaskId',   active_visit.visit_task_id
        ) END AS "activeVisit",
-       CASE WHEN last_attempt.visit_task_id IS NOT NULL THEN json_build_object(
+       CASE WHEN last_attempt.final_decision IS NOT NULL THEN json_build_object(
+      'channel',       last_attempt.channel,
          'visitId',       last_attempt.visit_id,
          'visitTaskId',   last_attempt.visit_task_id,
          'scheduledDate', last_attempt.scheduled_date,
@@ -2480,6 +2561,19 @@ router.get('/client/:clientId', requirePermission('clients.visits.view', 'open_t
          '[]'::json
        ) AS "preOffers"
      FROM open_tasks ot
+     JOIN clients office_client ON office_client.id = ot.client_id
+     LEFT JOIN LATERAL (
+       SELECT json_build_object(
+         'id', result.id, 'paidAmountSyp', payment.paid_amount_syp,
+         'recordedAt', result.created_at, 'reversedAt', result.reverted_at
+       ) AS payload
+       FROM visit_task_results result
+       JOIN visit_task_installment_collection_results payment ON payment.visit_task_result_id = result.id
+       WHERE ot.task_type = 'installment_collection' AND result.open_task_id = ot.id
+         AND result.execution_channel = 'office'
+       ORDER BY result.created_at DESC, result.id DESC
+       LIMIT 1
+     ) office_result ON TRUE
      LEFT JOIN LATERAL (
        SELECT
          fv.id,
@@ -2489,39 +2583,30 @@ router.get('/client/:clientId', requirePermission('clients.visits.view', 'open_t
          vt.id AS visit_task_id
        FROM visit_tasks vt
        JOIN field_visits fv ON fv.id = vt.field_visit_id
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        WHERE vt.source_open_task_id = ot.id
+         AND vt.status <> 'cancelled'
          AND fv.status IN ('scheduled', 'in_progress', 'ended')
          AND vtr.final_decision IS NULL
        ORDER BY fv.scheduled_date ASC, fv.scheduled_time ASC, vt.id ASC
        LIMIT 1
      ) active_visit ON true
-     LEFT JOIN LATERAL (
-       SELECT
-         fv.id           AS visit_id,
-         vt.id           AS visit_task_id,
-         fv.scheduled_date,
-         fv.scheduled_time,
-         vtr.final_decision,
-         vtr.closed_at
-       FROM visit_tasks vt
-       JOIN field_visits fv ON fv.id = vt.field_visit_id
-       JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-       WHERE vt.source_open_task_id = ot.id
-       ORDER BY vtr.closed_at DESC NULLS LAST, vt.id DESC
-       LIMIT 1
-     ) last_attempt ON true
-     LEFT JOIN LATERAL (
-       SELECT COUNT(*)::int AS count
-       FROM visit_tasks vt
-       WHERE vt.source_open_task_id = ot.id
-     ) attempts_agg ON true
+     ${TASK_LAST_ATTEMPT_LATERAL}
+     ${TASK_ATTEMPTS_COUNT_LATERAL}
      ${whereClause}
      ORDER BY ot.created_at DESC`,
     params,
   );
 
-  return res.json(rows);
+  return res.json(rows.map(({ officeBranchId, officeClientBranchId, officeResult, ...task }) => ({
+    ...task,
+    ...(task.taskType === 'installment_collection' && {
+      officeCollection: {
+        canRecord: officeBranchId === officeClientBranchId && canRecordOfficeCollection(authContext, Number(officeBranchId)),
+        result: officeResult,
+      },
+    }),
+  })));
 });
 
 // Device history is keyed by the physical device, not by its current customer.
@@ -2569,7 +2654,7 @@ router.get('/device/:deviceId', requirePermission('open_tasks.view'), async (req
        ORDER BY ot.created_at DESC`,
       params,
     );
-    return res.json(rows.map(mapOpenTaskRow));
+    return res.json(await mapOpenTaskRowsWithTeam(rows));
   } catch (err) {
     console.error('[open-tasks] GET /device/:deviceId error:', err);
     return res.status(500).json({ error: 'فشل في تحميل تاريخ مهام الجهاز' });
@@ -2673,6 +2758,17 @@ function buildTaskRowsSelectFrom(hasDeliveryAddressColumn: boolean): string {
         idev.installation_geo_unit_id AS "currentDeviceGeoUnitId",
         ot.reason,
         ot.task_family AS "taskFamily",
+        -- Installment currency (migr 493/497): a collection task follows the mode
+        -- its installment was fixed in at schedule confirmation — USD or SYP.
+        CASE
+          WHEN ot.installment_id IS NOT NULL THEN (
+            SELECT CASE WHEN ci.amount_usd IS NOT NULL THEN 'USD' ELSE 'SYP' END
+              FROM contract_installments ci WHERE ci.id = ot.installment_id)
+          WHEN ot.maintenance_installment_id IS NOT NULL THEN (
+            SELECT CASE WHEN mi.amount_usd IS NOT NULL THEN 'USD' ELSE 'SYP' END
+              FROM emergency_installments mi WHERE mi.id = ot.maintenance_installment_id)
+          WHEN ot.task_type = 'installment_collection' THEN 'SYP'
+        END AS "installmentCurrency",
         ot.created_at AS "createdAt",
         ot.updated_at AS "updatedAt",
         completed_activity.completed_at AS "completedAt",
@@ -2744,22 +2840,14 @@ function buildTaskRowsSelectFrom(hasDeliveryAddressColumn: boolean): string {
                fv.customer_snapshot, fv.team_snapshot
         FROM visit_tasks vt
         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+        LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         WHERE vt.source_open_task_id = ot.id
           AND fv.status IN ('scheduled', 'in_progress', 'ended')
           AND vtr.final_decision IS NULL
         ORDER BY fv.scheduled_date ASC, fv.scheduled_time ASC, vt.id ASC
         LIMIT 1
       ) active_visit_fv ON true
-      LEFT JOIN LATERAL (
-        SELECT vtr.final_decision, fv.scheduled_date, fv.scheduled_time, vtr.closed_at
-        FROM visit_tasks vt
-        JOIN field_visits fv ON fv.id = vt.field_visit_id
-        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-        WHERE vt.source_open_task_id = ot.id
-        ORDER BY vtr.closed_at DESC NULLS LAST, vt.id DESC
-        LIMIT 1
-      ) last_attempt ON true
+      ${TASK_LAST_ATTEMPT_LATERAL}
       LEFT JOIN LATERAL (
         SELECT tal.created_at AS completed_at
         FROM task_activity_log tal
@@ -2769,11 +2857,7 @@ function buildTaskRowsSelectFrom(hasDeliveryAddressColumn: boolean): string {
         ORDER BY tal.created_at ASC, tal.id ASC
         LIMIT 1
       ) completed_activity ON true
-      LEFT JOIN LATERAL (
-        SELECT COUNT(*)::int AS count
-        FROM visit_tasks vt
-        WHERE vt.source_open_task_id = ot.id
-      ) attempts_agg ON true`;
+      ${TASK_ATTEMPTS_COUNT_LATERAL}`;
 }
 
 async function listTaskGroupRows(req: any, res: any, taskTypes: string[], emptyLabel: string, permission: string) {
@@ -2787,14 +2871,8 @@ async function listTaskGroupRows(req: any, res: any, taskTypes: string[], emptyL
     if (plan.scope === 'NONE') {
       return res.status(403).json({ error: 'ليس لديك صلاحية عرض هذا الجدول' });
     }
-    const requestedBranchId = Number(req.query.branchId);
-    const hasRequestedBranch = Number.isFinite(requestedBranchId) && requestedBranchId > 0;
-    if (plan.scope !== 'GLOBAL' && plan.allowedBranchIds.length === 0) {
-      return res.status(403).json({ error: 'لا يوجد فرع متاح' });
-    }
-    if (plan.scope !== 'GLOBAL' && hasRequestedBranch && !plan.allowedBranchIds.includes(requestedBranchId)) {
-      return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذا الفرع' });
-    }
+    const view = resolveBranchView(authContext, permission, readRequestedBranchId(req.query.branchId));
+    if (!view.ok) return sendBranchViewRefusal(res, view);
 
     const statusFilter = req.query.status as string | undefined;
     const visitStatusFilter = req.query.visitStatus as string | undefined;
@@ -2807,13 +2885,8 @@ async function listTaskGroupRows(req: any, res: any, taskTypes: string[], emptyL
 
     const params: any[] = [];
     let branchClause = '';
-    if (plan.scope === 'GLOBAL') {
-      if (hasRequestedBranch) {
-        params.push(requestedBranchId);
-        branchClause = `AND ot.branch_id = $${params.length}`;
-      }
-    } else {
-      params.push(hasRequestedBranch ? [requestedBranchId] : plan.allowedBranchIds);
+    if (view.branchIds != null) {
+      params.push(view.branchIds);
       branchClause = `AND ot.branch_id = ANY($${params.length}::int[])`;
     }
     let paramIdx = params.length + 1;
@@ -2958,15 +3031,13 @@ router.get('/my-customers', requirePermission('tasks.my_customers.view'), async 
     if (employeeId != null) {
       params.push(employeeId);
       const emp = `$${params.length}`;
-      const teamMatch = (fv: string) => `(
-        COALESCE(${fv}.reassigned_supervisor_id, NULLIF((${fv}.team_snapshot->>'supervisorEmployeeId')::text, '')::int) = ${emp}
-        OR COALESCE(${fv}.reassigned_technician_id, NULLIF((${fv}.team_snapshot->>'technicianEmployeeId')::text, '')::int) = ${emp}
-        OR COALESCE(${fv}.reassigned_trainee_id, NULLIF((${fv}.team_snapshot->>'traineeEmployeeId')::text, '')::int) = ${emp}
-      )`;
+      // DEC-026: a member of any travelling slot of the team that goes (migr 507).
+      const teamMatch = (fv: string) => `(${emp} = ANY(public.field_visit_member_ids(${fv}.team_snapshot, ${fv}.reassigned_supervisor_id,
+        ${fv}.reassigned_technician_id, ${fv}.reassigned_trainee_id, ${fv}.reassigned_team_snapshot)))`;
       const path2ActiveClause = `EXISTS (
         SELECT 1 FROM visit_tasks vt2
         JOIN field_visits fv2 ON fv2.id = vt2.field_visit_id
-        LEFT JOIN visit_task_results vtr2 ON vtr2.visit_task_id = vt2.id
+        LEFT JOIN visit_task_results vtr2 ON vtr2.visit_task_id = vt2.id AND vtr2.reverted_at IS NULL
         WHERE vt2.source_open_task_id = ot.id
           AND fv2.status IN ('scheduled', 'in_progress', 'ended')
           AND vtr2.final_decision IS NULL
@@ -3278,6 +3349,408 @@ router.get('/attempt-alerts', requirePermission('tasks.supervisor_alerts.view'),
   }
 });
 
+// POST /api/open-tasks/:id/reverse-collection — the old task-page «عكس التحصيل»
+// of a visit result (D3, migr 496). Closed (task-path audit 2026-12-05): it
+// returned the money but left the visit result standing, so the task sat in
+// «قيد التنفيذ» and the visit refused a new result. A visit result is
+// corrected from its visit («تراجع من هنا», DEC-023 D1) and an office result
+// from its own route (/office-collection/:resultId/reverse); a result recorded
+// before the effects journal is not reverted (D10).
+router.post('/:id/reverse-collection', requirePermission('collections.reverse'), (_req, res) => {
+  return res.status(409).json({
+    error: 'تحصيل الزيارة يُصحَّح من صفحة الزيارة بـ«تراجع من هنا» بعد اكتمالها، لا من صفحة المهمة',
+  });
+});
+
+router.get('/:id/office-collection/quote', requirePermission('collections.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  const { rows: [task] } = await pool.query(
+    `SELECT t.branch_id, c.branch_id AS client_branch_id,
+            t.installment_id, t.maintenance_installment_id, t.warranty_installment_id
+       FROM open_tasks t JOIN clients c ON c.id = t.client_id
+      WHERE t.id = $1 AND t.task_type = 'installment_collection'`, [id],
+  );
+  if (!task) return res.status(404).json({ error: 'مهمة التحصيل غير موجودة' });
+  if (task.branch_id !== task.client_branch_id || !canRecordOfficeCollection(context, Number(task.branch_id))) {
+    return res.status(403).json({ error: 'التحصيل مسموح في فرع الزبون وللموظف المخوّل فقط' });
+  }
+  const kind: InstallmentKind = task.installment_id ? 'contract' : task.maintenance_installment_id ? 'maintenance' : 'warranty';
+  const installment = await loadCollectableInstallment(pool, kind, Number(task[INSTALLMENT_FK_COLUMN[kind]]));
+  if (!installment) return res.status(409).json({ error: 'القسط غير متاح للتحصيل' });
+  const collectionDay = await getVisitCollectionDay(pool);
+  const [rate, [quoted]] = await Promise.all([
+    getRateOn(pool, collectionDay),
+    attachReceivableUsdDues(pool, [task], 'installment_id', 'maintenance_installment_id', collectionDay),
+  ]);
+  return res.json({ collectionDay, rate: rate?.rate ?? null, usdDue: quoted.usdDue, remainingBalance: Number(installment.remainingBalance) });
+});
+
+router.post('/:id/office-collection', requirePermission('collections.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeInstallmentCollectionResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeCollection(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office collection failed', error);
+    return res.status(500).json({ error: 'فشل تسجيل تحصيل المكتب' });
+  }
+});
+
+router.post('/:id/office-collection/:resultId/reverse', requirePermission('collections.reverse'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await reverseOfficeInstallmentCollection(db, taskId, {
+      resultId, authorizeBranch: branchId => canReverseOfficeCollection(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof CollectionReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office collection reversal failed', error);
+    return res.status(500).json({ error: 'فشل عكس تحصيل المكتب' });
+  } finally {
+    db.release();
+  }
+});
+
+// DEC-027: «تسليم من المقر» — the customer picks the device up at the branch.
+router.post('/:id/office-delivery', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeDeviceDeliveryResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office delivery failed', error);
+    return res.status(500).json({ error: 'فشل تسجيل التسليم من المقر' });
+  }
+});
+
+router.post('/:id/office-delivery/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await reverseOfficeDeviceDelivery(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof DeliveryReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office delivery reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن التسليم من المقر' });
+  } finally {
+    db.release();
+  }
+});
+
+// DEC-027: gift delivery from the office — the beneficiary collects at the branch.
+router.post('/:id/office-gift-delivery', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeGiftDeliveryResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office gift delivery failed', error);
+    return res.status(500).json({ error: 'فشل تسجيل تسليم الهدية من المكتب' });
+  }
+});
+
+router.post('/:id/office-gift-delivery/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await reverseOfficeGiftDelivery(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof GiftDeliveryReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office gift delivery reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن تسليم الهدية' });
+  } finally {
+    db.release();
+  }
+});
+
+// DEC-027: VIP card delivery from the office.
+router.post('/:id/office-card-delivery', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeGoldenWarrantyCardDeliveryResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    if (error instanceof GoldenWarrantyCardDeliveryError) return res.status(error.status).json({ error: error.message, code: error.code });
+    console.error('[open-tasks] office card delivery failed', error);
+    return res.status(500).json({ error: 'فشل تسجيل تسليم الكرت من المكتب' });
+  }
+});
+
+router.post('/:id/office-card-delivery/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await reverseOfficeGoldenCardDelivery(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof GoldenCardReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office card delivery reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن تسليم الكرت' });
+  } finally {
+    db.release();
+  }
+});
+
+// DEC-027: golden warranty offer accepted in the office.
+router.post('/:id/office-golden-offer', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeGoldenWarrantyOfferResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office golden offer failed', error);
+    return res.status(500).json({ error: 'فشل تفعيل الكفالة من المكتب' });
+  }
+});
+
+router.post('/:id/office-golden-offer/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await reverseOfficeGoldenOffer(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof GoldenOfferReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office golden offer reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن تفعيل الكفالة' });
+  } finally {
+    db.release();
+  }
+});
+
+// DEC-027 D8: the customer switched the device on himself; an employee confirms it.
+router.post('/:id/office-activation', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'customer_self_result' }, () =>
+      applyCustomerSelfActivationResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, { activation_date: body.activation_date, closing_notes: body.closing_notes }, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] customer-self activation failed', error);
+    return res.status(500).json({ error: 'فشل تأكيد التشغيل' });
+  }
+});
+
+router.post('/:id/office-activation/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await reverseVisitDeviceActivation(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof DeviceStageReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] customer-self activation reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن التشغيل' });
+  } finally {
+    db.release();
+  }
+});
+
+// DEC-027 D9: device demo in the office (showroom).
+router.post('/:id/office-demo', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const openTaskId = Number(req.params.id);
+  if (!Number.isSafeInteger(openTaskId) || openTaskId <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const body = req.body ?? {};
+    const result = await runWithChangeContext({ changeContext: 'office_result' }, () =>
+      applyOfficeDeviceDemoResult({
+        openTaskId,
+        submissionKey: body.submissionKey,
+        confirmedVisitId: Number.isSafeInteger(body.confirmedVisitId) ? body.confirmedVisitId : null,
+        authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+      }, body, context.userId),
+    );
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof ResultValidationError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office demo failed', error);
+    return res.status(500).json({ error: 'فشل تسجيل العرض من المكتب' });
+  }
+});
+
+router.post('/:id/office-demo/:resultId/reverse', requirePermission('tasks.results.record_office'), async (req, res) => {
+  const context = getAuthContext(req);
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  if (![taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  }
+  const revertReason = await resolveReasonOr400('revert', req, res);
+  if (!revertReason) return;
+  const reason = revertReason.text;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, revertReason);
+    const result = await reverseOfficeDeviceDemo(db, taskId, {
+      resultId, authorizeBranch: branchId => canRecordOfficeTaskResult(context, branchId),
+    }, reason, context.userId);
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof DeviceDemoReversalError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] office demo reversal failed', error);
+    return res.status(500).json({ error: 'فشل التراجع عن العرض' });
+  } finally {
+    db.release();
+  }
+});
+
 router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);
@@ -3325,15 +3798,12 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
     }
 
     const ts = taskData.teamSnapshot;
-    if (ts && typeof ts === 'object' && (ts.supervisorEmployeeId !== undefined || ts.technicianEmployeeId !== undefined)) {
-      const idList = [ts.supervisorEmployeeId, ts.technicianEmployeeId, ts.traineeEmployeeId]
-        .filter((eid: any): eid is number => eid != null && Number.isFinite(Number(eid)))
-        .map(Number);
-      const { rows: empRows } = idList.length > 0
-        ? await pool.query('SELECT id, name FROM employees WHERE id = ANY($1::int[])', [idList])
-        : { rows: [] as any[] };
-      const empMap = new Map<number, string>(empRows.map((e: any) => [e.id, e.name]));
+    if (ts && typeof ts === 'object' && (ts.members !== undefined || ts.supervisorEmployeeId !== undefined || ts.technicianEmployeeId !== undefined)) {
+      // DEC-026: the team by its own slots, with the names frozen at booking (teamDisplay.ts).
+      const [view] = await describeTeamSnapshots([ts], pool);
+      const empMap = new Map<number, string>((view?.slots ?? []).flatMap(slot => slot.members.map(m => [m.id, m.name] as [number, string])));
       taskData.teamSnapshot = {
+        ...view,
         supervisor: ts.supervisorEmployeeId != null ? { id: Number(ts.supervisorEmployeeId), name: empMap.get(Number(ts.supervisorEmployeeId)) ?? '' } : null,
         technician: ts.technicianEmployeeId != null ? { id: Number(ts.technicianEmployeeId), name: empMap.get(Number(ts.technicianEmployeeId)) ?? '' } : null,
         trainee: ts.traineeEmployeeId != null ? { id: Number(ts.traineeEmployeeId), name: empMap.get(Number(ts.traineeEmployeeId)) ?? '' } : null,
@@ -3367,7 +3837,7 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
           vtdr.contract_id          AS "contractId"
         FROM visit_tasks vt
         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+        JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
         LEFT JOIN visit_task_device_demo_results vtdr ON vtdr.visit_task_result_id = vtr.id
         LEFT JOIN employees closer ON closer.id = vtdr.closed_by_employee_id
         WHERE vt.source_open_task_id = $1
@@ -3435,6 +3905,245 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
     // dedicated "تفاصيل العرض" tab regardless.
     if ((taskData as any).lastAttempt?.finalDecision === 'offer_presented') {
       (taskData as any).offers = preOfferRows;
+    }
+
+    // USD-linked contract installment (migr 493): expected_amount_syp is frozen
+    // at task creation — attach today's computed due.
+    const [withUsd] = await attachReceivableUsdDues(pool, [taskData as any]);
+    (taskData as any).usdDue = withUsd.usdDue;
+    // D3: state of the latest collection result for «عكس التحصيل».
+    if ((taskData as any).taskType === 'installment_collection' || (taskData as any).task_type === 'installment_collection') {
+      const [target, { rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        loadReversalTarget(pool, id),
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, r.closed_by, s.paid_amount_syp, u.name AS recorded_by
+                     FROM visit_task_results r
+                     JOIN visit_task_installment_collection_results s ON s.visit_task_result_id = r.id
+                     LEFT JOIN hr_users u ON u.id = r.closed_by
+                    WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                    ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id FROM open_tasks t
+          JOIN clients c ON c.id = t.client_id WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      (taskData as any).officeCollection = {
+        canRecord: Boolean(sameOfficeBranch && canRecordOfficeCollection(authContext, branchId)),
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          paidAmountSyp: Number(officeResult.paid_amount_syp),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          canReverse: Boolean(sameOfficeBranch && !officeResult.reverted_at
+            && canReverseOfficeCollection(authContext, branchId)
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+          // DEC-023 D17: the note is corrected with the key that recorded it.
+          canCorrect: Boolean(sameOfficeBranch && !officeResult.reverted_at
+            && canRecordOfficeCollection(authContext, branchId)
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+      // The latest visit collection, read-only here: it is reverted from its visit.
+      (taskData as any).collectionReversal = target
+        ? {
+            visitTaskResultId: Number(target.visit_task_result_id),
+            paidAmountSyp: target.paid_amount_syp != null ? Number(target.paid_amount_syp) : null,
+            reversedAt: target.reversed_at ?? null,
+          }
+        : null;
+    }
+
+    // DEC-027: HQ delivery — can this user record it, and the latest office result.
+    if ((taskData as any).taskType === 'device_delivery') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by,
+                           (SELECT (e.payload->>'createdInstallationTaskId')::int FROM task_result_effects e
+                             WHERE e.visit_task_result_id = r.id AND e.effect_type = 'device_delivery'
+                             ORDER BY e.id DESC LIMIT 1) AS installation_task_id
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id, d.status AS device_status
+                      FROM open_tasks t
+                      JOIN clients c ON c.id = t.client_id
+                      LEFT JOIN installed_devices d ON d.id = t.device_id
+                     WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeDelivery = {
+        canRecord: allowed && officeSubject?.device_status === 'pending_delivery',
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          installationTaskId: officeResult.installation_task_id == null ? null : Number(officeResult.installation_task_id),
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027: gift delivery from the office.
+    if ((taskData as any).taskType === 'gift_delivery') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id,
+                           (SELECT count(*)::int FROM gift_delivery_task_records l
+                              JOIN gift_records gr ON gr.id = l.gift_record_id
+                             WHERE l.open_task_id = t.id AND l.is_active) AS gifts,
+                           (SELECT count(*)::int FROM gift_delivery_task_records l
+                              JOIN gift_records gr ON gr.id = l.gift_record_id
+                             WHERE l.open_task_id = t.id AND l.is_active AND gr.status = 'delivery_task_created') AS awaiting
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id
+                     WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeGift = {
+        canRecord: allowed && officeSubject.gifts > 0 && officeSubject.awaiting === officeSubject.gifts,
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027: VIP card delivery from the office.
+    if ((taskData as any).taskType === 'golden_warranty_card_delivery') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id,
+                           (SELECT count(*)::int FROM open_task_golden_warranties l WHERE l.task_id = t.id) AS cards,
+                           (SELECT count(*)::int FROM open_task_golden_warranties l
+                              JOIN device_warranties w ON w.id = l.warranty_id
+                             WHERE l.task_id = t.id AND l.link_status = 'active' AND w.card_delivery_task_id IS NULL) AS awaiting
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id
+                     WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeCard = {
+        canRecord: allowed && officeSubject.cards > 0 && officeSubject.awaiting === officeSubject.cards,
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027: golden warranty offer accepted in the office.
+    if ((taskData as any).taskType === 'golden_warranty_offer') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by,
+                           (SELECT jsonb_agg((w->>'warrantyId')::int) FROM task_result_effects e,
+                                   jsonb_array_elements(e.payload->'warranties') w
+                             WHERE e.visit_task_result_id = r.id AND e.effect_type = 'golden_warranty_offer') AS warranty_ids
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeOffer = {
+        canRecord: allowed,
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          warrantyIds: officeResult.warranty_ids ?? [],
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027 D8: activation confirmed from the customer.
+    if ((taskData as any).taskType === 'device_activation') {
+      const [{ rows: [selfResult] }, { rows: [selfSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by,
+                            e.payload->>'activationDate' AS activation_date
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                      LEFT JOIN task_result_effects e ON e.visit_task_result_id = r.id AND e.effect_type = 'device_activation'
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'customer_self'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id,
+                            d.status AS device_status, d.installation_date::text AS installation_date
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id
+                      LEFT JOIN installed_devices d ON d.id = t.device_id
+                     WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameBranch = selfSubject && selfSubject.branch_id === selfSubject.client_branch_id;
+      const allowed = Boolean(sameBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeActivation = {
+        canRecord: allowed && selfSubject?.device_status === 'installed',
+        deviceStatus: selfSubject?.device_status ?? null,
+        installationDate: selfSubject?.installation_date ?? null,
+        result: selfResult ? {
+          id: Number(selfResult.id),
+          recordedAt: selfResult.created_at,
+          recordedBy: selfResult.recorded_by,
+          activationDate: selfResult.activation_date,
+          reversedAt: selfResult.reverted_at,
+          canReverse: Boolean(allowed && !selfResult.reverted_at
+            && isWithinEditWindow(selfResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
+    }
+
+    // DEC-027 D9: device demo in the office.
+    if ((taskData as any).taskType === 'device_demo') {
+      const [{ rows: [officeResult] }, { rows: [officeSubject] }] = await Promise.all([
+        pool.query(`SELECT r.id, r.created_at, r.reverted_at, u.name AS recorded_by
+                      FROM visit_task_results r
+                      LEFT JOIN hr_users u ON u.id = r.closed_by
+                     WHERE r.open_task_id = $1 AND r.execution_channel = 'office'
+                     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [id]),
+        pool.query(`SELECT t.branch_id, c.branch_id AS client_branch_id
+                      FROM open_tasks t JOIN clients c ON c.id = t.client_id WHERE t.id = $1`, [id]),
+      ]);
+      const branchId = Number(taskData.branchId);
+      const sameOfficeBranch = officeSubject && officeSubject.branch_id === officeSubject.client_branch_id;
+      const allowed = Boolean(sameOfficeBranch && canRecordOfficeTaskResult(authContext, branchId));
+      (taskData as any).officeDemo = {
+        canRecord: allowed,
+        result: officeResult ? {
+          id: Number(officeResult.id),
+          recordedAt: officeResult.created_at,
+          recordedBy: officeResult.recorded_by,
+          reversedAt: officeResult.reverted_at,
+          canReverse: Boolean(allowed && !officeResult.reverted_at
+            && isWithinEditWindow(officeResult.created_at, await getTaskResultEditWindowHours())),
+        } : null,
+      };
     }
 
     res.json(taskData);
@@ -3600,7 +4309,7 @@ router.patch('/:id', requirePermission('open_tasks.edit'), async (req, res) => {
            SELECT 1
              FROM visit_tasks vt
              JOIN field_visits fv ON fv.id = vt.field_visit_id
-             LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+             LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
             WHERE vt.source_open_task_id = $1
               AND fv.status IN ('scheduled', 'in_progress', 'ended')
               AND vtr.final_decision IS NULL
@@ -3648,7 +4357,12 @@ router.patch('/:id', requirePermission('open_tasks.edit'), async (req, res) => {
     // If client sent waitingReasonText but no waitingReasonId, try to resolve the ID from system_lists
     if (req.body.waitingReasonText && req.body.waitingReasonId === undefined) {
       const { rows: reasonRows } = await pool.query(
-        `SELECT id FROM system_lists WHERE category = 'telemarketing_reschedule_reason' AND value = $1 AND is_active = TRUE LIMIT 1`,
+        // The approved follow-up list first (2026-12-14); the old list for older texts.
+        `SELECT id FROM system_lists
+          WHERE category IN ('customer_followup_reasons', 'telemarketing_reschedule_reason')
+            AND value = $1 AND is_active = TRUE
+          ORDER BY (category = 'customer_followup_reasons') DESC, id
+          LIMIT 1`,
         [req.body.waitingReasonText],
       );
       if (reasonRows.length > 0) {
@@ -3748,7 +4462,9 @@ router.patch('/:id', requirePermission('open_tasks.edit'), async (req, res) => {
     }
 
     if (req.body.status === 'completed') {
-      await updateContractDeviceStatusOnTaskCompletion(pool, updated.id);
+      // Labels the device move in the device log (498).
+      await runWithChangeContext({ changeContext: 'task_completed' }, () =>
+        updateContractDeviceStatusOnTaskCompletion(pool, updated.id));
     }
 
     const task = await loadOpenTaskById(pool, updated.id);
@@ -3770,7 +4486,7 @@ async function maybeCompleteFieldVisit(db: Queryable, fieldVisitId: bigint | str
        AND fv.status != 'completed'
        AND NOT EXISTS (
          SELECT 1 FROM visit_tasks vt
-         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
          WHERE vt.field_visit_id = fv.id
            AND vtr.id IS NULL
        )`,
@@ -3789,7 +4505,6 @@ async function updateContractDeviceStatusOnTaskCompletion(db: Queryable, taskId:
   const taskType = tasks[0].task_type;
 
   let newDeviceStatus: string | null = null;
-  let newContractStatus: string | null = null;
 
   if (taskType === 'device_delivery') {
     newDeviceStatus = 'delivered';
@@ -3797,7 +4512,6 @@ async function updateContractDeviceStatusOnTaskCompletion(db: Queryable, taskId:
     newDeviceStatus = 'installed';
   } else if (taskType === 'device_activation') {
     newDeviceStatus = 'active';
-    newContractStatus = 'active';
   }
 
   // Phase 6: device_status lives on installed_devices, not contracts.
@@ -3805,16 +4519,23 @@ async function updateContractDeviceStatusOnTaskCompletion(db: Queryable, taskId:
   // DEC-CT-04: the UPDATE of status='active' triggers DB-side cascade
   // (installed_devices.activated_at stamping + device_warranties snapshot)
   // installed by migration 203 — no app-side warranty bookkeeping is needed.
-  let resolvedDeviceId: number | null = deviceId ?? null;
+  //
+  // Contract-state integrity: the contract status is never written here
+  // (activation belongs to /approve, completion to the financial recompute),
+  // and a device that already left the contract lifecycle (`contract_cancelled`
+  // after a cancel, or `retrieved`) is never moved back by a late task.
+  const TERMINAL_DEVICE_GUARD = `AND status NOT IN ('contract_cancelled', 'retrieved')`;
+  let resolvedDeviceId: number | null = null;
   if (newDeviceStatus && deviceId) {
-    await db.query(
-      'UPDATE installed_devices SET status = $1 WHERE id = $2',
+    const r = await db.query(
+      `UPDATE installed_devices SET status = $1 WHERE id = $2 ${TERMINAL_DEVICE_GUARD} RETURNING id`,
       [newDeviceStatus, deviceId]
     );
+    resolvedDeviceId = r.rows[0]?.id ?? null;
   } else if (newDeviceStatus && contractId) {
     // fallback via contract_id for tasks that predate Phase 3 backfill
     const r = await db.query(
-      'UPDATE installed_devices SET status = $1 WHERE contract_id = $2 RETURNING id',
+      `UPDATE installed_devices SET status = $1 WHERE contract_id = $2 ${TERMINAL_DEVICE_GUARD} RETURNING id`,
       [newDeviceStatus, contractId]
     );
     resolvedDeviceId = r.rows[0]?.id ?? null;
@@ -3845,13 +4566,6 @@ async function updateContractDeviceStatusOnTaskCompletion(db: Queryable, taskId:
         [resolvedDeviceId, customerId]
       );
     }
-  }
-
-  if (newContractStatus) {
-    await db.query(
-      'UPDATE contracts SET status = $1 WHERE id = $2',
-      [newContractStatus, contractId]
-    );
   }
 }
 
@@ -3941,7 +4655,7 @@ router.get('/:id/emergency-result', requirePermission('open_tasks.view'), async 
          ON vt.field_visit_id = fv.id
          AND vt.source_legacy_type = 'open_task'
          AND vt.source_legacy_id = $1::text
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
        LEFT JOIN visit_task_emergency_technical_states ts ON ts.visit_task_result_id = vtr.id
        LEFT JOIN visit_task_emergency_financials ef ON ef.visit_task_result_id = vtr.id
        WHERE fv.source_legacy_type = 'open_task'
@@ -4145,7 +4859,7 @@ router.get('/scope/:scopeId', requirePermission('open_tasks.view'), async (req, 
       [scopeId],
     );
 
-    res.json(rows.map(mapOpenTaskRow));
+    res.json(await mapOpenTaskRowsWithTeam(rows));
   } catch (err: any) {
     console.error('[open-tasks] GET /scope/:scopeId error:', err);
     res.status(500).json({ error: 'فشل في تحميل مهام النطاق' });
@@ -5158,27 +5872,47 @@ router.get('/:id/attempts', requirePermission('open_tasks.view'), async (req, re
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذه المهمة' });
     }
 
+    // DEC-027 D3: visit attempts and office / customer-self results, in time order.
     const { rows } = await pool.query(
-      `SELECT
-         vt.id           AS "visitTaskId",
-         vt.status       AS "taskStatus",
-         vt.sequence_no  AS "sequenceNo",
-         vt.created_at   AS "createdAt",
-         fv.id           AS "visitId",
-         fv.scheduled_date AS "scheduledDate",
-         fv.scheduled_time AS "scheduledTime",
-         fv.status       AS "visitStatus",
-         ttc.arabic_label AS "arabicLabel",
-         vtr.final_decision AS "finalDecision",
-         vtr.reason_code    AS "reasonCode",
-         vtr.closing_notes  AS "closingNotes",
-         vtr.closed_at      AS "closedAt"
-       FROM visit_tasks vt
-       JOIN field_visits fv ON fv.id = vt.field_visit_id
-       LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
-       LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
-       WHERE vt.source_open_task_id = $1
-       ORDER BY fv.scheduled_date ASC NULLS LAST, vt.created_at ASC`,
+      `SELECT * FROM (
+         SELECT
+           'field_visit'      AS "channel",
+           NULL::bigint       AS "resultId",
+           vt.id              AS "visitTaskId",
+           vt.status          AS "taskStatus",
+           vt.sequence_no     AS "sequenceNo",
+           vt.created_at      AS "createdAt",
+           fv.id              AS "visitId",
+           fv.scheduled_date  AS "scheduledDate",
+           fv.scheduled_time  AS "scheduledTime",
+           fv.status          AS "visitStatus",
+           ttc.arabic_label   AS "arabicLabel",
+           vtr.final_decision AS "finalDecision",
+           vtr.reason_code    AS "reasonCode",
+           vtr.closing_notes  AS "closingNotes",
+           vtr.closed_at      AS "closedAt",
+           vtr.reverted_at    AS "revertedAt",
+           NULL::text         AS "recordedBy",
+           COALESCE(fv.scheduled_date::timestamptz, vt.created_at) AS sort_at
+         FROM visit_tasks vt
+         JOIN field_visits fv ON fv.id = vt.field_visit_id
+         LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
+         LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
+         WHERE vt.source_open_task_id = $1
+         UNION ALL
+         SELECT
+           r.execution_channel::text, r.id, r.visit_task_id, 'completed', NULL, r.created_at,
+           (SELECT vt.field_visit_id FROM visit_tasks vt WHERE vt.id = r.visit_task_id), r.closed_at::date, to_char(r.closed_at, 'HH24:MI')::varchar, NULL,
+           ttc.arabic_label, r.final_decision, r.reason_code, r.closing_notes, r.closed_at,
+           r.reverted_at, u.name, r.closed_at
+         FROM visit_task_results r
+         JOIN open_tasks ot ON ot.id = r.open_task_id
+         LEFT JOIN task_type_config ttc ON ttc.task_type = ot.task_type
+         LEFT JOIN hr_users u ON u.id = r.closed_by
+         -- A reverted visit result is listed on its own, unnumbered (DEC-027 D3).
+         WHERE r.open_task_id = $1 AND (r.execution_channel <> 'field_visit' OR r.reverted_at IS NOT NULL)
+       ) attempt
+       ORDER BY sort_at ASC NULLS LAST, "createdAt" ASC`,
       [id],
     );
 
@@ -5525,10 +6259,19 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
       return res.status(404).json({ error: 'المهمة غير موجودة' });
     }
     const task = taskRows[0];
+    // The booking right must hold in the task's own branch, not only in the
+    // acting branch the route guard checked.
+    const taskBranchAccess = authorize(getAuthContext(req), {
+      permission: 'telemarketing.appointments.book',
+      branchId: Number(task.branch_id),
+    });
+    if (!taskBranchAccess.allowed) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية حجز مهام هذا الفرع' });
+    }
     const liveStatuses = new Set(['needs_follow_up', 'assigned', 'in_scheduling']);
     if (!liveStatuses.has(task.status)) {
       return res.status(409).json({
-        error: `الحجز المباشر غير متاح للمهام بحالة ${task.status}`,
+        error: `الحجز المباشر غير متاح للمهام بحالة «${taskStatusLabel(task.status)}»`,
       });
     }
     if (!task.expected_date) {
@@ -5571,7 +6314,7 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
         return res.status(400).json({ error: 'لا يمكن حجز مهام من زبائن أو فروع مختلفة ضمن نفس الحجز المباشر' });
       }
       if (!liveStatuses.has(selectedTask.status)) {
-        return res.status(409).json({ error: `لا يمكن حجز المهمة #${selectedTask.id} مباشرة لأنها بحالة ${selectedTask.status}` });
+        return res.status(409).json({ error: `لا يمكن حجز المهمة #${selectedTask.id} مباشرة لأنها بحالة «${taskStatusLabel(selectedTask.status)}»` });
       }
     }
 
@@ -5606,41 +6349,19 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
       customerSnapshot: body.customerSnapshot ?? null,
       telemarketerNotes: body.telemarketerNotes ?? null,
       fieldInstructions: body.fieldInstructions ?? body.notes ?? null,
+      // DEC-034 D3: closing the contact target, booking the list items and the
+      // water source run inside the booking transaction — all or nothing. The
+      // direct booking records no call (D8).
+      clientWaterSource: typeof body.waterSource === 'string' ? body.waterSource : null,
+      contactTargetClosure: {
+        contactTargetId: Number.isInteger(contactTargetId) && contactTargetId > 0 ? contactTargetId : null,
+        taskListId: body.taskListId ? String(body.taskListId) : null,
+        taskListItemId: body.taskListItemId ? String(body.taskListItemId) : null,
+        taskListItemIds: Array.isArray(body.taskListItemIds)
+          ? body.taskListItemIds.map((itemId: any) => String(itemId)).filter(Boolean)
+          : null,
+      },
     });
-
-    if (Number.isInteger(contactTargetId) && contactTargetId > 0) {
-      await pool.query(
-        `UPDATE contact_targets
-            SET status = 'closed',
-                closing_reason = 'booked',
-                latest_visit_id = $1,
-                latest_call_outcome = COALESCE(latest_call_outcome, 'booked_marketing_appointment'),
-                closed_at = NOW(),
-                updated_at = NOW()
-          WHERE id = $2`,
-        [result.fieldVisitId, contactTargetId],
-      );
-    }
-
-    if (body.taskListId) {
-      const taskListId = String(body.taskListId);
-      const rawItemIds = Array.isArray(body.taskListItemIds)
-        ? body.taskListItemIds
-        : body.taskListItemId
-          ? [body.taskListItemId]
-          : [];
-      const itemIds = rawItemIds.map((itemId: any) => String(itemId)).filter(Boolean);
-      if (itemIds.length > 0) {
-        await pool.query(
-          `UPDATE telemarketing_task_list_items
-              SET status = 'booked',
-                  call_outcome = 'booked_marketing_appointment'
-            WHERE task_list_id = $1
-              AND id = ANY($2::text[])`,
-          [taskListId, itemIds],
-        );
-      }
-    }
 
     return res.json({
       fieldVisitId: result.fieldVisitId,
@@ -5663,6 +6384,26 @@ router.post('/:id/schedule-from-expected', requirePermission('telemarketing.appo
 //   GET /:id/derived-outcome  — computed outcome label
 
 import { computeDerivedOutcome } from '../services/serviceRequests/derivedOutcomeCalc.js';
+import {
+  correctTaskResult, describeResultCorrection, ResultCorrectionError, type CorrectionAuthorizer,
+} from '../services/resultCorrection.js';
+import {
+  listResultReasons, resolveResultReason, ResultReasonError, useResultReason,
+  type ResolvedResultReason, type ResultReasonKind,
+} from '../services/resultReason.js';
+
+/** Owner decision 2026-12-02 (migr 521): the reason comes from its list; a 400 is sent otherwise. */
+async function resolveReasonOr400(kind: ResultReasonKind, req: any, res: any): Promise<ResolvedResultReason | null> {
+  try {
+    return await resolveResultReason(pool, kind, req.body);
+  } catch (error) {
+    if (error instanceof ResultReasonError) {
+      res.status(error.status).json({ error: error.message });
+      return null;
+    }
+    throw error;
+  }
+}
 
 router.get('/:id/problems', requirePermission('open_tasks.view'), async (req, res) => {
   const id = Number(req.params.id);
@@ -5696,6 +6437,80 @@ router.get('/:id/problems', requirePermission('open_tasks.view'), async (req, re
 router.get('/:id/derived-outcome', requirePermission('open_tasks.view'), async (req, res) => {
   const breakdown = await computeDerivedOutcome(Number(req.params.id));
   res.json(breakdown);
+});
+
+// ============================================================================
+// DEC-023 D17: simple correction of a recorded result (visit or office).
+const correctionAuthorizer = (context: ReturnType<typeof getAuthContext>): CorrectionAuthorizer => ({
+  visit: branchId => authorize(context, { permission: 'field_visits.edit_results', branchId }).allowed,
+  office: (taskType, branchId) => (taskType === 'installment_collection'
+    ? canRecordOfficeCollection(context, branchId)
+    : canRecordOfficeTaskResult(context, branchId)),
+});
+
+// Any key that can correct some result; the service checks the exact one and its branch.
+const CORRECTION_KEYS = ['field_visits.edit_results', 'tasks.results.record_office', 'collections.record_office'];
+
+// The reason lists are read by whoever can correct or revert some result.
+router.get('/result-reasons/:kind', requirePermission(...CORRECTION_KEYS, 'collections.reverse'), async (req, res) => {
+  const kind = req.params.kind;
+  if (kind !== 'revert' && kind !== 'correction') return res.status(404).json({ error: 'قائمة غير معروفة' });
+  try {
+    return res.json({ reasons: await listResultReasons(pool, kind) });
+  } catch (error) {
+    console.error('[open-tasks] result reasons failed', error);
+    return res.status(500).json({ error: 'فشل تحميل قائمة الأسباب' });
+  }
+});
+
+const correctionIds = (req: any) => {
+  const taskId = Number(req.params.id);
+  const resultId = Number(req.params.resultId);
+  return [taskId, resultId].every(id => Number.isSafeInteger(id) && id > 0) ? { taskId, resultId } : null;
+};
+
+router.get('/:id/results/:resultId/correction', requirePermission(...CORRECTION_KEYS), async (req, res) => {
+  const ids = correctionIds(req);
+  if (!ids) return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  try {
+    return res.json(await describeResultCorrection(pool, ids.taskId, ids.resultId, correctionAuthorizer(getAuthContext(req))));
+  } catch (error) {
+    if (error instanceof ResultCorrectionError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] result correction read failed', error);
+    return res.status(500).json({ error: 'فشل تحميل حقول التصحيح' });
+  }
+});
+
+router.post('/:id/results/:resultId/correction', requirePermission(...CORRECTION_KEYS), async (req, res) => {
+  const ids = correctionIds(req);
+  if (!ids) return res.status(400).json({ error: 'معرف المهمة أو النتيجة غير صالح' });
+  const context = getAuthContext(req);
+  const body = req.body ?? {};
+  const correctionReason = await resolveReasonOr400('correction', req, res);
+  if (!correctionReason) return;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await useResultReason(db, correctionReason);
+    const result = await correctTaskResult(db, {
+      openTaskId: ids.taskId,
+      resultId: ids.resultId,
+      userId: context.userId,
+      reason: correctionReason.text,
+      changes: body.changes && typeof body.changes === 'object' ? body.changes : {},
+      reading: body.reading && typeof body.reading === 'object' ? body.reading : null,
+      authorizer: correctionAuthorizer(context),
+    });
+    await db.query('COMMIT');
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error instanceof ResultCorrectionError) return res.status(error.status).json({ error: error.message });
+    console.error('[open-tasks] result correction failed', error);
+    return res.status(500).json({ error: 'فشل حفظ التصحيح' });
+  } finally {
+    db.release();
+  }
 });
 
 export default router;

@@ -1,3 +1,4 @@
+import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, FileText, Loader2 } from '../../components/ui/icons';
@@ -74,14 +75,14 @@ export default function ServiceRequestsTab({ clientId }: { clientId: number }) {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span dir="ltr" className="font-mono text-sm font-bold text-sky-700">{row.publicRefNumber}</span>
-                <span className="text-sm font-bold text-slate-800">{REQUEST_TYPE_LABELS[row.requestType] ?? row.requestType}</span>
+                <span className="text-sm font-bold text-slate-800">{labelOf(REQUEST_TYPE_LABELS, row.requestType)}</span>
                 <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${REQUEST_STATUS_COLORS[row.status] ?? 'bg-slate-100 text-slate-600'}`}>
                   {requestStatusLabel(row.status, row.requestType)}
                 </span>
               </div>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {(row.roles ?? []).map((role: string) => (
-                  <span key={role} className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-700">{ROLE_LABELS[role] ?? role}</span>
+                  <span key={role} className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-700">{labelOf(ROLE_LABELS, role)}</span>
                 ))}
               </div>
             </div>

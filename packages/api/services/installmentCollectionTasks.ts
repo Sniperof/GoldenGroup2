@@ -3,7 +3,7 @@ import { persistOpenTaskSnapshots } from '../routes/openTasks.js';
 
 type Queryable = Pick<PoolClient, 'query'>;
 
-const ACTIVE_COLLECTION_TASK_STATUSES = [
+export const ACTIVE_COLLECTION_TASK_STATUSES = [
   'open',
   'needs_follow_up',
   'assigned',
@@ -131,11 +131,17 @@ export async function loadCollectableInstallment(
     `SELECT i.id, i.contract_id AS "contractId", NULL::int AS "deviceId",
             i.installment_number AS "installmentNumber", i.due_date AS "dueDate",
             i.remaining_balance AS "remainingBalance",
-            c.customer_id AS "customerId", COALESCE(c.service_branch_id, c.branch_id) AS "branchId",
+            COALESCE(c.payer_client_id, c.customer_id) AS "customerId", COALESCE(c.service_branch_id, c.branch_id) AS "branchId",
             c.contract_number AS "contractNumber"
        FROM contract_installments i
        JOIN contracts c ON c.id = i.contract_id
       WHERE i.id = $1
+        -- Collectable = a confirmed schedule on a live contract. A cancelled
+        -- contract keeps its installment rows (the ledger offsets them with
+        -- discount movements), and a draft's schedule is not yet a debt, so
+        -- neither may open a collection task.
+        AND i.confirmed = TRUE
+        AND c.status = 'active'
       LIMIT 1`,
     [installmentId],
   );

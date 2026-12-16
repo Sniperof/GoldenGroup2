@@ -270,7 +270,7 @@ export function buildServiceDevicesQuery(
              MAX(COALESCE(result.closed_at, visit_geo.actual_end_time, visit.closed_at, task.updated_at)) AS executed_at
       FROM field_visits visit
       JOIN visit_tasks task ON task.field_visit_id = visit.id
-      LEFT JOIN visit_task_results result ON result.visit_task_id = task.id
+      LEFT JOIN visit_task_results result ON result.visit_task_id = task.id AND result.reverted_at IS NULL
       LEFT JOIN LATERAL (
         SELECT MAX(log.actual_end_time) AS actual_end_time FROM visit_geo_logs log WHERE log.visit_id = visit.id
       ) visit_geo ON TRUE
@@ -282,7 +282,7 @@ export function buildServiceDevicesQuery(
       SELECT MAX(COALESCE(result.closed_at, visit_geo.actual_end_time, visit.closed_at, task.updated_at)) AS executed_at
       FROM field_visits visit
       JOIN visit_tasks task ON task.field_visit_id = visit.id
-      LEFT JOIN visit_task_results result ON result.visit_task_id = task.id
+      LEFT JOIN visit_task_results result ON result.visit_task_id = task.id AND result.reverted_at IS NULL
       LEFT JOIN LATERAL (
         SELECT MAX(log.actual_end_time) AS actual_end_time FROM visit_geo_logs log WHERE log.visit_id = visit.id
       ) visit_geo ON TRUE
@@ -304,7 +304,7 @@ export function buildServiceDevicesQuery(
           SELECT migrated.part_name_snapshot, migrated.quantity
             FROM visit_task_results result
             JOIN visit_task_emergency_parts_used migrated ON migrated.visit_task_result_id = result.id
-           WHERE result.visit_task_id = task.id
+           WHERE result.visit_task_id = task.id AND result.reverted_at IS NULL
           UNION ALL
           SELECT live.part_name_snapshot, live.quantity
             FROM emergency_result_parts live

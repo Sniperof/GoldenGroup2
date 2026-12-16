@@ -132,7 +132,7 @@
 
 | `final_decision` | `open_task.status` بعد الانعكاس |
 |---|---|
-| `<قيمة>` | `completed` / `needs_follow_up` / `closed` / … |
+| `<قيمة>` | `completed` / `needs_follow_up` / `cancelled` / … (لا `closed`: تعني أن مهمة أخرى حققت هدفها — DEC-030 D6) |
 
 ### المحور 13: Cascading Effects
 عند إغلاق `visit_task` بنتيجة معيّنة، هل ينشأ:

@@ -209,7 +209,7 @@ export function buildRetrievedDevicesQuery(
         result.updated_at AS "lastUpdatedAt"
         ${options.includeTotalRows === false ? '' : ', COUNT(*) OVER()::int AS "totalRows"'}
       FROM visit_task_device_retrieval_results retrieval
-      JOIN visit_task_results result ON result.id = retrieval.visit_task_result_id
+      JOIN visit_task_results result ON result.id = retrieval.visit_task_result_id AND result.reverted_at IS NULL
       JOIN visit_tasks visit_task ON visit_task.id = result.visit_task_id
       JOIN open_tasks open_task ON open_task.id = visit_task.source_open_task_id
         AND open_task.task_type = 'device_retrieval'
@@ -231,7 +231,7 @@ export function buildRetrievedDevicesQuery(
           JOIN visit_tasks disconnection_visit_task
             ON disconnection_visit_task.source_open_task_id = disconnection_task.id
           JOIN visit_task_results disconnection_result
-            ON disconnection_result.visit_task_id = disconnection_visit_task.id
+            ON disconnection_result.visit_task_id = disconnection_visit_task.id AND disconnection_result.reverted_at IS NULL
           JOIN visit_task_device_disconnection_results detail
             ON detail.visit_task_result_id = disconnection_result.id
          WHERE disconnection_task.device_id = open_task.device_id
@@ -259,7 +259,7 @@ export async function getRetrievedDevicesFilterOptions(access: TabularReportAcce
     : `AND retrieval.service_branch_id = ANY($${params.push(access.branchIds)}::int[])`;
   const base = `
     FROM visit_task_device_retrieval_results retrieval
-    JOIN visit_task_results result ON result.id = retrieval.visit_task_result_id
+    JOIN visit_task_results result ON result.id = retrieval.visit_task_result_id AND result.reverted_at IS NULL
     JOIN visit_tasks visit_task ON visit_task.id = result.visit_task_id
     JOIN open_tasks open_task ON open_task.id = visit_task.source_open_task_id
       AND open_task.task_type = 'device_retrieval'

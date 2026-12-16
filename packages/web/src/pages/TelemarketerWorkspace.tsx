@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
     Headset, Phone, FileText, CheckCircle2, History, CreditCard,
-    AlertTriangle, Calendar, Send, Zap, User, Clock, CheckCircle,
+    AlertTriangle, Calendar, Send, User, Clock, CheckCircle,
     MapPin, PlusCircle, MessageSquare, ThumbsUp, Wrench, Activity, Briefcase,
     Search, ChevronLeft, ChevronRight, ChevronDown, Layers, Eye, Edit3, X, Cpu, Gift, Loader2, RefreshCw,
 } from '../components/ui/icons';
@@ -12,11 +12,11 @@ import { getOpenTaskDetailPath } from '../lib/taskRoutes';
 import { legacyVisitOutcomeLabel } from '../lib/taskDecisionLabels';
 import IconButton from '../components/ui/IconButton';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
-import { useClientStore } from '../hooks/useClientStore';
-import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice } from '@golden-crm/shared';
+import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf } from '@golden-crm/shared';
 import type { OpenTask, OpenTaskType, OpenTaskReason } from '@golden-crm/shared';
 import { useTelemarketingStore } from '../hooks/useTelemarketingStore';
 import TeamAgendaPanel, { getAppointmentDisplayKey } from '../components/telemarketing/TeamAgendaPanel';
+import { buildStationFilterOptions } from '../components/telemarketing/stationFilterOptions';
 import AppointmentsWorkspacePanel from '../components/telemarketing/AppointmentsWorkspacePanel';
 import OutcomeRecorderModal, { SaveExtras } from '../components/telemarketing/OutcomeRecorderModal';
 import MessageReplyOutcomeModal from '../components/customers/MessageReplyOutcomeModal';
@@ -40,7 +40,7 @@ import DataTable from '../components/ui/DataTable';
 import DatePicker from '../components/ui/DatePicker';
 import type { Contract, Visit, TaskListItem, Appointment, CustomerOwnership, ContactEntry, Client, Candidate } from '../lib/types';
 import type { TelemarketingOutcomeCode, GeoUnit } from '@golden-crm/shared';
-import { OUTCOME_MAP, getOutcomeMeta, normaliseOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY } from '@golden-crm/shared';
+import { OUTCOME_MAP, getOutcomeMeta, normaliseOutcomeCode } from '@golden-crm/shared';
 import { buildGeoHierarchyLabel } from '../utils/addressUtils';
 import { getEntityContacts } from '../lib/contactUtils';
 import { useAuthStore } from '../hooks/useAuthStore';
@@ -58,6 +58,12 @@ const parseDateKey = (value: string) => { const [y, m, d] = value.split('-').map
 const getToday = () => formatDateKey(new Date());
 const shiftDate = (dateStr: string, days: number) => { const d = parseDateKey(dateStr); d.setDate(d.getDate() + days); return formatDateKey(d); };
 const getPlanningDate = () => shiftDate(getToday(), 1);
+
+// The page does not refresh on its own, so a plan ended meanwhile surfaces as a
+// server rejection (PLANNING_DAY_CLOSED). Word it so the telemarketer refreshes.
+const PLAN_CLOSED_MESSAGE = 'انتهت خطة هذا الفريق لهذا اليوم، فلا يمكن تنفيذ هذا الإجراء. اضغط «تحديث البيانات» لعرض حالتها الحالية.';
+const actionErrorMessage = (err: any, fallback: string): string =>
+    err?.payload?.code === 'PLANNING_DAY_CLOSED' ? PLAN_CLOSED_MESSAGE : (err?.message || fallback);
 const formatDateArabic = (dateStr: string) => parseDateKey(dateStr).toLocaleDateString('ar-SY', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
 // ─── Customer grouping ────────────────────────────────────────────────────────
@@ -71,6 +77,9 @@ interface CustomerGroup {
     mobile: string;
     addressText: string;
     geoUnitId: number | null;
+    /** Where the team goes NOW (client's current address / device installation). */
+    currentGeoUnitId: number | null;
+    currentAddressText: string | null;
     contactTargetId: number | undefined;
     contactTargetStatus?: string | null;
     contactTargetClosingReason?: string | null;
@@ -101,6 +110,8 @@ interface CrossTeamTarget {
     closedAt: string | null;
     workLocationGeoUnitId: number | null;
     workLocationName: string | null;
+    /** Client's current place when it differs from the saved workLocation (decision 4). */
+    currentWorkLocationName?: string | null;
     lockedByHrUserId: number | null;
     lockedByHrUserName: string | null;
     firstContactedByHrUserName: string | null;
@@ -132,6 +143,8 @@ function groupByCustomer(items: TaskListItem[]): CustomerGroup[] {
                 mobile: item.mobile,
                 addressText: item.addressText,
                 geoUnitId: item.geoUnitId,
+                currentGeoUnitId: item.currentGeoUnitId ?? null,
+                currentAddressText: item.currentAddressText ?? null,
                 contactTargetId: item.contactTargetId,
                 contactTargetStatus: item.contactTargetStatus ?? null,
                 contactTargetClosingReason: item.contactTargetClosingReason ?? null,
@@ -156,6 +169,7 @@ function groupByCustomer(items: TaskListItem[]): CustomerGroup[] {
                 openTaskStatus: item.openTaskStatus,
                 openTaskExpectedDate: item.openTaskExpectedDate ?? null,
                 openTaskExpectedTime: item.openTaskExpectedTime ?? null,
+                periodicCommitmentState: item.periodicCommitmentState ?? null,
             });
         }
         // Status: booked > called > pending
@@ -275,8 +289,11 @@ export default function TelemarketerWorkspace() {
     // workspace used to read a globally-loaded array, so candidate cards lost their
     // name and details whenever the records page had not been opened first.
     const [candidates, setCandidates] = useState<Candidate[]>([]);
-    const { clients, loadClients, updateClient } = useClientStore();
-    const { taskLists, appointments, callLogs, availableTeams, loadData, addCallLog, addAppointment, addDirectAppointment, updateTaskListItemStatus, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
+    // Client rows for exactly the clients on the open contact list (cards +
+    // details panel). Loaded per list — never the branch's whole client roster,
+    // which took over a minute and >100 MB on large branches.
+    const [listClients, setListClients] = useState<Client[]>([]);
+    const { taskLists, appointments, callLogs, availableTeams, loadData, addCallLog, addAppointment, addDirectAppointment, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
     const canBook = useAuthStore(state => state.hasPermission('telemarketing.appointments.book'));
     const authUser = useAuthStore(state => state.user);
     const { items: rejectionReasons } = useSystemList('telemarketing_rejection_reason');
@@ -290,7 +307,6 @@ export default function TelemarketerWorkspace() {
 
     const [contracts, setContracts] = useState<Contract[]>([]);
     const [visits, setVisits] = useState<Visit[]>([]);
-    const [maintenanceRequests, setMaintenanceRequests] = useState<any[]>([]);
     const [geoUnits, setGeoUnits] = useState<GeoUnit[]>([]);
     // React to the external branch switcher (no full reload — §4).
     const branchId = useBranchContextStore(s => s.branchId);
@@ -307,6 +323,7 @@ export default function TelemarketerWorkspace() {
     const [taskTypeFilter, setTaskTypeFilter] = useState('');
     const [classificationFilter, setClassificationFilter] = useState<string[]>([]);
     const [ratingFilter, setRatingFilter] = useState<string[]>([]);
+    const [periodicStateFilter, setPeriodicStateFilter] = useState<string[]>([]);
     const [queueSortMode, setQueueSortMode] = useState<QueueSortMode>('station');
     const [filtersOpen, setFiltersOpen] = useState(false);
     const appointmentDate = date;
@@ -314,43 +331,48 @@ export default function TelemarketerWorkspace() {
     const changeDateBy = useCallback((days: number) => setDate(prev => shiftDate(prev, days)), []);
     const goToPlanningDate = useCallback(() => setDate(getPlanningDate()), []);
 
-    useEffect(() => {
-        loadClients();
-        loadData(date, appointmentDate);
-        setSelectedCustomerKey(null);
-        // Legacy bulk `api.visits.list()` removed — the modern field_visits
-        // endpoint is per-client. We load contracts and supporting reference data
-        // and then fetch visits for the selected customer in a dedicated
-        // effect below.
-        Promise.all([
-            api.contracts.list(),
-            api.maintenanceRequests.list(),
-            api.geoUnits.list(),
-        ]).then(([c, m, g]) => {
-            setContracts(c); setMaintenanceRequests(m); setGeoUnits(g);
-        }).catch(() => {
-            setContracts([]); setMaintenanceRequests([]); setGeoUnits([]);
-        });
-        setVisits([]); // reset while a new date/customer set is loading
-    }, [loadClients, loadData, date, appointmentDate, branchId]);
+    // The page never refreshes on its own: data loads on open and when the date,
+    // branch or filters change, otherwise only through «تحديث البيانات».
+    // A plan ended meanwhile is still enforced by the server (PLANNING_DAY_CLOSED).
+    const [refreshing, setRefreshing] = useState(false);
+    const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
+    const [crossTeamReloadKey, setCrossTeamReloadKey] = useState(0);
 
-    // A branch manager may end the plan while this workspace is already open.
-    // Refresh the operational snapshot so list/target closure becomes visible
-    // before the telemarketer attempts another action.
     useEffect(() => {
-        const refreshSnapshot = () => {
-            if (document.visibilityState === 'visible') void loadData(date, appointmentDate);
-        };
-        const timer = window.setInterval(refreshSnapshot, 30_000);
-        document.addEventListener('visibilitychange', refreshSnapshot);
-        return () => {
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', refreshSnapshot);
-        };
+        setLastRefreshedAt(null);
+        void loadData(date, appointmentDate).then(() => setLastRefreshedAt(new Date()));
+        setSelectedCustomerKey(null);
+        // Only light reference data is loaded for the whole page. Clients come
+        // per contact list, and contracts / maintenance requests / visits per
+        // selected customer (effects below) — never the branch's full tables.
+        let active = true;
+        api.geoUnits.list()
+            .then(g => { if (active) setGeoUnits(g); })
+            .catch(() => { if (active) setGeoUnits([]); });
+        setVisits([]); // reset while a new date/customer set is loading
+        return () => { active = false; };
     }, [loadData, date, appointmentDate, branchId]);
+
+    // Manual refresh: the operational snapshot and the cross-team targets together.
+    const refreshNow = useCallback(async () => {
+        if (refreshing) return;
+        setRefreshing(true);
+        try {
+            await loadData(date, appointmentDate);
+            setCrossTeamReloadKey(key => key + 1);
+            setLastRefreshedAt(new Date());
+        } finally {
+            setRefreshing(false);
+        }
+    }, [refreshing, loadData, date, appointmentDate]);
 
     const [selectedTeamKey, setSelectedTeamKey] = useState<string>('');
     const [selectedCustomerKey, setSelectedCustomerKey] = useState<string | null>(null);
+    // The customer an outcome flow acts on, from the outcome modal to its last
+    // follow-up dialog. Saving a call can drop the customer from the active filter
+    // («ضمن القائمة»); while pinned, the selection stays on them instead of
+    // jumping to the next card, so no dialog or retry lands on another customer.
+    const [pinnedCustomerKey, setPinnedCustomerKey] = useState<string | null>(null);
     // Below md the page is a single-column master-detail, so we must NOT auto-select
     // the first customer (that would trap the user on a detail with no way back to
     // the list). Desktop/tablet keep the always-visible detail + auto-select.
@@ -411,12 +433,11 @@ export default function TelemarketerWorkspace() {
     // Group task list items by customer — each customer appears exactly once.
     const customerGroups = useMemo((): CustomerGroup[] => {
         const raw = activeTaskList?.items || [];
-        const groups = groupByCustomer(raw);
-        return groups.sort((a, b) => {
-            if (a.status === 'pending' && b.status !== 'pending') return -1;
-            if (a.status !== 'pending' && b.status === 'pending') return 1;
-            return 0;
-        });
+        // Keep the list's own (route) order whatever the call outcome: a called or
+        // booked customer must not sink below the uncalled ones, so the caller can
+        // see which customer to retry and which station is fully done. The status
+        // tabs and the «حالة جهة الاتصال» sort separate them when wanted.
+        return groupByCustomer(raw);
     }, [activeTaskList]);
 
     const teamAppointments = useMemo(() => getAppointmentsForTeamDate(selectedTeamKey, appointmentDate), [getAppointmentsForTeamDate, selectedTeamKey, appointmentDate, appointments]);
@@ -431,47 +452,69 @@ export default function TelemarketerWorkspace() {
 
     const getCustomerAppointment = useCallback((cg: CustomerGroup) => getAppointmentForCustomer(cg, teamAppointments, selectedTeamKey, appointmentDate), [teamAppointments, selectedTeamKey, appointmentDate]);
 
+    // The client ids on the board as a stable key, so a store update that keeps
+    // the same clients (e.g. after a call) does not re-fetch everything.
+    const clientIdsKey = useMemo(
+        () => Array.from(new Set(
+            customerGroups.filter(cg => cg.entityType === 'client').map(cg => cg.entityId),
+        )).sort((a, b) => a - b).join(','),
+        [customerGroups],
+    );
+
     useEffect(() => {
-        const clientIds = Array.from(new Set(
-            customerGroups
-                .filter(cg => cg.entityType === 'client')
-                .map(cg => cg.entityId),
-        ));
+        const clientIds = clientIdsKey ? clientIdsKey.split(',').map(Number) : [];
         if (clientIds.length === 0) {
             setCrossTeamTargetsByClient({});
             setCrossTeamLoading(false);
             return;
         }
 
+        // One request for the whole board (it used to be one request per client).
+        // Loads with the board and on «تحديث البيانات» (crossTeamReloadKey); never on a timer.
         let cancelled = false;
-        const loadCrossTeamTargets = (showLoading: boolean) => {
-            if (showLoading) setCrossTeamLoading(true);
-            Promise.all(
-                clientIds.map(clientId =>
-                    api.telemarketing.customerTargetsToday(clientId, date)
-                        .then(result => [clientId, result.items || []] as const)
-                        .catch(() => [clientId, [] as CrossTeamTarget[]] as const),
-                ),
-            ).then(entries => {
+        setCrossTeamLoading(true);
+        api.telemarketing.customersTargetsToday(clientIds, date)
+            .then(result => {
                 if (cancelled) return;
                 const next: Record<number, CrossTeamTarget[]> = {};
-                entries.forEach(([clientId, items]) => {
-                    next[clientId] = items;
+                clientIds.forEach(clientId => {
+                    next[clientId] = (result.itemsByCustomer?.[String(clientId)] || []) as CrossTeamTarget[];
                 });
                 setCrossTeamTargetsByClient(next);
-            }).finally(() => {
-                if (!cancelled && showLoading) setCrossTeamLoading(false);
+            })
+            .catch(() => {
+                if (!cancelled) setCrossTeamTargetsByClient({});
+            })
+            .finally(() => {
+                if (!cancelled) setCrossTeamLoading(false);
             });
-        };
-
-        loadCrossTeamTargets(true);
-        const timer = window.setInterval(() => loadCrossTeamTargets(false), 30000);
 
         return () => {
             cancelled = true;
-            window.clearInterval(timer);
         };
-    }, [customerGroups, date]);
+    }, [clientIdsKey, date, crossTeamReloadKey]);
+
+    // Client rows for the open list: one contextual request per list, reloaded
+    // with «تحديث البيانات». Same access as the per-item client-details call.
+    const activeTaskListId = activeTaskList?.id ?? null;
+    useEffect(() => {
+        if (!activeTaskListId || !clientIdsKey) {
+            setListClients([]);
+            return;
+        }
+        let active = true;
+        api.telemarketing.taskListClients(activeTaskListId)
+            .then(rows => {
+                if (!active) return;
+                setListClients(rows as Client[]);
+            })
+            .catch(err => {
+                if (!active) return;
+                console.error('Failed to load contact list clients:', err);
+                setListClients([]);
+            });
+        return () => { active = false; };
+    }, [activeTaskListId, clientIdsKey, crossTeamReloadKey]);
 
     // One scoped request for exactly the candidate ids on the board.
     const candidateIdsKey = useMemo(
@@ -489,7 +532,7 @@ export default function TelemarketerWorkspace() {
     }, [candidateIdsKey]);
 
     // ── Rich-card attributes + filter inputs, computed per customer ──────────
-    const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
+    const clientsById = useMemo(() => new Map(listClients.map(c => [c.id, c])), [listClients]);
     const candidatesById = useMemo(() => new Map(candidates.map(c => [c.id, c])), [candidates]);
     const geoUnitsById = useMemo(() => new Map(geoUnits.map(g => [g.id, g])), [geoUnits]);
     const latestOutcomeByEntity = useMemo(() => {
@@ -507,7 +550,10 @@ export default function TelemarketerWorkspace() {
         attrs: QueueCardAttrs;
         referrerName: string;
         stationId: number | null;
+        /** The saved station the card was generated at — its place in the route. */
+        routeStationLabel: string | null;
         taskTypes: string[];
+        periodicStates: string[];
         lastOutcome: string;
         classKey: 'FOP' | 'OP' | 'LEAD' | null;
         ratingKey: string | null;
@@ -525,10 +571,22 @@ export default function TelemarketerWorkspace() {
                     ? [cand.firstName, cand.lastName].filter(Boolean).join(' ') || cg.name
                     : cg.name;
             const referrerName = (client?.referrerName || cand?.referralNameSnapshot || '').trim();
+            // Client-address decision 1: the card keeps its place in the route by
+            // the saved station, but shows where the team goes now, and warns when
+            // that place is outside the team's route for the day.
             const stationId = cg.geoUnitId ?? null;
-            const stationLabel = stationId != null
+            const routeStationLabel = stationId != null
                 ? (geoUnitsById.get(stationId)?.name || cg.addressText || null)
                 : (cg.addressText || null);
+            const currentId = cg.currentGeoUnitId ?? null;
+            const stationLabel = currentId != null
+                ? (geoUnitsById.get(currentId)?.name || routeStationLabel)
+                : routeStationLabel;
+            const routeZones = activeTaskList?.stationOrder ?? [];
+            const outsideRoute = currentId != null
+                && currentId !== stationId
+                && routeZones.length > 0
+                && !routeZones.includes(currentId);
             const classification =
                 client?.candidateStatus === 'OP' || client?.candidateStatus === 'FOP' || client?.candidateStatus === 'LEAD'
                     ? client.candidateStatus
@@ -548,11 +606,14 @@ export default function TelemarketerWorkspace() {
                     classification,
                     rating: client?.rating ?? null,
                     stationLabel,
+                    outsideRoute,
                     taskCount: cg.openTasks.length,
                 },
                 referrerName,
                 stationId,
+                routeStationLabel,
                 taskTypes: cg.openTasks.map(t => t.openTaskType || '').filter(Boolean),
+                periodicStates: cg.openTasks.map(t => t.periodicCommitmentState || '').filter(Boolean),
                 lastOutcome: latestOutcomeByEntity.get(`${cg.entityType}:${cg.entityId}`)?.outcome || '',
                 classKey,
                 ratingKey,
@@ -560,20 +621,18 @@ export default function TelemarketerWorkspace() {
             });
         });
         return m;
-    }, [customerGroups, clientsById, candidatesById, geoUnitsById, latestOutcomeByEntity]);
+    }, [customerGroups, clientsById, candidatesById, geoUnitsById, latestOutcomeByEntity, activeTaskList?.stationOrder]);
 
     const referrerOptions = useMemo<FilterOption[]>(() => {
         const s = new Set<string>();
         cardData.forEach(d => { if (d.referrerName) s.add(d.referrerName); });
         return Array.from(s).sort((a, b) => a.localeCompare(b, 'ar')).map(v => ({ value: v, label: v }));
     }, [cardData]);
-    const stationOptions = useMemo<FilterOption[]>(() => {
-        const m = new Map<string, string>();
-        cardData.forEach(d => { if (d.stationId != null) m.set(String(d.stationId), d.attrs.stationLabel || String(d.stationId)); });
-        return Array.from(m.entries())
-            .sort((a, b) => a[1].localeCompare(b[1], 'ar'))
-            .map(([value, label], i) => ({ value, label: `محطة ${i + 1} — ${label}` }));
-    }, [cardData]);
+    // DEC-035 D3: route order, numbered over this list's stations, outside last.
+    const stationOptions = useMemo<FilterOption[]>(() => buildStationFilterOptions(
+        Array.from(cardData.values(), d => ({ stationId: d.stationId, label: d.routeStationLabel })),
+        activeTaskList?.stationOrder,
+    ), [cardData, activeTaskList?.stationOrder]);
     const outcomeOptions = useMemo<FilterOption[]>(() => {
         const s = new Set<string>();
         cardData.forEach(d => { if (d.lastOutcome) s.add(d.lastOutcome); });
@@ -589,9 +648,21 @@ export default function TelemarketerWorkspace() {
 
     const toggleClassification = useCallback((v: string) => setClassificationFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
     const toggleRating = useCallback((v: string) => setRatingFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
+    const togglePeriodicState = useCallback((v: string) => setPeriodicStateFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
+    // DEC-031: the server sends a state only to holders of the tracking permission,
+    // so no states in the list → no options → the filter stays hidden.
+    const periodicStateOptions = useMemo(() => {
+        const options = [
+            { value: 'outside', label: 'خارج الالتزام' },
+            { value: 'within', label: 'ضمن الالتزام' },
+            { value: 'neutral', label: 'حيادي' },
+        ].map(o => ({ ...o, count: [...cardData.values()].filter(d => d.periodicStates.includes(o.value)).length }));
+        return options.some(o => o.count > 0) ? options : [];
+    }, [cardData]);
     const clearAllFilters = useCallback(() => {
         setReferrerFilter(''); setStationFilter(''); setLastOutcomeFilter('');
         setTaskTypeFilter(''); setClassificationFilter([]); setRatingFilter([]);
+        setPeriodicStateFilter([]);
     }, []);
     const activeChips = useMemo<ActiveChip[]>(() => {
         const chips: ActiveChip[] = [];
@@ -601,8 +672,10 @@ export default function TelemarketerWorkspace() {
         if (taskTypeFilter) chips.push({ key: 'tt', label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskTypeFilter] || taskTypeFilter, onRemove: () => setTaskTypeFilter('') });
         classificationFilter.forEach(v => chips.push({ key: `cl_${v}`, label: v, onRemove: () => toggleClassification(v) }));
         ratingFilter.forEach(v => chips.push({ key: `rt_${v}`, label: v === 'Committed' ? 'ملتزم' : 'غير ملتزم', onRemove: () => toggleRating(v) }));
+        const periodicLabel: Record<string, string> = { outside: 'خارج الالتزام', within: 'ضمن الالتزام', neutral: 'حيادي' };
+        periodicStateFilter.forEach(v => chips.push({ key: `pc_${v}`, label: `دورية: ${periodicLabel[v] || v}`, onRemove: () => togglePeriodicState(v) }));
         return chips;
-    }, [referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, stationOptions, toggleClassification, toggleRating]);
+    }, [referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, periodicStateFilter, stationOptions, toggleClassification, toggleRating, togglePeriodicState]);
 
     const counts = useMemo(() => {
         const cgLogs = (cg: CustomerGroup) =>
@@ -641,6 +714,7 @@ export default function TelemarketerWorkspace() {
             if (taskTypeFilter && !d.taskTypes.includes(taskTypeFilter)) return false;
             if (classificationFilter.length > 0 && !(d.classKey && classificationFilter.includes(d.classKey))) return false;
             if (ratingFilter.length > 0 && !(d.ratingKey && ratingFilter.includes(d.ratingKey))) return false;
+            if (periodicStateFilter.length > 0 && !d.periodicStates.some(s => periodicStateFilter.includes(s))) return false;
             return true;
         });
         // Sort: by work-scope station order, or by contact-target lifecycle stage
@@ -651,17 +725,27 @@ export default function TelemarketerWorkspace() {
         };
         const sorted = [...result];
         if (queueSortMode === 'station') {
-            sorted.sort((a, b) =>
-                (cardData.get(a.key)?.attrs.stationLabel || '').localeCompare(cardData.get(b.key)?.attrs.stationLabel || '', 'ar'));
+            // «ترتيب نطاق العمل»: the route's station order (start → end), not the
+            // station name. Stations outside the scope / no station go last; the
+            // name keeps customers of one station together otherwise.
+            const position = new Map((activeTaskList?.stationOrder ?? []).map((geoUnitId, index) => [geoUnitId, index]));
+            const rank = (cg: CustomerGroup) => {
+                const stationId = cardData.get(cg.key)?.stationId;
+                return stationId != null ? position.get(stationId) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+            };
+            const label = (cg: CustomerGroup) => cardData.get(cg.key)?.routeStationLabel || '';
+            sorted.sort((a, b) => (rank(a) - rank(b)) || label(a).localeCompare(label(b), 'ar'));
         } else {
             sorted.sort((a, b) => stageRank(a) - stageRank(b));
         }
         return sorted;
     }, [customerGroups, statusFilter, searchQuery, callLogs, getCustomerAppointment, cardData,
-        referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, queueSortMode]);
+        referrerFilter, stationFilter, lastOutcomeFilter, taskTypeFilter, classificationFilter, ratingFilter, periodicStateFilter, queueSortMode,
+        activeTaskList?.stationOrder]);
 
     // Auto-select first customer when list changes.
     useEffect(() => {
+        if (pinnedCustomerKey) return;
         if (selectedCustomerKey && !filteredGroups.some(cg => cg.key === selectedCustomerKey)) {
             setSelectedCustomerKey(filteredGroups[0]?.key || null);
             return;
@@ -670,7 +754,7 @@ export default function TelemarketerWorkspace() {
             const firstPending = filteredGroups.find(cg => cg.status === 'pending') || filteredGroups[0];
             setSelectedCustomerKey(firstPending.key);
         }
-    }, [filteredGroups, selectedCustomerKey, isMobile]);
+    }, [filteredGroups, selectedCustomerKey, isMobile, pinnedCustomerKey]);
 
     const [activeTab, setActiveTab] = useState<'calllog' | 'devices' | 'purchase' | 'gifts' | 'account' | 'openTasks' | 'visits'>('calllog');
     // Team-agenda ("مواعيد الفريق"): a persistent, collapsible rail on desktop (lg+)
@@ -715,7 +799,6 @@ export default function TelemarketerWorkspace() {
         contactNumber: string | null;
         contactLabel: string | null;
         notes: string;
-        communicationMethod: 'phone' | 'cellular_text' | 'whatsapp_text' | 'whatsapp_voice';
         extras?: SaveExtras;
     } | null>(null);
     // Pre-selected contact — set when user picks a number in the contact picker
@@ -730,7 +813,23 @@ export default function TelemarketerWorkspace() {
     const [selectedClientDetailRequest, setSelectedClientDetailRequest] = useState<SelectedClientDetailRequest | null>(null);
     const [selectedClientDetailReloadKey, setSelectedClientDetailReloadKey] = useState(0);
 
-    const selectedCustomer = useMemo(() => filteredGroups.find(cg => cg.key === selectedCustomerKey) || null, [filteredGroups, selectedCustomerKey]);
+    const selectedCustomer = useMemo(() => filteredGroups.find(cg => cg.key === selectedCustomerKey)
+        // A pinned customer stays selected even after leaving the active filter.
+        || (pinnedCustomerKey != null && pinnedCustomerKey === selectedCustomerKey
+            ? customerGroups.find(cg => cg.key === pinnedCustomerKey)
+            : undefined)
+        || null, [filteredGroups, customerGroups, selectedCustomerKey, pinnedCustomerKey]);
+
+    // Pin the customer while any step of an outcome flow is open; release once the
+    // last one closes (the list then re-selects as usual).
+    const outcomeFlowOpen = isContactPickerOpen || isOutcomeModalOpen || isManualCloseOpen
+        || isServiceTaskOpen || isAppointmentModalOpen || isClientEditModalOpen
+        || isMessageReplyOpen || pendingEmergencyCall != null;
+    useEffect(() => {
+        setPinnedCustomerKey(prev => (outcomeFlowOpen ? prev ?? selectedCustomerKey : null));
+        // Pin only on open/close: a later selection change must not re-pin.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [outcomeFlowOpen]);
 
     useEffect(() => {
         if (!isServiceTaskOpen || !selectedCustomer || !taskRequiresInstalledDevice(serviceTaskType)) {
@@ -771,8 +870,8 @@ export default function TelemarketerWorkspace() {
     }, [isServiceTaskOpen, selectedCustomer, serviceTaskType]);
     const listedSelectedClient = useMemo(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client') return null;
-        return clients.find(client => client.id === selectedCustomer.entityId) || null;
-    }, [selectedCustomer, clients]);
+        return clientsById.get(selectedCustomer.entityId) || null;
+    }, [selectedCustomer, clientsById]);
 
     useEffect(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client' || listedSelectedClient || !activeTaskList) {
@@ -805,9 +904,16 @@ export default function TelemarketerWorkspace() {
     }, [selectedCustomer, listedSelectedClient, selectedClientDetailReloadKey, activeTaskList]);
 
     const updateWorkspaceClient = useCallback(async (id: number, updates: Partial<Client>) => {
-        const listedClient = clients.find(client => client.id === id);
+        const listedClient = clientsById.get(id);
         if (listedClient) {
-            await updateClient(id, updates);
+            // Same behaviour as the former client store: a failed save is logged,
+            // not thrown, for clients already on the list.
+            try {
+                const updatedClient = await api.clients.update(id, { ...listedClient, ...updates });
+                setListClients(current => current.map(client => (client.id === id ? updatedClient : client)));
+            } catch (error) {
+                console.error('Failed to update client via API:', error);
+            }
             return;
         }
 
@@ -822,7 +928,7 @@ export default function TelemarketerWorkspace() {
         setSelectedClientDetailRequest(current => current?.clientId === id
             ? { clientId: id, client: updatedClient, loading: false, error: null }
             : current);
-    }, [clients, selectedClientDetailRequest, updateClient]);
+    }, [clientsById, selectedClientDetailRequest]);
 
     // Replaces the legacy bulk `api.visits.list()` load. The new field_visits
     // endpoint requires a clientId (or date) filter — so we fetch visits per
@@ -856,6 +962,20 @@ export default function TelemarketerWorkspace() {
             .catch(() => { if (!cancelled) setVisits([]); });
         return () => { cancelled = true; };
     }, [selectedCustomer]);
+
+    // Contracts of the selected client only, for the timeline (they used to be
+    // loaded for the whole branch on every open). The legacy maintenance
+    // requests are retired (the API answers 410) and no longer shown here.
+    const selectedClientId = selectedCustomer?.entityType === 'client' ? selectedCustomer.entityId : null;
+    useEffect(() => {
+        setContracts([]);
+        if (selectedClientId == null) return;
+        let cancelled = false;
+        api.contracts.list({ customerId: selectedClientId })
+            .then(rows => { if (!cancelled) setContracts(rows); })
+            .catch(() => { if (!cancelled) setContracts([]); });
+        return () => { cancelled = true; };
+    }, [selectedClientId]);
     const selectedAppointment = useMemo(() => selectedCustomer ? getCustomerAppointment(selectedCustomer) : null, [selectedCustomer, getCustomerAppointment]);
     const selectedCrossTeamTargets = useMemo(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client') return [];
@@ -873,6 +993,16 @@ export default function TelemarketerWorkspace() {
                 .filter(item => item.id !== cg.contactTargetId && item.teamKey && item.teamKey !== selectedTeamKey)
                 .map(item => item.teamKey as string),
         ).size;
+    }, [crossTeamTargetsByClient, selectedTeamKey]);
+    /**
+     * DEC-005 D27/D28: one contact target per work location. When the same
+     * person has another location in THIS team's list today, the telemarketer
+     * sees two cards — flag it so both visits are arranged in one call.
+     */
+    const getOtherLocationsInTeamCount = useCallback((cg: CustomerGroup) => {
+        if (cg.entityType !== 'client') return 0;
+        const items = crossTeamTargetsByClient[cg.entityId] || [];
+        return items.filter(item => item.id !== cg.contactTargetId && item.teamKey === selectedTeamKey).length;
     }, [crossTeamTargetsByClient, selectedTeamKey]);
     /** True when the appointment has been booked (controls "جدولة زيارة" button). */
     const isBookedForSelected = useMemo(() => {
@@ -953,8 +1083,8 @@ export default function TelemarketerWorkspace() {
         if (!selectedCustomer) return '';
         return buildGeoHierarchyLabel({
             geoUnits,
-            neighborhoodId: selectedCustomer.geoUnitId,
-            fallback: selectedCustomer.addressText,
+            neighborhoodId: selectedCustomer.currentGeoUnitId ?? selectedCustomer.geoUnitId,
+            fallback: selectedCustomer.currentAddressText || selectedCustomer.addressText,
         });
     }, [geoUnits, selectedCustomer]);
 
@@ -974,10 +1104,10 @@ export default function TelemarketerWorkspace() {
             occupation: details.occupation || '',
             spouseOccupation: details.spouseOccupation || '',
             notes: details.notes || '',
-            sourceChannel: rawSource ? (SOURCE_CHANNEL_LABELS[rawSource] || rawSource) : '',
+            sourceChannel: rawSource ? labelOf(SOURCE_CHANNEL_LABELS, rawSource) : '',
             referrerName,
             referrersCount,
-            rating: rawRating ? (RATING_LABELS[rawRating] || rawRating) : '',
+            rating: rawRating ? labelOf(RATING_LABELS, rawRating) : '',
             branchName: details.branchName || '',
             detailedAddress: details.detailedAddress || '',
             gpsCoordinates: details.gpsCoordinates || null,
@@ -1032,13 +1162,6 @@ export default function TelemarketerWorkspace() {
         const entityContacts = getEntityContacts(entityDetails as any);
         const selectedContact = entityContacts.find(c => c.id === contactId) || entityContacts[0];
 
-        let communicationMethod: 'phone' | 'cellular_text' | 'whatsapp_text' | 'whatsapp_voice' | undefined;
-        const ch = extras?.communicationChannel;
-        if (ch === 'whatsapp_text') communicationMethod = 'whatsapp_text';
-        else if (ch === 'whatsapp_call') communicationMethod = 'whatsapp_voice';
-        else if (ch === 'cellular_text') communicationMethod = 'cellular_text';
-        else communicationMethod = 'phone';
-
         if (outcome === 'service_request'
             && (extras?.serviceTaskType === 'emergency_maintenance'
                 || extras?.serviceTaskType === 'periodic_maintenance'
@@ -1051,110 +1174,52 @@ export default function TelemarketerWorkspace() {
                 contactNumber: selectedContact?.number ?? null,
                 contactLabel: selectedContact?.label ?? null,
                 notes,
-                communicationMethod,
                 extras,
             });
             setIsOutcomeModalOpen(false);
             return;
         }
 
-        // Log the call — failure is surfaced to the user rather than swallowed.
-        setCallLogSaveError(null);
-        let bookingCallLogId: string | null = null;
-        try {
-            const savedCallLog = await addCallLog({
-                entityType: selectedCustomer.entityType,
-                entityId: selectedCustomer.entityId,
-                taskListId: activeTaskList.id,
-                taskListItemId: selectedCustomer.primaryItem.id,
-                teamKey: selectedTeamKey,
-                outcome,
-                contactLabel: selectedContact?.label,
-                contactNumber: selectedContact?.number,
-                notes,
-                communicationMethod,
-            });
-            bookingCallLogId = savedCallLog.id;
-        } catch {
-            throw new Error('فشل حفظ سجل الاتصال — تحقق من الاتصال وحاول مجدداً');
-        }
-
-        // Also save to customer_call_logs for client entities.
-        if (selectedCustomer.entityType === 'client' && entityDetails?.id) {
-            await api.customerCalls.create(entityDetails.id, {
-                contactId: selectedContact?.id || null,
-                contactNumber: selectedContact?.number || null,
-                contactLabel: selectedContact?.label || null,
-                outcome,
-                notes: notes || null,
-                sourceType: 'telemarketing_task',
-                sourceId: selectedCustomer.primaryItem.id,
-                taskId: selectedCustomer.primaryItem.openTaskId ?? null,
-                taskListId: activeTaskList.id,
-                taskListItemId: selectedCustomer.primaryItem.id,
-                answeredBy: extras?.answeredBy ?? null,
-                communicationChannel: extras?.communicationChannel ?? null,
-                status: extras?.status ?? 'completed',
-                callDate: toCallInstant(extras?.callDateTime),
-                actionLog: {},
-            }).catch(() => {});
-        }
-
-        // Apply phone status update to the selected contact (for not_reached outcomes)
-        if (
-            meta.requiresPhoneStatusUpdate &&
-            extras?.phoneStatusUpdate &&
-            selectedContact?.id &&
-            selectedCustomer.entityType === 'client' &&
-            entityDetails?.contacts
-        ) {
-            const newContactStatus = PHONE_STATUS_TO_CONTACT_ENTRY[extras.phoneStatusUpdate] as ContactEntry['status'];
-            if (newContactStatus) {
-                const updatedContacts = (entityDetails.contacts as ContactEntry[]).map(c =>
-                    c.id === selectedContact.id ? { ...c, status: newContactStatus } : c
-                );
-                await updateWorkspaceClient(selectedCustomer.entityId, { contacts: updatedContacts }).catch(() => {});
-            }
-        }
-
-        // Not-interested: cancel open tasks. Reason (if provided) is stored in task notes.
-        // Legacy codes other_company_not_interested / seen_offer_not_interested are kept in
-        // OUTCOME_MAP for backward compatibility but no longer presented in the UI.
+        // DEC-033 — «غير مهتم»: the server records the call, cancels or defers the
+        // refused tasks and closes the target in one transaction. Nothing else is
+        // written from the browser for this outcome.
         if (outcome === 'not_interested' && selectedCustomer.entityType === 'client') {
-            const reasonNote = extras?.rejectionReason ? `غير مهتم — ${extras.rejectionReason}` : 'غير مهتم';
-            await Promise.all(
-                selectedCustomer.openTasks
-                    .filter(ot => ot.openTaskId != null)
-                    .map(ot => api.openTasks.update(ot.openTaskId!, {
-                        status: 'cancelled',
-                        cancellationReason: reasonNote,
-                        notes: reasonNote,
-                    }).catch(() => {}))
-            );
-        }
-
-        // Follow-up outcomes: set expected date, priority, and structured waiting reason
-        // DEC-006 D39: customer_requested_followup replaces other_company_callback + seen_offer_callback.
-        // The two legacy codes are retained in the list so historical records still update correctly.
-        const isFollowUpOc = ['currently_busy', 'customer_requested_followup', 'other_company_callback', 'seen_offer_callback'].includes(outcome);
-        if (isFollowUpOc && selectedCustomer.entityType === 'client') {
-            const taskUpdate: Record<string, any> = { status: 'needs_follow_up' };
-            if (extras?.followUpDueDate) taskUpdate.expectedDate = extras.followUpDueDate;
-            if (extras?.followUpPriority) taskUpdate.priority = extras.followUpPriority;
-            if (extras?.rescheduleReason) {
-                taskUpdate.waitingReasonText = extras.rescheduleReason;
-                taskUpdate.notes = `متابعة — ${extras.rescheduleReason}`;
+            if (!extras?.refusal) {
+                throw new Error('اختر المهام المرفوضة وسبب عدم الاهتمام');
             }
-            await Promise.all(
-                selectedCustomer.openTasks
-                    .filter(ot => ot.openTaskId != null)
-                    .map(ot => api.openTasks.update(ot.openTaskId!, taskUpdate).catch(() => {}))
-            );
+            setCallLogSaveError(null);
+            try {
+                await api.contactTargets.recordRefusal(activeTaskList.id, selectedCustomer.primaryItem.id, {
+                    refusedTaskIds: extras.refusal.taskIds,
+                    reasonId: extras.refusal.reasonId,
+                    reasonNote: extras.refusal.reasonNote,
+                    contactId: selectedContact?.id ?? null,
+                    contactNumber: selectedContact?.number ?? null,
+                    contactLabel: selectedContact?.label ?? null,
+                    communicationChannel: extras?.communicationChannel ?? null,
+                    notes: notes || null,
+                });
+            } catch (err: any) {
+                if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
+                throw new Error(actionErrorMessage(err, 'فشل تسجيل رفض الزبون — تحقق من الاتصال وحاول مجدداً'));
+            }
+            setIsOutcomeModalOpen(false);
+            await loadData(date, appointmentDate);
+            setTimeout(() => {
+                const pendingGroups = filteredGroups.filter(cg => cg.status === 'pending' && cg.key !== selectedCustomer.key);
+                if (pendingGroups.length > 0) setSelectedCustomerKey(pendingGroups[0].key);
+            }, 500);
+            return;
         }
 
-        // ── Inline appointment booking — atomic: no separate modal ──────────────
-        if (outcome === 'booked_marketing_appointment' && extras?.visitDate && extras?.visitTime && activeTaskList) {
-            // Filter out tasks with no linked openTaskId (backend rejects null IDs via G-PL-05)
+        // DEC-034 D8 — «حجز موعد»: one request to the booking route. It records
+        // the call (both call tables, task links), creates the visit, closes the
+        // target, books the cards and saves the water source in one transaction.
+        // A failed booking leaves no call behind, so a retry writes only one.
+        if (outcome === 'booked_marketing_appointment') {
+            if (!extras?.visitDate || !extras?.visitTime) {
+                throw new Error('اختر تاريخ الزيارة ووقتها لحجز الموعد');
+            }
             const selectedTaskEntries = selectedCustomer.openTasks
                 .filter(t => t.openTaskId != null)
                 .map(t => ({
@@ -1162,20 +1227,19 @@ export default function TelemarketerWorkspace() {
                     openTaskId: t.openTaskId,
                     taskType: t.openTaskType || 'device_demo',
                 }));
-
             const bookedAppointment = {
                 entityId: selectedCustomer.entityId,
                 teamKey: selectedTeamKey,
                 date: extras.visitDate,
                 timeSlot: extras.visitTime,
             };
-
+            setCallLogSaveError(null);
             try {
                 await addAppointment({
                     entityType: selectedCustomer.entityType,
                     entityId: selectedCustomer.entityId,
                     customerName: selectedCustomer.name,
-                    customerAddress: selectedCustomer.addressText,
+                    customerAddress: selectedCustomer.currentAddressText || selectedCustomer.addressText,
                     customerMobile: selectedCustomer.mobile,
                     teamKey: selectedTeamKey,
                     taskListItemId: selectedCustomer.primaryItem.id,
@@ -1189,50 +1253,67 @@ export default function TelemarketerWorkspace() {
                     requestedDeviceModelId: null,
                     requestedDeviceName: '',
                 }, selectedTaskEntries.length > 0 ? selectedTaskEntries : undefined, {
-                    callLogId: bookingCallLogId,
+                    call: {
+                        contactId: selectedContact?.id ?? null,
+                        contactLabel: selectedContact?.label ?? null,
+                        contactNumber: selectedContact?.number ?? null,
+                        communicationChannel: extras?.communicationChannel ?? 'cellular_call',
+                        status: extras?.status ?? 'completed',
+                        callDate: toCallInstant(extras?.callDateTime),
+                    },
                     telemarketerNotes: notes || null,
                     answeredBy: extras?.answeredBy ?? null,
                     fieldInstructions: extras?.technicianNotes ?? null,
                 });
             } catch (err: any) {
-                throw new Error(err?.message || 'فشل حجز الموعد — تحقق من التفاصيل وحاول مجدداً');
+                if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
+                throw new Error(actionErrorMessage(err, 'فشل حجز الموعد — تحقق من التفاصيل وحاول مجدداً'));
             }
-
             // The visit is committed. Leave the editable validation state before
-            // secondary synchronization can publish the new slot back to the modal.
+            // the reload can publish the new slot back to the modal.
             setIsOutcomeModalOpen(false);
-
-            let clientSyncFailed = false;
-            if (selectedCustomer.entityType === 'client' && extras.waterSource) {
-                try {
-                    await updateWorkspaceClient(selectedCustomer.entityId, { waterSource: extras.waterSource });
-                } catch {
-                    clientSyncFailed = true;
-                }
-            }
-            // Mark as booked AFTER appointment is confirmed.
-            await Promise.all(selectedCustomer.allItems.map(item =>
-                updateTaskListItemStatus(activeTaskList.id, item.id, 'booked', outcome)
-            ));
             await loadData(date, appointmentDate);
             setLastBookedAppointment({
                 ...bookedAppointment,
                 key: getAppointmentDisplayKey(bookedAppointment),
                 customerName: selectedCustomer.name,
             });
-            if (clientSyncFailed) {
-                setCallLogSaveError('تم حجز الموعد بنجاح، لكن تعذر تحديث مصدر المياه في بيانات الزبون.');
-            }
             return;
         }
 
-        // ── Normal flow for all other outcomes ────────────────────────────────────
-        const newStatus = meta.itemStatusAfterSave;
-        await Promise.all(selectedCustomer.allItems.map(item =>
-            updateTaskListItemStatus(activeTaskList.id, item.id, newStatus, outcome)
-        ));
+        // DEC-034 D1: one request. The server writes both call tables, the task
+        // links, the chosen number's status, the follow-up on the chosen tasks (D2)
+        // and the card status in one transaction; any failure is shown here.
+        setCallLogSaveError(null);
+        try {
+            await addCallLog({
+                entityType: selectedCustomer.entityType,
+                entityId: selectedCustomer.entityId,
+                taskListId: activeTaskList.id,
+                taskListItemId: selectedCustomer.primaryItem.id,
+                teamKey: selectedTeamKey,
+                outcome,
+                contactId: selectedContact?.id ?? null,
+                contactLabel: selectedContact?.label,
+                contactNumber: selectedContact?.number,
+                notes,
+                communicationChannel: extras?.communicationChannel ?? 'cellular_call',
+                answeredBy: extras?.answeredBy ?? null,
+                status: extras?.status ?? 'completed',
+                callDate: toCallInstant(extras?.callDateTime),
+                phoneStatusUpdate: meta.requiresPhoneStatusUpdate ? extras?.phoneStatusUpdate ?? null : null,
+                followUp: extras?.followUp ?? null,
+            });
+        } catch (err: any) {
+            if (err?.payload?.code === 'PLANNING_DAY_CLOSED') throw new Error(PLAN_CLOSED_MESSAGE);
+            throw new Error(actionErrorMessage(err, 'فشل حفظ سجل الاتصال — تحقق من الاتصال وحاول مجدداً'));
+        }
 
+        // ── Normal flow for all other outcomes ────────────────────────────────────
+        // The server already set the card status (D1); reload to show it.
+        const newStatus = meta.itemStatusAfterSave;
         setIsOutcomeModalOpen(false);
+        await loadData(date, appointmentDate);
 
         if (extras?.rejectScheduling) {
             setManualCloseReason(extras.rejectionReason ?? '');
@@ -1246,10 +1327,6 @@ export default function TelemarketerWorkspace() {
             setServiceTaskDeviceId('');
             setServiceTaskDeviceError('');
             setIsServiceTaskOpen(true);
-        } else if (meta.opensAppointment) {
-            // Fallback: legacy path if inline data is missing
-            setAppointmentMode('call_result');
-            setIsAppointmentModalOpen(true);
         } else if (outcome === 'address_updated' || outcome === 'new_number') {
             setIsClientEditModalOpen(true);
         } else if (newStatus !== 'pending') {
@@ -1279,7 +1356,7 @@ export default function TelemarketerWorkspace() {
             entityType: selectedCustomer.entityType,
             entityId: selectedCustomer.entityId,
             customerName: selectedCustomer.name,
-            customerAddress: selectedCustomer.addressText,
+            customerAddress: selectedCustomer.currentAddressText || selectedCustomer.addressText,
             customerMobile: selectedCustomer.mobile,
             teamKey: selectedTeamKey,
             taskListItemId: selectedCustomer.primaryItem.id,
@@ -1306,20 +1383,8 @@ export default function TelemarketerWorkspace() {
         setIsAppointmentModalOpen(false);
         setAppointmentMode('call_result');
 
-        let clientSyncFailed = false;
-        if (selectedCustomer.entityType === 'client' && data.waterSource) {
-            try {
-                await updateWorkspaceClient(selectedCustomer.entityId, { waterSource: data.waterSource });
-            } catch {
-                clientSyncFailed = true;
-            }
-        }
-
-        // Update ALL items for this customer as booked in the store.
-        await Promise.all(selectedCustomer.allItems.map(item =>
-            updateTaskListItemStatus(activeTaskList.id, item.id, 'booked', 'booked_marketing_appointment')
-        ));
-
+        // DEC-034 D3/D8: the booking transaction already booked the cards and
+        // saved the water source; reload to show them.
         await loadData(date, appointmentDate);
         setLastBookedAppointment({
             key: getAppointmentDisplayKey({
@@ -1333,9 +1398,6 @@ export default function TelemarketerWorkspace() {
             date: bookedDate,
             timeSlot: data.visitTime,
         });
-        if (clientSyncFailed) {
-            setCallLogSaveError('تم حجز الموعد بنجاح، لكن تعذر تحديث مصدر المياه في بيانات الزبون.');
-        }
     };
 
     // ── Manual close handler ─────────────────────────────────────────────────
@@ -1385,7 +1447,7 @@ export default function TelemarketerWorkspace() {
             await loadData(date, appointmentDate);
         } catch (err: any) {
             console.error('Manual close failed:', err);
-            setCallLogSaveError(err?.message || 'فشل إغلاق جهة الاتصال');
+            setCallLogSaveError(actionErrorMessage(err, 'فشل إغلاق جهة الاتصال'));
         } finally {
             setManualCloseSaving(false);
         }
@@ -1421,11 +1483,6 @@ export default function TelemarketerWorkspace() {
             contracts.filter(c => c.customerId === selectedCustomer.entityId).forEach(c => {
                 events.push({ id: 'contract_' + c.id, date: c.contractDate || c.createdAt, type: 'contract', icon: FileText, color: 'text-emerald-600', bg: 'bg-emerald-100',
                     content: <><p className="text-sm font-bold text-slate-800">تم شراء جهاز <span className="text-emerald-700">"{c.deviceModelName}"</span> بعقد #{c.contractNumber}</p><p className="text-xs text-slate-600 mt-1">القيمة: {c.finalPrice.toLocaleString()} ل.س | {c.paymentType === 'cash' ? 'نقدي' : 'أقساط'}</p></> });
-            });
-
-            maintenanceRequests.filter(m => m.customerId === selectedCustomer.entityId).forEach(m => {
-                events.push({ id: 'maint_' + m.id, date: m.requestDate, type: 'maintenance', icon: Zap, color: 'text-orange-600', bg: 'bg-orange-100',
-                    content: <><p className="text-sm font-bold text-slate-800">زيارة صيانة <span className="text-orange-700">"{m.visitType}"</span></p><p className="text-xs text-slate-600 mt-1">{m.problemDescription}</p></> });
             });
         }
 
@@ -1495,7 +1552,7 @@ export default function TelemarketerWorkspace() {
         });
 
         return events.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    }, [selectedCustomer, entityDetails, candidates, contracts, visits, maintenanceRequests, callLogs]);
+    }, [selectedCustomer, entityDetails, candidates, contracts, visits, callLogs]);
 
     const openTaskRows = useMemo(() => {
         if (!selectedCustomer) return [];
@@ -1560,6 +1617,23 @@ export default function TelemarketerWorkspace() {
                         <Calendar className="w-4 h-4" />
                         <span>{teamAppointments.length}</span>
                     </button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => void refreshNow()}
+                            disabled={refreshing}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 text-xs font-bold hover:bg-sky-100 transition-colors disabled:opacity-50"
+                            title="إعادة تحميل قوائم الاتصال والمواعيد من الخادم — الصفحة لا تتحدث تلقائيًا"
+                        >
+                            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+                            {refreshing ? 'جارٍ التحديث…' : 'تحديث البيانات'}
+                        </button>
+                        <span className="hidden sm:inline text-[11px] font-bold text-slate-400">
+                            {lastRefreshedAt
+                                ? `آخر تحديث ${lastRefreshedAt.toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                                : 'جارٍ التحميل…'}
+                        </span>
+                    </div>
                     <button type="button" onClick={() => changeDateBy(-1)} className="flex items-center gap-1 p-1.5 rounded-lg hover:bg-slate-100 transition-colors border border-slate-200">
                         <ChevronRight className="w-4 h-4 text-slate-600" />
                     </button>
@@ -1726,6 +1800,7 @@ export default function TelemarketerWorkspace() {
                         taskType={taskTypeFilter} setTaskType={setTaskTypeFilter} taskTypeOptions={taskTypeOptionsFilter}
                         classification={classificationFilter} toggleClassification={toggleClassification}
                         rating={ratingFilter} toggleRating={toggleRating}
+                        periodicStates={periodicStateFilter} togglePeriodicState={togglePeriodicState} periodicStateOptions={periodicStateOptions}
                         sortMode={queueSortMode} setSortMode={setQueueSortMode}
                     />
 
@@ -1774,6 +1849,7 @@ export default function TelemarketerWorkspace() {
                                     }}
                                     isActive={cg.key === selectedCustomerKey}
                                     otherTeamsCount={getOtherTeamsCount(cg)}
+                                    otherLocationsInTeamCount={getOtherLocationsInTeamCount(cg)}
                                     ownershipLabel={d.ownershipLabel}
                                     onClick={() => setSelectedCustomerKey(cg.key)}
                                 />
@@ -1921,6 +1997,14 @@ export default function TelemarketerWorkspace() {
                                             <div className="min-w-0">
                                                 <p className="text-[11px] text-slate-400 font-black mb-0.5">العنوان المعتمد للتواصل</p>
                                                 <p className="text-sm text-slate-900 font-black leading-relaxed">{selectedAddressLabel}</p>
+                                                {selectedCustomer && cardData.get(selectedCustomer.key)?.attrs.outsideRoute && (
+                                                    <p className="mt-1 text-xs font-black text-amber-700">
+                                                        تغيّر العنوان — خارج مسار الفريق
+                                                        {cardData.get(selectedCustomer.key)?.routeStationLabel
+                                                            ? ` (كان: ${cardData.get(selectedCustomer.key)?.routeStationLabel})`
+                                                            : ''}
+                                                    </p>
+                                                )}
                                                 {selectedSnapshotMeta.detailedAddress && (
                                                     <p className="text-xs text-slate-500 font-semibold mt-1 leading-relaxed">{selectedSnapshotMeta.detailedAddress}</p>
                                                 )}
@@ -2000,7 +2084,12 @@ export default function TelemarketerWorkspace() {
                                                             </span>
                                                         </div>
                                                         <div className="mt-1 grid grid-cols-2 gap-1 text-xs font-bold text-slate-500">
-                                                            <span className="truncate">الموقع: {target.workLocationName || '-'}</span>
+                                                            <span className="truncate" title={target.currentWorkLocationName ? `تغيّر العنوان: ${target.currentWorkLocationName}` : undefined}>
+                                                                الموقع: {target.workLocationName || '-'}
+                                                                {target.currentWorkLocationName && (
+                                                                    <span className="mr-1 text-amber-700">· تغيّر العنوان: {target.currentWorkLocationName}</span>
+                                                                )}
+                                                            </span>
                                                             <span className="truncate">المهام: {target.taskCount}</span>
                                                             <span className="truncate">آخر نتيجة: {outcomeLabel}</span>
                                                             <span className="truncate">القفل: {target.lockedByHrUserName || '-'}</span>
@@ -2331,12 +2420,15 @@ export default function TelemarketerWorkspace() {
                 onClose={() => { setIsMessageReplyOpen(false); setMessageReplyContactId(''); }}
                 logId=""
                 canBook={canBook}
-                onSave={async (outcome, notes) => {
-                    setIsMessageReplyOpen(false);
+                tasks={selectedCustomer?.openTasks ?? []}
+                onSave={async (outcome, notes, reasons) => {
                     await handleSaveOutcome(messageReplyContactId, outcome, notes, {
                         communicationChannel: 'cellular_call',
                         status: 'completed',
+                        followUp: reasons?.followUp,
+                        refusal: reasons?.refusal,
                     });
+                    setIsMessageReplyOpen(false);
                     setMessageReplyContactId('');
                 }}
             />
@@ -2477,6 +2569,7 @@ export default function TelemarketerWorkspace() {
                 onClose={() => { setIsOutcomeModalOpen(false); setPreselectedContactId(''); setIsContactPickerOpen(false); }}
                 task={selectedCustomer?.primaryItem || null}
                 entityDetails={entityDetails}
+                entityDetailsError={entityDetailsError}
                 canBook={canBook}
                 preselectedContactId={preselectedContactId || undefined}
                 customerOpenTasks={selectedCustomer?.openTasks}
@@ -2523,16 +2616,10 @@ export default function TelemarketerWorkspace() {
                                 contactLabel: pending.contactLabel ?? undefined,
                                 contactNumber: pending.contactNumber ?? undefined,
                                 notes: pending.notes,
-                                communicationMethod: pending.communicationMethod,
+                                communicationChannel: pending.extras?.communicationChannel ?? 'cellular_call',
+                                // The service request wrote the client's call log with its call context.
+                                customerCallRecorded: true,
                             });
-                            await Promise.all(selectedCustomer.allItems.map(item =>
-                                updateTaskListItemStatus(
-                                    activeTaskList.id,
-                                    item.id,
-                                    OUTCOME_MAP.service_request.itemStatusAfterSave,
-                                    'service_request',
-                                )
-                            ));
                             await loadData(date, appointmentDate);
                         } catch {
                             setCallLogSaveError('تم إنشاء طلب الصيانة، لكن تعذر تحديث سجل قائمة اتصالات التيلماركتر.');
@@ -2561,9 +2648,10 @@ export default function TelemarketerWorkspace() {
                     isOpen={isClientEditModalOpen}
                     onClose={() => setIsClientEditModalOpen(false)}
                     onSave={(updatedClient: Client) => {
+                        // updateWorkspaceClient refreshes the list's row from the server reply;
+                        // the branch-wide client reload that used to follow is no longer needed.
                         updateWorkspaceClient(updatedClient.id, updatedClient).catch(() => {});
                         setIsClientEditModalOpen(false);
-                        loadClients();
                     }}
                     initialData={entityDetails as Client}
                     geoUnits={geoUnits}

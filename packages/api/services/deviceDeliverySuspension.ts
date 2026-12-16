@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import type { AuthContext } from '@golden-crm/shared';
 import { canManageDeviceDeliverySuspension } from '../policies/deviceDeliverySuspensionPolicy.js';
 import { insertAuditLog } from '../utils/auditLog.js';
+import { labelDeviceChange } from './deviceActivityContext.js';
 
 const ACTIVE_DELIVERY_TASK_STATUSES = [
   'open', 'needs_follow_up', 'assigned', 'in_scheduling', 'scheduled',
@@ -148,31 +149,46 @@ async function cancelPendingDeliveryWork(
     ? await resolveReasonId(client, 'visit_cancellation_reasons')
     : null;
 
+  let cancelledVisitIds: number[] = [];
   if (scheduledVisitIds.length > 0) {
+    // Only the delivery lines leave the visit. Its other tasks (a collection,
+    // a maintenance…) keep their booking; cancelling them with the visit
+    // would leave them 'scheduled' against a cancelled visit, where nothing
+    // can book, pull or cancel them again. A visit left with no task is
+    // cancelled, as an office detach does (DEC-027 D5).
     await client.query(
       `UPDATE visit_tasks
           SET status = 'cancelled', updated_at = NOW()
         WHERE field_visit_id = ANY($1::int[])
+          AND source_open_task_id = ANY($2::int[])
           AND status = 'pending'`,
-      [scheduledVisitIds],
+      [scheduledVisitIds, taskIds],
     );
-    await client.query(
-      `UPDATE field_visits
+    const { rows: emptiedVisits } = await client.query(
+      `UPDATE field_visits fv
           SET status = 'cancelled',
               cancellation_reason_id = $2,
               cancellation_notes = $3,
               updated_at = NOW()
-        WHERE id = ANY($1::int[])
-          AND status = 'scheduled'`,
+        WHERE fv.id = ANY($1::int[])
+          AND fv.status = 'scheduled'
+          AND NOT EXISTS (
+            SELECT 1 FROM visit_tasks rest
+             WHERE rest.field_visit_id = fv.id AND rest.status <> 'cancelled'
+          )
+        RETURNING fv.id`,
       [scheduledVisitIds, visitReasonId, notes],
     );
-    await client.query(
-      `UPDATE visit_scheduled_alerts
-          SET resolved_at = NOW()
-        WHERE visit_id = ANY($1::int[])
-          AND resolved_at IS NULL`,
-      [scheduledVisitIds],
-    );
+    cancelledVisitIds = emptiedVisits.map((row: any) => Number(row.id));
+    if (cancelledVisitIds.length > 0) {
+      await client.query(
+        `UPDATE visit_scheduled_alerts
+            SET resolved_at = NOW()
+          WHERE visit_id = ANY($1::int[])
+            AND resolved_at IS NULL`,
+        [cancelledVisitIds],
+      );
+    }
   }
 
   await client.query(
@@ -192,7 +208,7 @@ async function cancelPendingDeliveryWork(
       [Number(task.id), actor.userId, actor.role, String(task.status), DELIVERY_SUSPENSION_REASON],
     );
   }
-  return { cancelledTaskIds: taskIds, cancelledVisitIds: scheduledVisitIds };
+  return { cancelledTaskIds: taskIds, cancelledVisitIds };
 }
 
 export async function changeDeviceDeliverySuspension(
@@ -229,6 +245,7 @@ export async function changeDeviceDeliverySuspension(
       )
     : { cancelledTaskIds: [], cancelledVisitIds: [] };
 
+  await labelDeviceChange(client, input.action === 'suspend' ? 'delivery_suspended' : 'delivery_resumed', notes);
   await client.query(
     `UPDATE installed_devices
         SET status = $2, updated_at = NOW()

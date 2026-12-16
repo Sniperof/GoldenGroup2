@@ -209,6 +209,9 @@ test('golden warranty delivery does not complete a task without exact warranty l
   const db = {
     async query(sql: string) {
       statements.push(sql);
+      // The recording locks the open task first, then reads its state for the effects journal.
+      if (sql.includes('JOIN visit_tasks vt ON vt.source_open_task_id = ot.id')) return { rows: [] };
+      if (sql.includes('FROM open_tasks WHERE id = $1')) return { rows: [{ status: 'open' }] };
       if (sql.includes('FROM visit_tasks vt')) {
         return {
           rows: [{

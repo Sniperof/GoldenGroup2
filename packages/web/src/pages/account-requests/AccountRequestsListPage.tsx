@@ -3,6 +3,7 @@
 // Thin config over RequestsListView (request-section-contract.md §6 + §9):
 // core columns + declared extra (governorate). DEC-013 §2.5.
 // ============================================================
+import { labelOf } from '@golden-crm/shared';
 import { UserPlus } from 'lucide-react';
 import { api } from '../../lib/api';
 import RequestsListView, { type NormalizedRequestRow } from '../../components/requests/RequestsListView';
@@ -70,7 +71,7 @@ export default function AccountRequestsListPage() {
             const status = r.raw.branch_resolution_status as string | null | undefined;
             const outside = status != null && status !== 'resolved' && status !== 'not_applicable';
             return <span className={`text-sm font-semibold ${outside ? 'text-amber-700' : 'text-emerald-700'}`}>
-              {status ? (BRANCH_STATUS_LABELS[status] ?? status) : '—'}
+              {status ? (labelOf(BRANCH_STATUS_LABELS, status)) : '—'}
             </span>;
           },
         },

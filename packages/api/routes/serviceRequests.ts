@@ -15,7 +15,7 @@
 //     the former reject key); everything else → 'operator'.
 //   - Service results { ok:false, code } are mapped to HTTP 400
 //     unless the code names a recognized status code (not_found
-//     → 404, wrong_role → 403, merge_or_split_required → 409).
+//     → 404, wrong_role → 403, merge_required → 409).
 //   - Tx orchestration lives in the services; routes are thin.
 // ============================================================
 
@@ -45,7 +45,6 @@ import {
 } from '../services/serviceRequests/problemsService.js';
 import {
   promote,
-  mergeIntoExistingTask,
 } from '../services/serviceRequests/promoteService.js';
 import { handoffWaterCheckToDeviceDemo } from '../services/serviceRequests/waterCheckHandoffService.js';
 import { handoffDeviceRequestToDemo } from '../services/serviceRequests/deviceRequestHandoffService.js';
@@ -269,7 +268,9 @@ function statusFromCode(code: string): number {
     case 'open_tasks_branch_forbidden':
     case 'forbidden':
       return 403;
-    case 'merge_or_split_required':
+    case 'service_request_subject_forbidden': return 403;
+    case 'merge_wait':
+    case 'merge_required':
     case 'periodic_attachment_candidate_not_available':
     case 'active_device_demo_exists':
     case 'active_periodic_task_exists':
@@ -412,6 +413,14 @@ const SR_SELECT = `
   COALESCE(sr_device.device_model_name, sr_contract.device_model_name, sr_device.external_device_name) AS "installedDeviceName",
   COALESCE(sr_device.serial_number, sr_device.external_device_serial) AS "installedDeviceSerial",
   COALESCE(sr_device.device_model_id, sr_contract.device_model_id) AS "installedDeviceModelId",
+  CASE WHEN sr.request_type IN ('emergency_maintenance','periodic_maintenance') AND sr_device.id IS NOT NULL
+    AND sr_device.customer_id=sr.beneficiary_client_id AND (sr_device.branch_id IS NULL OR sr_device.device_model_id IS NULL
+       OR NULLIF(trim(sr_device.installation_address_text),'') IS NULL OR NOT EXISTS (
+         SELECT 1 FROM geo_units g WHERE g.id=sr_device.installation_geo_unit_id AND g.level IN (3,4)))
+    THEN jsonb_build_object('id',sr_device.id,'branchId',sr_device.branch_id,'modelId',sr_device.device_model_id,
+       'address',sr_device.installation_address_text,'geoId',(SELECT id FROM geo_units WHERE id=sr_device.installation_geo_unit_id AND level IN (3,4))) END AS "incompleteDevice",
+  EXISTS (SELECT 1 FROM open_tasks e WHERE e.device_id=sr.installed_device_id AND e.task_type='emergency_maintenance'
+      AND e.status NOT IN ('completed','closed','cancelled')) AS "hasActiveEmergency",
   sr.external_device_name AS "externalDeviceName",
   sr.external_device_serial AS "externalDeviceSerial",
   sr.reported_device_selection AS "reportedDeviceSelection",
@@ -621,8 +630,7 @@ router.post('/', requirePermission('service_requests.create'), async (req, res) 
     requestType: 'emergency_maintenance',
     actorUserId: actor.userId,
     actorRole: 'operator',
-    branchId: req.body.branchId ?? req.authContext!.actingBranchId ?? null,
-  });
+  }, undefined, req.authContext!);
   if (result.ok !== true) return sendErr(res, result);
   res.status(201).json(result.data);
 });
@@ -665,8 +673,7 @@ router.post('/internal', requirePermission('service_requests.create'), async (re
     channel: 'admin_manual',
     actorUserId: actor.userId,
     actorRole: 'operator',
-    branchId: req.body.branchId ?? req.authContext!.actingBranchId ?? null,
-  });
+  }, undefined, req.authContext!);
   if (result.ok !== true) return sendErr(res, result);
   res.status(201).json(result.data);
 });
@@ -774,6 +781,7 @@ router.post(
         }, client)
         : isPeriodicMaintenance
           ? await createInternalPeriodicMaintenanceRequest({
+            authContext: req.authContext!,
             db: client,
             request,
             requesterClientId,
@@ -830,12 +838,10 @@ router.post(
         priority: ['Critical', 'High', 'Normal', 'Low'].includes(String(request.priority))
           ? request.priority as 'Critical' | 'High' | 'Normal' | 'Low'
           : 'Normal',
-        branchId: beneficiary?.branch_id ?? requester.branch_id,
-        branchResolutionStatus: 'not_applicable',
         sourceCallLogId: callLogId,
         actorUserId: actor.userId,
         actorRole: 'operator',
-        }, client);
+        }, client, req.authContext!);
       if (result.ok !== true) {
         await client.query('ROLLBACK');
         return sendErr(res, result);
@@ -1781,13 +1787,10 @@ router.post('/:id/promote', requireTypedPermission('decide'), blockIfEscalated, 
   const serviceRequestId = Number(req.params.id);
   const { rows: subjectRows } = await pool.query<{
     request_type: string;
-    device_source: string | null;
     target_branch_id: number | null;
   }>(
-    `SELECT sr.request_type, sr.device_source,
-            COALESCE(c.branch_id, d.branch_id, sr.branch_id) AS target_branch_id
+    `SELECT sr.request_type, d.branch_id AS target_branch_id
        FROM service_requests sr
-       LEFT JOIN clients c ON c.id = sr.beneficiary_client_id
        LEFT JOIN installed_devices d ON d.id = sr.installed_device_id
       WHERE sr.id = $1`,
     [serviceRequestId],
@@ -1800,67 +1803,21 @@ router.post('/:id/promote', requireTypedPermission('decide'), blockIfEscalated, 
   if (subject.target_branch_id == null) {
     return res.status(400).json({ error: 'target_branch_required' });
   }
-  const targetAccess = authorize(req.authContext!, {
-    permission: 'open_tasks.edit',
-    branchId: Number(subject.target_branch_id),
-  });
-  if (!targetAccess.allowed) {
-    return sendErr(res, {
-      code: 'open_tasks_branch_forbidden',
-      details: { reason: targetAccess.reason },
-    });
-  }
-  if (subject.device_source === 'external_device') {
-    const externalAccess = authorize(req.authContext!, {
-      permission: 'installed_devices.create_external',
-      branchId: Number(subject.target_branch_id),
-    });
-    if (!externalAccess.allowed) {
-      return sendErr(res, {
-        code: 'external_device_create_forbidden',
-        details: { reason: externalAccess.reason },
-      });
-    }
-  }
-
-  const splitAuthorized = req.body?.splitAuthorized === true;
-  const splitReason = typeof req.body?.splitReason === 'string' ? req.body.splitReason.trim() : '';
-  if (splitAuthorized) {
-    const splitAccess = authorize(req.authContext!, {
-      permission: 'service_requests.override_active_emergency',
-    });
-    if (!splitAccess.allowed) {
-      return sendErr(res, { code: 'active_emergency_override_forbidden' });
-    }
-    if (!splitReason) return res.status(400).json({ error: 'split_reason_required' });
-    const { rowCount } = await pool.query(
-      `SELECT 1
-         FROM system_lists
-        WHERE category = 'emergency_uniqueness_override_reasons'
-          AND is_active = TRUE
-          AND COALESCE(metadata->>'code', value) = $1`,
-      [splitReason],
-    );
-    if (rowCount === 0) return res.status(400).json({ error: 'invalid_split_reason' });
-  }
-
+  if (req.body?.splitAuthorized === true) return res.status(409).json({ error: 'emergency_split_disabled' });
   const actor = getActor(req);
   const result = await promote({
     serviceRequestId,
     operatorUserId: actor.userId,
-    splitAuthorized,
-    splitReason: splitReason || null,
-    splitNote: typeof req.body?.splitNote === 'string' ? req.body.splitNote.trim() || null : null,
+    authContext: req.authContext!,
     deviceLocationDecision: req.body?.deviceLocationDecision === 'registered_location_confirmed'
       ? 'registered_location_confirmed'
       : null,
-    externalDeviceModelId: req.body.externalDeviceModelId ?? null,
   });
   if (result.ok !== true) {
-    if (result.code === 'merge_or_split_required') {
-      // Pass collision context so the UI can render the merge/split modal.
+    if (result.code === 'merge_required') {
+      // Pass collision context so the UI can render the merge prompt.
       return res.status(409).json({
-        error: 'merge_or_split_required',
+        error: 'merge_required',
         existingOpenTaskId: (result as { existingOpenTaskId: number }).existingOpenTaskId,
         installedDeviceId: (result as { installedDeviceId: number }).installedDeviceId,
       });
@@ -1963,6 +1920,7 @@ router.post(
       return res.status(403).json({ error: 'forbidden', details: { reason: access.reason } });
     }
     const result = await handoffPeriodicMaintenanceRequest({
+      authContext: req.authContext!,
       serviceRequestId: id,
       operatorUserId: getActor(req).userId,
       deviceLocationDecision: req.body?.deviceLocationDecision === 'registered_location_confirmed'
@@ -2093,22 +2051,12 @@ router.post('/:id/merge', requireTypedPermission('decide'), blockIfEscalated, as
   if (!req.body.existingOpenTaskId) {
     return res.status(400).json({ error: 'existingOpenTaskId_required' });
   }
-  const { rows: targetRows } = await pool.query<{ branch_id: number }>(
-    `SELECT branch_id FROM open_tasks WHERE id = $1`,
-    [Number(req.body.existingOpenTaskId)],
-  );
-  if (!targetRows[0]) return res.status(404).json({ error: 'existing_open_task_not_found' });
-  const targetAccess = authorize(req.authContext!, {
-    permission: 'open_tasks.edit',
-    branchId: Number(targetRows[0].branch_id),
-  });
-  if (!targetAccess.allowed) {
-    return sendErr(res, {
-      code: 'open_tasks_branch_forbidden',
-      details: { reason: targetAccess.reason },
-    });
+  if (!Number.isSafeInteger(Number(req.body.existingOpenTaskId)) || Number(req.body.existingOpenTaskId) <= 0) {
+    return res.status(400).json({ error: 'invalid_task_id' });
   }
-  const result = await mergeIntoExistingTask({
+  const result = await promote({
+    authContext: req.authContext!,
+    deviceLocationDecision: req.body.deviceLocationDecision === 'registered_location_confirmed' ? 'registered_location_confirmed' : null,
     serviceRequestId: Number(req.params.id),
     existingOpenTaskId: Number(req.body.existingOpenTaskId),
     operatorUserId: actor.userId,

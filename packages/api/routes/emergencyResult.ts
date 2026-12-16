@@ -1,3 +1,4 @@
+import { confirmRestoredOperation } from '../services/maintenanceDevice.js';
 /**
  * Emergency Maintenance Result — 4-phase system
  *
@@ -32,6 +33,7 @@ import { createInstallmentCollectionTasksForMaintenance } from '../services/inst
 import {
   findPeriodicAttachmentCandidate,
   generateNextPeriodicMaintenanceTask,
+  clearPeriodicCommitmentStatus,
   supersedePeriodicWithinEmergency,
 } from '../services/periodicMaintenanceTasks.js';
 import {
@@ -44,8 +46,48 @@ import {
   recordEmergencyDirectWorkshopRetrieval,
 } from '../services/emergencyDirectWorkshopRetrieval.js';
 import { ResultValidationError } from '../services/visitTaskResultReflection.js';
+import { runWithChangeContext } from '../auditContext.js';
+import { authorize } from '../services/authorizationService.js';
+import { resolveResultReason, ResultReasonError } from '../services/resultReason.js';
+import { assertVisitEditable, loadVisitEditState } from '../services/visitResultRevert.js';
+import { ensureMaintenanceSnapshot, writeMaintenanceJournal } from '../services/maintenanceAttemptJournal.js';
+import { FxRateMissingError, attachUsdDues, getRateOn, snapshotMaintenanceUsdRate } from '../services/fxRates.js';
 
 const router = Router();
+
+/**
+ * A task the previous result created, cancelled on an edit that no longer
+ * wants it — only while it still waits untouched. In planning or in a visit it
+ * is real work now: the edit is refused and the task named, never left behind.
+ */
+async function cancelUntouchedCreatedTask(db: PoolClient, input: {
+  sql: string;
+  params: unknown[];
+  reason: string;
+  label: string;
+}) {
+  const { rows } = await db.query<{ id: number; status: string }>(input.sql, input.params);
+  for (const created of rows) {
+    const { rows: [attempt] } = await db.query(
+      `SELECT vt.field_visit_id FROM visit_tasks vt
+         JOIN field_visits fv ON fv.id = vt.field_visit_id
+        WHERE vt.source_open_task_id = $1 AND vt.status <> 'cancelled' AND fv.status <> 'cancelled'
+        LIMIT 1`,
+      [created.id],
+    );
+    if (attempt || !['open', 'needs_follow_up'].includes(created.status)) {
+      throw new ResultValidationError(
+        `لا يمكن تغيير القرار: ${input.label} #${created.id} التي أنشأتها النتيجة السابقة دخلت الجدولة`
+          + (attempt ? ` (الزيارة #${attempt.field_visit_id})` : ''),
+        409,
+      );
+    }
+    await db.query(
+      `UPDATE open_tasks SET status = 'cancelled', cancellation_reason = $2, updated_at = NOW() WHERE id = $1`,
+      [created.id, input.reason],
+    );
+  }
+}
 
 /**
  * @swagger
@@ -289,7 +331,9 @@ async function requireVisitResultContext(req: any, res: any, next: any) {
     const { rows } = await pool.query(
       `SELECT vt.id AS "visitTaskId",
               fv.id AS "visitId",
-              fv.status AS "visitStatus"
+              fv.status AS "visitStatus",
+              fv.branch_id AS "branchId",
+              vt.task_type AS "taskType"
          FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
         WHERE vt.source_open_task_id = $1
@@ -305,12 +349,54 @@ async function requireVisitResultContext(req: any, res: any, next: any) {
         error: 'تُسجّل نتيجة الصيانة من داخل زيارة بدأت فعلياً فقط',
       });
     }
+    const authContext = await getOrBuildAuthContext(req);
+    if (context.visitStatus !== 'completed') {
+      // Documenting the attempt while the visit is open (DEC-004 D9).
+      if (!authorize(authContext, { permission: 'marketing_visits.update_result' }).allowed) {
+        return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل نتيجة الصيانة' });
+      }
+      req.visitTaskResultContext = context;
+      return next();
+    }
+    // Owner decision 2026-12-03 (until the maintenance revert exists, DEC-027 §3):
+    // after the visit completes a maintenance result is saved again only by the
+    // results editor (D7), inside the edit window (D8), with a reason from the
+    // revert list (D18); the task log records it as result_edit with that reason.
+    if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: Number(context.branchId) }).allowed) {
+      return res.status(403).json({ error: 'تعديل نتيجة الصيانة بعد اكتمال الزيارة يحتاج صلاحية تعديل نتائج الزيارة' });
+    }
+    try {
+      assertVisitEditable(await loadVisitEditState(pool, Number(context.visitId)), { completingSession: true });
+    } catch (error) {
+      return res.status(409).json({ error: (error as Error).message });
+    }
+    let reason;
+    try {
+      reason = await resolveResultReason(pool, 'revert', {
+        reasonId: req.query.editReasonId, reasonNote: req.query.editReasonNote,
+      });
+    } catch (error) {
+      if (error instanceof ResultReasonError) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
     req.visitTaskResultContext = context;
-    return next();
+    return runWithChangeContext(
+      { changeContext: 'result_edit', changeReason: reason.text, visitTaskId: Number(context.visitTaskId) },
+      async () => next(),
+    );
   } catch (err) {
     console.error('[emergency-result] visit context guard error:', err);
     return res.status(500).json({ error: 'تعذر التحقق من سياق الزيارة' });
   }
+}
+
+/** The attempt a wizard save belongs to, for its effects journal (DEC-023 D2). */
+function attemptOf(req: any) {
+  return {
+    visitTaskId: Number(req.visitTaskResultContext.visitTaskId),
+    openTaskId: Number(req.params.taskId),
+    taskType: String(req.visitTaskResultContext.taskType),
+  };
 }
 
 // ── Read guards (2026-11-04) ─────────────────────────────────────────────────
@@ -414,6 +500,12 @@ export function mapTechState(r: any) {
     membraneEfficiency: membrane.percentage,
     membraneEfficiencyStatus: membrane.status,
   };
+}
+
+// open_tasks.priority accepts high / medium / low; older forms sent Critical / High / Normal.
+function normalizeFollowUpPriority(value: unknown): 'high' | 'medium' | 'low' {
+  const p = String(value ?? '').toLowerCase();
+  return p === 'medium' || p === 'normal' ? 'medium' : p === 'low' ? 'low' : 'high';
 }
 
 function membraneReadingError(body: any): string | null {
@@ -805,7 +897,7 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
  *       500:
  *         description: Server error
  */
-router.put('/:taskId/pre-state', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.put('/:taskId/pre-state', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
     const meta = await getTaskMeta(taskId);
@@ -840,29 +932,42 @@ router.put('/:taskId/pre-state', requirePermission('marketing_visits.update_resu
     };
 
     let stateId = meta.preStateId;
-    if (stateId) {
-      // Update existing
-      const sets = fields.map((f, i) => `${f} = $${i + 1}`);
-      const vals = fields.map(f => b[camel[f]] ?? null);
-      await pool.query(
-        `UPDATE device_technical_states SET ${sets.join(', ')} WHERE id = $${fields.length + 1}`,
-        [...vals, stateId],
-      );
-    } else {
-      // Insert new. A health reading is keyed on the physical device (constitution
-      // 01i §2) — refuse explicitly rather than hit a raw constraint error.
-      if (!meta.installedDeviceId) {
-        return res.status(400).json({ error: 'لا يمكن تسجيل حالة فنية لمهمة بلا جهاز مرتبط' });
+    // A health reading is keyed on the physical device (constitution 01i §2) —
+    // refuse explicitly rather than hit a raw constraint error.
+    if (!stateId && !meta.installedDeviceId) {
+      return res.status(400).json({ error: 'لا يمكن تسجيل حالة فنية لمهمة بلا جهاز مرتبط' });
+    }
+    const visitTaskId = Number((req as any).visitTaskResultContext.visitTaskId);
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await ensureMaintenanceSnapshot(db, { visitTaskId, openTaskId: taskId });
+      if (stateId) {
+        // Update existing
+        const sets = fields.map((f, i) => `${f} = $${i + 1}`);
+        const vals = fields.map(f => b[camel[f]] ?? null);
+        await db.query(
+          `UPDATE device_technical_states SET ${sets.join(', ')} WHERE id = $${fields.length + 1}`,
+          [...vals, stateId],
+        );
+      } else {
+        const cols = ['open_task_id', 'installed_device_id', 'contract_id', 'task_type_snapshot', 'phase', 'recorded_by', ...fields];
+        const vals = [taskId, meta.installedDeviceId, meta.contractId ?? null, meta.taskType ?? null, 'pre', recordedBy, ...fields.map(f => b[camel[f]] ?? null)];
+        const params = vals.map((_, i) => `$${i + 1}`);
+        const { rows } = await db.query(
+          `INSERT INTO device_technical_states (${cols.join(', ')}) VALUES (${params.join(', ')}) RETURNING id`,
+          vals,
+        );
+        stateId = rows[0].id;
+        await db.query('UPDATE open_tasks SET em_pre_state_id = $1 WHERE id = $2', [stateId, taskId]);
       }
-      const cols = ['open_task_id', 'installed_device_id', 'contract_id', 'task_type_snapshot', 'phase', 'recorded_by', ...fields];
-      const vals = [taskId, meta.installedDeviceId, meta.contractId ?? null, meta.taskType ?? null, 'pre', recordedBy, ...fields.map(f => b[camel[f]] ?? null)];
-      const params = vals.map((_, i) => `$${i + 1}`);
-      const { rows } = await pool.query(
-        `INSERT INTO device_technical_states (${cols.join(', ')}) VALUES (${params.join(', ')}) RETURNING id`,
-        vals,
-      );
-      stateId = rows[0].id;
-      await pool.query('UPDATE open_tasks SET em_pre_state_id = $1 WHERE id = $2', [stateId, taskId]);
+      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: taskId, taskType: meta.taskType });
+      await db.query('COMMIT');
+    } catch (err) {
+      await db.query('ROLLBACK');
+      throw err;
+    } finally {
+      db.release();
     }
 
     const { rows: updated } = await pool.query(
@@ -917,7 +1022,7 @@ router.put('/:taskId/pre-state', requirePermission('marketing_visits.update_resu
  *       500:
  *         description: Server error
  */
-router.put('/:taskId/post-state', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.put('/:taskId/post-state', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
     const meta = await getTaskMeta(taskId);
@@ -952,27 +1057,40 @@ router.put('/:taskId/post-state', requirePermission('marketing_visits.update_res
     };
 
     let stateId = meta.postStateId;
-    if (stateId) {
-      const sets = fields.map((f, i) => `${f} = $${i + 1}`);
-      const vals = fields.map(f => b[camel[f]] ?? null);
-      await pool.query(
-        `UPDATE device_technical_states SET ${sets.join(', ')} WHERE id = $${fields.length + 1}`,
-        [...vals, stateId],
-      );
-    } else {
-      // Insert new — device-keyed health reading (constitution 01i §2).
-      if (!meta.installedDeviceId) {
-        return res.status(400).json({ error: 'لا يمكن تسجيل حالة فنية لمهمة بلا جهاز مرتبط' });
+    // Insert new — device-keyed health reading (constitution 01i §2).
+    if (!stateId && !meta.installedDeviceId) {
+      return res.status(400).json({ error: 'لا يمكن تسجيل حالة فنية لمهمة بلا جهاز مرتبط' });
+    }
+    const visitTaskId = Number((req as any).visitTaskResultContext.visitTaskId);
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await ensureMaintenanceSnapshot(db, { visitTaskId, openTaskId: taskId });
+      if (stateId) {
+        const sets = fields.map((f, i) => `${f} = $${i + 1}`);
+        const vals = fields.map(f => b[camel[f]] ?? null);
+        await db.query(
+          `UPDATE device_technical_states SET ${sets.join(', ')} WHERE id = $${fields.length + 1}`,
+          [...vals, stateId],
+        );
+      } else {
+        const cols = ['open_task_id', 'installed_device_id', 'contract_id', 'task_type_snapshot', 'phase', 'recorded_by', ...fields];
+        const vals = [taskId, meta.installedDeviceId, meta.contractId ?? null, meta.taskType ?? null, 'post', recordedBy, ...fields.map(f => b[camel[f]] ?? null)];
+        const params = vals.map((_, i) => `$${i + 1}`);
+        const { rows } = await db.query(
+          `INSERT INTO device_technical_states (${cols.join(', ')}) VALUES (${params.join(', ')}) RETURNING id`,
+          vals,
+        );
+        stateId = rows[0].id;
+        await db.query('UPDATE open_tasks SET em_post_state_id = $1 WHERE id = $2', [stateId, taskId]);
       }
-      const cols = ['open_task_id', 'installed_device_id', 'contract_id', 'task_type_snapshot', 'phase', 'recorded_by', ...fields];
-      const vals = [taskId, meta.installedDeviceId, meta.contractId ?? null, meta.taskType ?? null, 'post', recordedBy, ...fields.map(f => b[camel[f]] ?? null)];
-      const params = vals.map((_, i) => `$${i + 1}`);
-      const { rows } = await pool.query(
-        `INSERT INTO device_technical_states (${cols.join(', ')}) VALUES (${params.join(', ')}) RETURNING id`,
-        vals,
-      );
-      stateId = rows[0].id;
-      await pool.query('UPDATE open_tasks SET em_post_state_id = $1 WHERE id = $2', [stateId, taskId]);
+      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: taskId, taskType: meta.taskType });
+      await db.query('COMMIT');
+    } catch (err) {
+      await db.query('ROLLBACK');
+      throw err;
+    } finally {
+      db.release();
     }
 
     const { rows: updated } = await pool.query(
@@ -1027,7 +1145,7 @@ router.put('/:taskId/post-state', requirePermission('marketing_visits.update_res
  *       500:
  *         description: Server error
  */
-router.put('/:taskId/actions', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.put('/:taskId/actions', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   const taskId = Number(req.params.taskId);
   const meta = await getTaskMeta(taskId);
   if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
@@ -1057,6 +1175,7 @@ router.put('/:taskId/actions', requirePermission('marketing_visits.update_result
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    await ensureMaintenanceSnapshot(db, attemptOf(req));
 
     // ── Legacy block: emergency_maintenance_actions (unchanged behavior) ────
     let actionId = meta.actionId;
@@ -1192,6 +1311,7 @@ router.put('/:taskId/actions', requirePermission('marketing_visits.update_result
         WHERE ema.id = $1`, [actionId],
     );
 
+    await writeMaintenanceJournal(db, attemptOf(req));
     await db.query('COMMIT');
 
     // Legacy callers receive the action row at the top level (unchanged shape).
@@ -1254,7 +1374,7 @@ router.put('/:taskId/actions', requirePermission('marketing_visits.update_result
  *       500:
  *         description: Server error
  */
-router.put('/:taskId/costs', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.put('/:taskId/costs', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
     const meta = await getTaskMeta(taskId);
@@ -1342,6 +1462,12 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      const lockedTask = await db.query('SELECT device_id, em_costs_id FROM open_tasks WHERE id=$1 FOR UPDATE', [taskId]);
+      if (!lockedTask.rows[0] || lockedTask.rows[0].device_id !== meta.installedDeviceId ||
+          lockedTask.rows[0].em_costs_id !== meta.costsId) {
+        throw new ResultValidationError('تغيّرت المهمة. حدّث الصفحة قبل إعادة الحفظ.', 409);
+      }
+      await ensureMaintenanceSnapshot(db, attemptOf(req));
       if (
         (meta.taskType === 'emergency_maintenance' || meta.taskType === 'periodic_maintenance')
         && meta.installedDeviceId
@@ -1382,6 +1508,11 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
       ];
 
       let costsId = meta.costsId;
+      // The result as saved before this request (an edit), read under lock.
+      const { rows: [previousCosts] } = costsId ? await db.query(
+        'SELECT final_decision, follow_up_task_id FROM emergency_result_costs WHERE id = $1 FOR UPDATE',
+        [costsId],
+      ) : { rows: [] as any[] };
       if (costsId) {
         await db.query(
           `UPDATE emergency_result_costs
@@ -1432,6 +1563,54 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
       }
       await recordMaintenanceMovement(db, { taskId, taskType: meta.taskType, visitTaskId: attemptVisitTaskId, kind: 'payment', cumulativeSyp: totalPaidSyp, recordedBy });
 
+      // An edit of a saved result first undoes what the previous decision
+      // created and the new one does not want (task-path audit 2026-12-05):
+      // a periodic «تمت» created the next periodic, which blocked turning the
+      // task active again (one active periodic per device); a legacy «يحتاج
+      // متابعة» created a follow-up task on every save. Each is cancelled only
+      // while untouched; once it has a visit, the edit is refused and named.
+      const previousDecision: string | null = previousCosts?.final_decision ?? null;
+      if (meta.taskType === 'periodic_maintenance' && previousDecision === 'performed' && finalDecision !== 'performed') {
+        await cancelUntouchedCreatedTask(db, {
+          sql: `SELECT id, status FROM open_tasks
+                 WHERE task_type = 'periodic_maintenance' AND device_id = $2 AND id <> $1
+                   AND status NOT IN ('completed', 'closed', 'cancelled')
+                   AND ((source_context_type = 'periodic_result' AND source_context_id = $1)
+                     OR (source_context_type IS NULL AND creation_origin = 'system_trigger'
+                         AND notes LIKE '%المهمة #' || $1::text || '. %'))
+                 FOR UPDATE`,
+          params: [taskId, meta.installedDeviceId ?? null],
+          reason: 'periodic_result_edited',
+          label: 'الصيانة الدورية التالية',
+        });
+      }
+      const previousFollowUpId = previousCosts?.follow_up_task_id == null ? null : Number(previousCosts.follow_up_task_id);
+      if (previousFollowUpId != null && finalDecision !== 'needs_followup') {
+        await cancelUntouchedCreatedTask(db, {
+          sql: 'SELECT id, status FROM open_tasks WHERE id = $1 FOR UPDATE',
+          params: [previousFollowUpId],
+          reason: 'emergency_result_edited',
+          label: 'مهمة المتابعة',
+        });
+        await db.query('UPDATE emergency_result_costs SET follow_up_task_id = NULL WHERE id = $1', [costsId]);
+      }
+      // A periodic left open by its result must be the device's only open one.
+      if (meta.taskType === 'periodic_maintenance' && meta.installedDeviceId
+          && !['completed', 'closed', 'cancelled'].includes(newTaskStatus)) {
+        const { rows: [otherPeriodic] } = await db.query(
+          `SELECT id FROM open_tasks
+            WHERE task_type = 'periodic_maintenance' AND device_id = $1 AND id <> $2
+              AND status NOT IN ('completed', 'closed', 'cancelled')
+            LIMIT 1`,
+          [meta.installedDeviceId, taskId],
+        );
+        if (otherPeriodic) {
+          throw new ResultValidationError(
+            `لا يمكن تغيير القرار: على الجهاز صيانة دورية مفتوحة أخرى #${otherPeriodic.id}`, 409,
+          );
+        }
+      }
+
       // Update open_task status
       await db.query('UPDATE open_tasks SET status = $1 WHERE id = $2', [newTaskStatus, taskId]);
 
@@ -1446,7 +1625,7 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
           `INSERT INTO visit_task_results
              (visit_task_id, final_decision, closing_notes, closed_at, closed_by)
            VALUES ($1, $2, $3, NOW(), $4)
-           ON CONFLICT (visit_task_id) DO UPDATE
+           ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE
               SET final_decision = EXCLUDED.final_decision,
                   closing_notes  = COALESCE(EXCLUDED.closing_notes, visit_task_results.closing_notes),
                   closed_at      = NOW(),
@@ -1493,32 +1672,14 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
       let followUpTaskId: number | null = null;
       const problemServiceRequestId = meta.problemServiceRequestId ?? meta.sourceServiceRequestId ?? null;
       const isNewPath = problemServiceRequestId != null;
-      if (finalDecision === 'needs_followup' && meta.contractId && !isNewPath) {
-        const { rows: newTaskRows } = await db.query(
-          `INSERT INTO open_tasks
-             (client_id, branch_id, contract_id, task_type, task_family, reason,
-              status, priority, expected_date, source, notes, created_by)
-           SELECT client_id, branch_id, $1, 'emergency_maintenance', 'emergency',
-                  'service_request', 'needs_follow_up', $2, $3::date, 'emergency_follow_up', $4, $5
-             FROM open_tasks WHERE id = $6
-           RETURNING id`,
-          [
-            meta.contractId,
-            followUpPriority ?? 'High',
-            followUpExpectedDate ?? null,
-            closingNotes?.trim() || null,
-            recordedBy,
-            taskId,
-          ],
+      // A follow-up stays on the same task. Preserve a historical link, but
+      // never spawn a second emergency (including one without a device).
+      if (finalDecision === 'needs_followup') {
+        followUpTaskId = previousFollowUpId;
+        await db.query(
+          'UPDATE emergency_result_costs SET follow_up_priority=$1, follow_up_expected_date=$2 WHERE id=$3',
+          [normalizeFollowUpPriority(followUpPriority), followUpExpectedDate ?? null, costsId],
         );
-        followUpTaskId = newTaskRows[0]?.id ?? null;
-
-        if (followUpTaskId) {
-          await db.query(
-            'UPDATE emergency_result_costs SET follow_up_task_id = $1, follow_up_priority = $2, follow_up_expected_date = $3 WHERE id = $4',
-            [followUpTaskId, followUpPriority ?? 'High', followUpExpectedDate ?? null, costsId],
-          );
-        }
       }
 
       let nextPeriodicTask: unknown = null;
@@ -1535,6 +1696,7 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
         if (finalDecision === 'performed') {
           nextPeriodicTask = await generateNextPeriodicMaintenanceTask(db, taskId, recordedBy);
         } else {
+          await clearPeriodicCommitmentStatus(db, taskId);
           nextPeriodicTask = {
             createdTaskId: null,
             skippedReason: 'periodic_result_requires_followup',
@@ -1557,6 +1719,26 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
         derivedOutcome = await computeDerivedOutcome(taskId, db);
       }
 
+      if (req.body.operationRestored === true && finalDecision === 'resolved' && !directWorkshopRetrievalResult
+          && visitTaskId && recordedBy && meta.installedDeviceId && meta.taskType === 'emergency_maintenance'
+          && (!isNewPath || derivedOutcome?.outcome === 'fully_resolved')) {
+        await confirmRestoredOperation(db, taskId, visitTaskId, meta.installedDeviceId, recordedBy);
+      }
+
+      // D2: the attempt journal, with what this save created that the task state does not show.
+      const createdId = (v: unknown) => (Number.isInteger(Number(v)) && Number(v) > 0 ? [Number(v)] : []);
+      await writeMaintenanceJournal(db, {
+        ...attemptOf(req),
+        created: {
+          followUpTaskIds: createdId(followUpTaskId),
+          nextPeriodicTaskIds: [
+            ...createdId((nextPeriodicTask as any)?.createdTaskId),
+            ...createdId((supersededPeriodicTask as any)?.nextPeriodicTask?.createdTaskId),
+          ],
+          supersededPeriodicTaskIds: createdId((supersededPeriodicTask as any)?.supersededTaskId),
+          workshopRetrievals: directWorkshopRetrievalResult ? [directWorkshopRetrievalResult] : [],
+        },
+      });
       await db.query('COMMIT');
 
       // Auto-complete the visit when all linked visit_tasks have results.
@@ -1656,7 +1838,7 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result')
  *       500:
  *         description: Server error
  */
-router.put('/:taskId/parts', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.put('/:taskId/parts', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
     const { parts } = req.body ?? {};
@@ -1669,6 +1851,7 @@ router.put('/:taskId/parts', requirePermission('marketing_visits.update_result')
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      await ensureMaintenanceSnapshot(db, attemptOf(req));
       const { rows: lockedRows } = await db.query<{ id: number }>(
         `SELECT id FROM emergency_result_parts
           WHERE open_task_id = $1 AND visit_task_id IS NOT NULL AND visit_task_id <> $2`,
@@ -1762,6 +1945,7 @@ router.put('/:taskId/parts', requirePermission('marketing_visits.update_result')
         }
       }
 
+      await writeMaintenanceJournal(db, attemptOf(req));
       await db.query('COMMIT');
       res.json(await listTaskParts(pool, taskId));
     } catch (err) {
@@ -1865,6 +2049,7 @@ router.get('/device/:contractId/history', requirePermission(...MAINTENANCE_RESUL
          LEFT JOIN open_tasks ot ON ot.id = dts.open_task_id
          LEFT JOIN emergency_tickets et ON et.open_task_id = dts.open_task_id
         WHERE dts.contract_id = $1
+          AND dts.voided_at IS NULL -- DEC-023 D5: readings of reverted results
         ORDER BY dts.created_at DESC`,
       [req.params.contractId],
     );
@@ -1976,7 +2161,7 @@ router.get('/:taskId/payment-entries', requirePermission(...MAINTENANCE_RESULT_R
  *       500:
  *         description: Server error
  */
-router.put('/:taskId/payment-entries', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.put('/:taskId/payment-entries', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
     const meta = await getTaskMeta(taskId);
@@ -1989,16 +2174,26 @@ router.put('/:taskId/payment-entries', requirePermission('marketing_visits.updat
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      await ensureMaintenanceSnapshot(db, attemptOf(req));
       // Only the upfront payments are replaced; installment collections are kept.
       await db.query('DELETE FROM emergency_payment_entries WHERE costs_id = $1 AND installment_id IS NULL', [meta.costsId]);
 
       let totalSyp = 0;
       const saved: any[] = [];
+      // USD cash is priced at the central rate of the day; a typed rate is ignored
+      // (owner decision with migr 495). No central rate -> a USD entry is refused.
+      const central = entries.some((e: any) => e?.currency === 'usd' && e?.method !== 'barter')
+        ? await getRateOn(db, null)
+        : null;
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
         const amtVal = Number(e.amountValue) || 0;
-        const rate   = Number(e.exchangeRate) || 1;
-        const amtSyp = e.currency === 'usd' ? amtVal * rate : amtVal;
+        const isUsd  = e.currency === 'usd' && e.method !== 'barter';
+        if (isUsd && !central) {
+          throw new FxRateMissingError('لا يوجد سعر صرف مركزي معتمد اليوم — لا يمكن تسجيل دفعة بالدولار. الدفعات بالليرة غير متأثرة.');
+        }
+        const rate   = isUsd ? central!.rate : (Number(e.exchangeRate) || 1);
+        const amtSyp = isUsd ? Math.round(amtVal * rate) : (e.currency === 'usd' ? amtVal * rate : amtVal);
         totalSyp += amtSyp;
         const { rows } = await db.query(
           `INSERT INTO emergency_payment_entries
@@ -2021,11 +2216,15 @@ router.put('/:taskId/payment-entries', requirePermission('marketing_visits.updat
         kind: 'payment', cumulativeSyp: totalSyp,
         recordedBy: (req.authContext as any)?.userId ?? null,
       });
+      await writeMaintenanceJournal(db, attemptOf(req));
       await db.query('COMMIT');
       res.json({ entries: saved, totalSyp });
     } catch (err) { await db.query('ROLLBACK'); throw err; }
     finally { db.release(); }
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err: any) {
+    if (err instanceof FxRateMissingError) return res.status(err.status).json({ error: err.message, code: err.code });
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ── GET /:taskId/installments ─────────────────────────────────────────────────
@@ -2082,21 +2281,26 @@ router.get('/:taskId/installments', requirePermission(...MAINTENANCE_RESULT_READ
     const { rows: costsRow } = await pool.query(
       `SELECT has_first_payment AS "hasFirstPayment",
               installments_count AS "installmentsCount",
-              installments_confirmed AS "installmentsConfirmed"
+              installments_confirmed AS "installmentsConfirmed",
+              usd_rate_snapshot::float AS "usdRateSnapshot"
          FROM emergency_result_costs WHERE id = $1`, [meta.costsId],
     );
     const { rows } = await pool.query(
       `SELECT id, installment_number AS "installmentNumber",
               due_date AS "dueDate", amount_syp AS "amountSyp",
               status, confirmed,
-              paid_amount AS "paidAmount", remaining_balance AS "remainingBalance"
+              paid_amount AS "paidAmount", remaining_balance AS "remainingBalance",
+              amount_usd::float AS "amountUsd"
          FROM emergency_installments
         WHERE costs_id = $1
         ORDER BY installment_number`,
       [meta.costsId],
     );
+    // USD link (migr 495): today's due for linked installments.
+    const withUsd = await attachUsdDues(pool, rows, 'id', 'maintenance');
     res.json({
-      installments: rows.map(r => ({ ...r, amountSyp: mapNum(r.amountSyp) })),
+      usdRateSnapshot: costsRow[0]?.usdRateSnapshot ?? null,
+      installments: withUsd.map(r => ({ ...r, amountSyp: mapNum(r.amountSyp) })),
       confirmed:       costsRow[0]?.installmentsConfirmed ?? false,
       hasFirstPayment: costsRow[0]?.hasFirstPayment ?? false,
       installmentsCount: costsRow[0]?.installmentsCount ?? null,
@@ -2151,7 +2355,7 @@ router.get('/:taskId/installments', requirePermission(...MAINTENANCE_RESULT_READ
  *       500:
  *         description: Server error
  */
-router.put('/:taskId/installments', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.put('/:taskId/installments', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
     const meta = await getTaskMeta(taskId);
@@ -2164,6 +2368,7 @@ router.put('/:taskId/installments', requirePermission('marketing_visits.update_r
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      await ensureMaintenanceSnapshot(db, attemptOf(req));
       // Delete unconfirmed installments only (keep confirmed/paid)
       await db.query(
         `DELETE FROM emergency_installments WHERE costs_id = $1 AND confirmed = FALSE`,
@@ -2184,6 +2389,7 @@ router.put('/:taskId/installments', requirePermission('marketing_visits.update_r
           WHERE id = $3`,
         [!!hasFirstPayment, installmentsCount ?? installments.length, meta.costsId],
       );
+      await writeMaintenanceJournal(db, attemptOf(req));
       await db.query('COMMIT');
       res.json({ saved: installments.length });
     } catch (err) { await db.query('ROLLBACK'); throw err; }
@@ -2223,7 +2429,7 @@ router.put('/:taskId/installments', requirePermission('marketing_visits.update_r
  *       500:
  *         description: Server error
  */
-router.post('/:taskId/installments/confirm', requirePermission('marketing_visits.update_result'), requireVisitResultContext, async (req, res) => {
+router.post('/:taskId/installments/confirm', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
     const meta = await getTaskMeta(taskId);
@@ -2263,6 +2469,7 @@ router.post('/:taskId/installments/confirm', requirePermission('marketing_visits
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      await ensureMaintenanceSnapshot(db, attemptOf(req));
       // The plan becomes a receivable: each installment is its own balance (collected
       // later through installment_collection tasks) and its own ledger charge at its
       // due date. Replaces the old unread `dues` rows.
@@ -2276,6 +2483,10 @@ router.post('/:taskId/installments/confirm', requirePermission('marketing_visits
         `UPDATE emergency_result_costs SET installments_confirmed = TRUE WHERE id = $1`,
         [meta.costsId],
       );
+      // USD link (migr 495): the deferred installments are fixed in USD at the
+      // central rate of today (server-side). No rate in effect -> refused.
+      // Global switch off (migr 497) -> the schedule stays plain SYP.
+      await snapshotMaintenanceUsdRate(db, Number(meta.costsId), instRows.map((r: any) => Number(r.id)));
       const recordedBy = (req.authContext as any)?.userId ?? null;
       await recordMaintenanceInstallmentCharges(db, { taskId, taskType: meta.taskType, installmentIds: instRows.map((r: any) => Number(r.id)), recordedBy });
       // Upfront part = cumulative cost − every installment charge (booked just above).
@@ -2288,11 +2499,15 @@ router.post('/:taskId/installments/confirm', requirePermission('marketing_visits
       const collection = await createInstallmentCollectionTasksForMaintenance(
         db, instRows.map((r: any) => Number(r.id)), recordedBy,
       );
+      await writeMaintenanceJournal(db, attemptOf(req));
       await db.query('COMMIT');
       res.json({ confirmed: true, installmentsConfirmed: instRows.length, collectionTaskIds: collection.created });
     } catch (err) { await db.query('ROLLBACK'); throw err; }
     finally { db.release(); }
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
+  } catch (err: any) {
+    if (err instanceof FxRateMissingError) return res.status(err.status).json({ error: err.message, code: err.code });
+    res.status(500).json({ error: err.message });
+  }
 });
 
 export default router;

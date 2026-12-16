@@ -3,6 +3,13 @@ import { v4 as uuidv4 } from 'uuid';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
+import { hasCrossBranchReach, isFollowUpOutcomeCode, normaliseOutcomeCode } from '@golden-crm/shared';
+import {
+  CallOutcomeError,
+  resolveCommunication,
+  resolveFollowUpReason,
+} from '../services/telemarketingCallOutcome.js';
+import { resolveRefusalReason, TaskRefusalError } from '../services/telemarketingRefusal.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -28,13 +35,51 @@ function getCallerId(req: any): number | null {
   return Number.isInteger(userId) && userId > 0 ? userId : null;
 }
 
+// The acting branch decides; the legacy hr_users.branch_id is consulted only
+// when there is no auth context at all. Falling back to it whenever the acting
+// branch was empty pinned a cross-branch user on "all branches" to their home
+// branch (history filtered to it, new calls logged under it).
 function getBranchId(req: any): number | null {
-  const branchId = req.authContext?.actingBranchId ?? req.user?.branchId;
+  const branchId = req.authContext ? req.authContext.actingBranchId : req.user?.branchId;
   return Number.isInteger(branchId) && branchId > 0 ? branchId : null;
 }
 
 function isSuperAdmin(req: any): boolean {
   return req.authContext?.isSuperAdmin === true || req.user?.isSuperAdmin === true;
+}
+
+/**
+ * The reason a call outcome requires (2026-12-14, all recording paths): a
+ * follow-up needs a customer_followup_reasons item, «غير مهتم» a
+ * not_interested_reasons item («أخرى» with a note). On this route the reason is
+ * recorded on the call only; it never touches tasks.
+ */
+async function resolveOutcomeReasons(
+  outcome: string,
+  body: any,
+): Promise<{
+  followUp: { id: number; label: string } | null;
+  refusal: { id: number; label: string } | null;
+}> {
+  if (isFollowUpOutcomeCode(outcome)) {
+    return { followUp: await resolveFollowUpReason(pool, body?.followUpReasonId), refusal: null };
+  }
+  if (normaliseOutcomeCode(outcome) === 'not_interested') {
+    return {
+      followUp: null,
+      refusal: await resolveRefusalReason(pool, body?.refusalReasonId, body?.refusalReasonNote),
+    };
+  }
+  return { followUp: null, refusal: null };
+}
+
+/** 400 for a missing / invalid reason or channel; anything else is rethrown. */
+function sendReasonError(res: any, err: unknown): boolean {
+  if (err instanceof CallOutcomeError || err instanceof TaskRefusalError) {
+    res.status(err.status).json({ error: err.message, code: err.code });
+    return true;
+  }
+  return false;
 }
 
 // ── GET /api/customers/:customerId/calls ─────────────────────────────────────
@@ -163,6 +208,10 @@ router.get(
     if (!superAdmin && branchId != null) {
       params.push(branchId);
       filters.push(`(ccl.branch_id = $${params.length} OR ccl.branch_id IS NULL)`);
+    } else if (!superAdmin && req.authContext && !hasCrossBranchReach(false, req.authContext.grants)) {
+      // "All your branches" for a multi-branch user: their assignments, not every branch.
+      params.push(req.authContext.allowedBranchIds);
+      filters.push(`(ccl.branch_id = ANY($${params.length}::int[]) OR ccl.branch_id IS NULL)`);
     }
 
     if (contactIdFilter) {
@@ -192,13 +241,17 @@ router.get(
         ccl.answered_by            AS "answeredBy",
         ccl.communication_channel  AS "communicationChannel",
         ccl.status,
+        ccl.refusal_reason_label   AS "refusalReasonLabel",
+        ccl.followup_reason_label  AS "followUpReasonLabel",
         ccl.created_at             AS "createdAt",
         COALESCE(hu.name, 'مجهول') AS "callerName",
         COALESCE(
           (SELECT json_agg(jsonb_build_object(
-                   'taskId',      ot.id,
-                   'taskType',    ot.task_type,
-                   'arabicLabel', COALESCE(ttc.arabic_label, ot.task_type)
+                   'taskId',               ot.id,
+                   'taskType',             ot.task_type,
+                   'arabicLabel',          COALESCE(ttc.arabic_label, ot.task_type),
+                   'refusalEffect',        ctl.refusal_effect,
+                   'refusalDeferredUntil', ctl.refusal_deferred_until::text
                  ) ORDER BY ot.id)
              FROM call_task_links ctl
              JOIN open_tasks ot ON ot.id = ctl.task_id
@@ -445,6 +498,19 @@ router.post(
       return res.status(400).json({ error: 'حقل النتيجة (outcome) مطلوب' });
     }
 
+    let reasons: Awaited<ReturnType<typeof resolveOutcomeReasons>>;
+    let channel: string | null = null;
+    try {
+      reasons = await resolveOutcomeReasons(outcome, req.body);
+      // DEC-034 D4: a channel, when sent, must be from the fixed list.
+      if (communicationChannel != null && communicationChannel !== '') {
+        channel = resolveCommunication(communicationChannel).channel;
+      }
+    } catch (err) {
+      if (sendReasonError(res, err)) return;
+      throw err;
+    }
+
     const callerId = getCallerId(req);
     const branchId = getBranchId(req);
     const superAdmin = isSuperAdmin(req);
@@ -466,12 +532,16 @@ router.post(
         id, customer_id, contact_id, contact_number, contact_label,
         caller_id, caller_role, call_date, outcome, source_type, source_id,
         notes, branch_id, action_log,
-        answered_by, communication_channel, status
+        answered_by, communication_channel, status,
+        followup_reason_id, followup_reason_label,
+        refusal_reason_id, refusal_reason_label
       ) VALUES (
         $1, $2, $3, $4, $5,
         $6, $7, ${CALL_DATE_SQL}, $9, $10, $11,
         $12, $13, $14,
-        $15, $16, $17
+        $15, $16, $17,
+        $18, $19,
+        $20, $21
       )
       RETURNING
         id,
@@ -509,8 +579,12 @@ router.post(
         branchId,
         actionLog ? JSON.stringify(actionLog) : '{}',
         answeredBy ?? null,
-        communicationChannel ?? null,
+        channel,
         status,
+        reasons.followUp?.id ?? null,
+        reasons.followUp?.label ?? null,
+        reasons.refusal?.id ?? null,
+        reasons.refusal?.label ?? null,
       ],
     );
 
@@ -699,8 +773,27 @@ router.patch(
     const params: any[] = [];
 
     if (outcome !== undefined) {
+      if (!outcome || typeof outcome !== 'string') {
+        return res.status(400).json({ error: 'حقل النتيجة (outcome) مطلوب' });
+      }
+      let reasons: Awaited<ReturnType<typeof resolveOutcomeReasons>>;
+      try {
+        reasons = await resolveOutcomeReasons(outcome, req.body);
+      } catch (err) {
+        if (sendReasonError(res, err)) return;
+        throw err;
+      }
       params.push(outcome);
       updates.push(`outcome = $${params.length}`);
+      for (const [column, value] of [
+        ['followup_reason_id', reasons.followUp?.id ?? null],
+        ['followup_reason_label', reasons.followUp?.label ?? null],
+        ['refusal_reason_id', reasons.refusal?.id ?? null],
+        ['refusal_reason_label', reasons.refusal?.label ?? null],
+      ] as const) {
+        params.push(value);
+        updates.push(`${column} = $${params.length}`);
+      }
     }
     if (notes !== undefined) {
       params.push(notes);
@@ -1009,7 +1102,7 @@ router.get(
             NULL::jsonb AS discount_info,
             NULL::text AS notes
           FROM visit_task_emergency_parts_used vtepu
-          JOIN visit_task_results vtr ON vtr.id = vtepu.visit_task_result_id
+          JOIN visit_task_results vtr ON vtr.id = vtepu.visit_task_result_id AND vtr.reverted_at IS NULL
           JOIN visit_tasks vt ON vt.id = vtr.visit_task_id
           LEFT JOIN emergency_result_parts erp
             ON erp.open_task_id = vt.source_open_task_id
@@ -1165,7 +1258,7 @@ router.get(
           JOIN open_tasks ot ON ot.id = erp.open_task_id
           JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
           JOIN field_visits fv ON fv.id = vt.field_visit_id
-          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id
+          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
           LEFT JOIN contracts c ON c.id = ot.contract_id
           WHERE fv.client_id = $1
             AND erp.placement_state = 'customer_stock'

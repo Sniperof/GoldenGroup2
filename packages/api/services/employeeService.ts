@@ -5,6 +5,8 @@ import { clearPermissionCache } from '../middleware/permission.js';
 import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment } from './roleAssignmentGuard.js';
 import { setExclusiveBranchAssignment, applyExclusiveBranchAssignmentTx } from './userBranchAssignmentService.js';
 import { personalOwnershipPredicate } from './customerOwnership.js';
+import { findUpcomingSchedulePlacements, scheduledTransferMessage } from './employeeScheduleGuard.js';
+import { todayInDamascus } from './planningPastDayLock.js';
 import {
   EMPLOYEE_USERNAME_CONFLICT_MESSAGE,
   isEmployeeUsernameConflict,
@@ -959,6 +961,21 @@ export async function transferEmployeeBranch(input: {
   const movedAccountIds: number[] = [];
   try {
     await client.query('BEGIN');
+
+    // A team's branch is its lead's branch: moving someone still in a team of
+    // today or a later day would move that team, or leave a member of another
+    // branch inside it. The row lock pairs with the schedule save, which reads
+    // its members FOR SHARE: either the save sees the new branch and refuses
+    // the member, or this check sees the saved team.
+    await client.query('SELECT id FROM employees WHERE id = $1 FOR UPDATE', [input.employeeId]);
+    const placements = await findUpcomingSchedulePlacements(client, input.employeeId, todayInDamascus());
+    if (placements.length > 0) {
+      throw createServiceError(409, {
+        error: scheduledTransferMessage(placements),
+        code: 'EMPLOYEE_IN_SCHEDULE',
+        placements,
+      });
+    }
 
     await client.query(
       'UPDATE employees SET branch_id = $1, branch = $2 WHERE id = $3',

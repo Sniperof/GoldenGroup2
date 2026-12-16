@@ -8,7 +8,7 @@ import { api } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import Select from '../../components/ui/Select';
 import PageHeader from '../../components/ui/PageHeader';
-import {
+import { labelOf,
   TASK_SCHEDULING_PATTERN_LABELS,
   TASK_SCHEDULING_PATTERN_DESCRIPTIONS,
   TASK_WINDOW_BASIS_LABELS,
@@ -238,10 +238,10 @@ export default function TaskTypes() {
                         >
                           <td className="p-3">
                             <div className="font-bold text-slate-900">{config.arabicLabel}</div>
-                            <div className="text-xs text-slate-400 font-mono">{config.taskType}</div>
+                            
                           </td>
                           <td className="p-3 text-slate-600">
-                            {FAMILY_LABELS[config.taskFamily] || config.taskFamily}
+                            {labelOf(FAMILY_LABELS, config.taskFamily)}
                           </td>
                           <td className="p-3 text-slate-600 text-xs">
                             {TASK_WINDOW_BASIS_LABELS[config.windowBasis]}

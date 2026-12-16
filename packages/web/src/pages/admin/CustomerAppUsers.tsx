@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { Smartphone, Loader2, RefreshCw } from 'lucide-react';
-import { APP_ACCOUNT_SOURCES, type AppAccountListRow, type AppAccountListResult } from '@golden-crm/shared';
+import { labelOf, APP_ACCOUNT_SOURCES, type AppAccountListRow, type AppAccountListResult } from '@golden-crm/shared';
 import { api } from '../../lib/api';
 import { usePermissions } from '../../hooks/usePermissions';
 import PageHeader from '../../components/ui/PageHeader';
@@ -51,7 +51,7 @@ export default function CustomerAppUsers() {
 
   if (!canView) return <Navigate to="/" replace />;
 
-  const sourceLabel = (source: string) => APP_ACCOUNT_SOURCES[source as keyof typeof APP_ACCOUNT_SOURCES] ?? source;
+  const sourceLabel = (source: string) => labelOf(APP_ACCOUNT_SOURCES, source);
   const columns: ColumnDef<AppAccountListRow>[] = [
     { key: 'clientName', label: 'الزبون', sortable: true, render: row => canViewClient
       ? <Link to={`/clients/${row.clientId}`} className="font-semibold text-sky-700 hover:underline">{row.clientName}</Link>

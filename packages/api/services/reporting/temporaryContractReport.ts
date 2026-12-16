@@ -106,7 +106,7 @@ const SALE_VISIT_LATERAL_SQL = `
        AND visit.id = COALESCE(contract.source_visit_id, (
          SELECT demo_task.field_visit_id
            FROM visit_task_device_demo_results demo
-           JOIN visit_task_results demo_result ON demo_result.id = demo.visit_task_result_id
+           JOIN visit_task_results demo_result ON demo_result.id = demo.visit_task_result_id AND demo_result.reverted_at IS NULL
            JOIN visit_tasks demo_task ON demo_task.id = demo_result.visit_task_id
           WHERE NULLIF(BTRIM(contract.sale_reference_number), '') IS NOT NULL
             AND demo.sale_reference_number = contract.sale_reference_number
@@ -120,7 +120,7 @@ const INSTALLATION_LATERAL_SQL = `
       FROM open_tasks installation_task
       JOIN visit_tasks installation_visit_task ON installation_visit_task.source_open_task_id = installation_task.id
       JOIN field_visits visit ON visit.id = installation_visit_task.field_visit_id
-      JOIN visit_task_results installation_result ON installation_result.visit_task_id = installation_visit_task.id
+      JOIN visit_task_results installation_result ON installation_result.visit_task_id = installation_visit_task.id AND installation_result.reverted_at IS NULL
       LEFT JOIN employees technician ON technician.id = ${VISIT_TECHNICIAN_ID_SQL}
       LEFT JOIN employees supervisor ON supervisor.id = ${VISIT_SUPERVISOR_ID_SQL}
      WHERE installation_task.contract_id = contract.id

@@ -35,6 +35,7 @@ const DEFAULT_PERIODIC_SETTINGS = {
     periodic_default_interval_months: '6',
     periodic_attach_warning_days: '14',
     periodic_attach_allowed_statuses: '["open","assigned","in_scheduling","scheduled","waiting_execution"]',
+    periodic_commitment_grace_days: '30',
 };
 const DEFAULT_NAME_NOMINATION_SETTINGS = {
     name_nomination_max_names_per_request: '50',
@@ -76,6 +77,19 @@ export default function SystemSettings() {
     const [savedVisitJobInterval, setSavedVisitJobInterval] = useState('15');
     const [visitJobSaving, setVisitJobSaving] = useState(false);
     const [visitJobMsg, setVisitJobMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+    const [fxRoundingUnit, setFxRoundingUnit] = useState('1000');
+    const [savedFxRoundingUnit, setSavedFxRoundingUnit] = useState('1000');
+    const [fxRoundingSaving, setFxRoundingSaving] = useState(false);
+    const [fxRoundingMsg, setFxRoundingMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+    const [editWindowHours, setEditWindowHours] = useState('48');
+    const [savedEditWindowHours, setSavedEditWindowHours] = useState('48');
+    const [editWindowSaving, setEditWindowSaving] = useState(false);
+    const [editWindowMsg, setEditWindowMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+    // Global USD-link switch for new installment schedules (migr 497).
+    const [usdLinkEnabled, setUsdLinkEnabled] = useState(true);
+    const [savedUsdLinkEnabled, setSavedUsdLinkEnabled] = useState(true);
+    const [usdLinkSaving, setUsdLinkSaving] = useState(false);
+    const [usdLinkMsg, setUsdLinkMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
     const [webLoginSlots, setWebLoginSlots] = useState<TeamSlot[]>([]);
     const [savedWebLoginSlots, setSavedWebLoginSlots] = useState<TeamSlot[]>([]);
     const [webLoginSaving, setWebLoginSaving] = useState(false);
@@ -106,6 +120,15 @@ export default function SystemSettings() {
                 const visitInterval = res.settings.find((s) => s.key === 'visit_escalation_job_interval_minutes')?.value ?? '15';
                 setVisitJobInterval(visitInterval);
                 setSavedVisitJobInterval(visitInterval);
+                const fxUnit = res.settings.find((s) => s.key === 'fx_collection_rounding_unit')?.value ?? '1000';
+                setFxRoundingUnit(fxUnit);
+                setSavedFxRoundingUnit(fxUnit);
+                const windowHours = res.settings.find((s) => s.key === 'task_result_edit_window_hours')?.value ?? '48';
+                setEditWindowHours(windowHours);
+                setSavedEditWindowHours(windowHours);
+                const usdLink = (res.settings.find((s) => s.key === 'fx_installments_usd_link_enabled')?.value ?? 'true') !== 'false';
+                setUsdLinkEnabled(usdLink);
+                setSavedUsdLinkEnabled(usdLink);
                 const allowedWebSlots = parseTeamSlots(
                     res.settings.find((s) => s.key === 'web_login_allowed_team_slots')?.value ?? '',
                 );
@@ -197,6 +220,52 @@ export default function SystemSettings() {
             setVisitJobMsg({ type: 'err', text: err?.message ?? 'فشل حفظ فترة الفحص.' });
         } finally {
             setVisitJobSaving(false);
+        }
+    };
+
+    const saveFxRoundingUnit = async () => {
+        setFxRoundingSaving(true);
+        setFxRoundingMsg(null);
+        try {
+            const res = await api.systemSettings.update('fx_collection_rounding_unit', Number(fxRoundingUnit));
+            setFxRoundingUnit(res.value);
+            setSavedFxRoundingUnit(res.value);
+            setFxRoundingMsg({ type: 'ok', text: 'تم الحفظ. يُطبَّق على التحصيلات خلال دقيقة.' });
+        } catch (err: any) {
+            setFxRoundingMsg({ type: 'err', text: err?.message ?? 'فشل الحفظ.' });
+        } finally {
+            setFxRoundingSaving(false);
+        }
+    };
+
+    const saveEditWindowHours = async () => {
+        setEditWindowSaving(true);
+        setEditWindowMsg(null);
+        try {
+            const res = await api.systemSettings.update('task_result_edit_window_hours', Number(editWindowHours));
+            setEditWindowHours(res.value);
+            setSavedEditWindowHours(res.value);
+            setEditWindowMsg({ type: 'ok', text: 'تم الحفظ. يُطبَّق على النتائج التي لم تنتهِ مهلتها بعد.' });
+        } catch (err: any) {
+            setEditWindowMsg({ type: 'err', text: err?.message ?? 'فشل الحفظ.' });
+        } finally {
+            setEditWindowSaving(false);
+        }
+    };
+
+    const saveUsdLinkEnabled = async () => {
+        setUsdLinkSaving(true);
+        setUsdLinkMsg(null);
+        try {
+            const res = await api.systemSettings.update('fx_installments_usd_link_enabled', usdLinkEnabled);
+            const v = res.value !== 'false';
+            setUsdLinkEnabled(v);
+            setSavedUsdLinkEnabled(v);
+            setUsdLinkMsg({ type: 'ok', text: 'تم الحفظ. يُطبَّق على الجداول التي تُؤكَّد من الآن (خلال دقيقة).' });
+        } catch (err: any) {
+            setUsdLinkMsg({ type: 'err', text: err?.message ?? 'فشل الحفظ.' });
+        } finally {
+            setUsdLinkSaving(false);
         }
     };
 
@@ -417,6 +486,94 @@ export default function SystemSettings() {
                     </div>
                 </motion.div>
 
+                {/* USD-linked installments (migr 493): rounding of the SYP due at collection */}
+                <motion.div
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm"
+                >
+                    <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center gap-3">
+                        <Clock className="w-5 h-5 text-blue-600" />
+                        <h2 className="text-lg font-bold text-slate-800">الأقساط المربوطة بالدولار</h2>
+                    </div>
+                    <div className="p-6 border-b border-slate-100">
+                        <div className="flex items-start justify-between gap-4 flex-wrap">
+                            <div className="flex-1 min-w-[240px]">
+                                <label htmlFor="usd-link-switch" className="text-sm font-bold text-slate-700">ربط جداول الأقساط الجديدة بالدولار</label>
+                                <p className="text-xs text-slate-500 leading-relaxed mt-1">
+                                    يشمل أقساط العقود وأقساط الصيانة. عند التشغيل يُثبَّت كل جدول جديد بالدولار لحظة تأكيده. عند الإيقاف تُثبَّت الجداول الجديدة بالليرة السورية فقط ولا تحتاج سعر صرف. الجداول المؤكدة سابقاً تبقى كما هي في الحالتين.
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-3">
+                                <input id="usd-link-switch" type="checkbox" checked={usdLinkEnabled}
+                                    disabled={!canManageSettings || usdLinkSaving}
+                                    onChange={(e) => setUsdLinkEnabled(e.target.checked)}
+                                    className="h-5 w-5 rounded border-slate-300 text-blue-600 focus:ring-blue-200" />
+                                <Button variant="secondary" icon={Save} onClick={saveUsdLinkEnabled}
+                                    loading={usdLinkSaving}
+                                    disabled={!canManageSettings || usdLinkEnabled === savedUsdLinkEnabled}>
+                                    حفظ
+                                </Button>
+                            </div>
+                        </div>
+                        {usdLinkMsg && (
+                            <p className={`text-xs font-bold mt-3 ${usdLinkMsg.type === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>
+                                {usdLinkMsg.text}
+                            </p>
+                        )}
+                    </div>
+                    <div className="p-6">
+                        <h3 className="text-sm font-bold text-slate-700 mb-2">تقريب التحصيل</h3>
+                        <p className="text-xs text-slate-500 leading-relaxed mb-5">
+                            المستحق اليوم = المتبقي بالدولار × سعر صرف يوم الدفع، مقرّباً لأقرب مضاعف لهذه القيمة بالليرة. القيمة صفر تعني التقريب لأقرب ليرة. سعر الصرف نفسه يُدار من صفحة «سعر الصرف».
+                        </p>
+                        <div className="flex items-end gap-3 flex-wrap">
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 mb-1.5">وحدة التقريب (ل.س)</label>
+                                <input type="number" min={0} value={fxRoundingUnit}
+                                    onChange={(e) => setFxRoundingUnit(e.target.value)}
+                                    disabled={!canManageSettings || fxRoundingSaving}
+                                    className="w-32 px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50 disabled:text-slate-400" />
+                            </div>
+                            <Button variant="secondary" icon={Save} onClick={saveFxRoundingUnit}
+                                loading={fxRoundingSaving}
+                                disabled={!canManageSettings || fxRoundingUnit === '' || fxRoundingUnit === savedFxRoundingUnit}>
+                                حفظ
+                            </Button>
+                        </div>
+                        {fxRoundingMsg && (
+                            <p className={`text-xs font-bold mt-3 ${fxRoundingMsg.type === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>
+                                {fxRoundingMsg.text}
+                            </p>
+                        )}
+                    </div>
+                    <div className="p-6 border-t border-slate-100">
+                        <h3 className="text-sm font-bold text-slate-700 mb-2">مهلة تصحيح نتيجة المهمة</h3>
+                        <p className="text-xs text-slate-500 leading-relaxed mb-5">
+                            المدة المسموحة لتصحيح نتيجة مسجّلة أو التراجع عنها. تبدأ من أول اكتمال للزيارة، أو من لحظة تسجيل النتيجة من المكتب، ولا يجددها التعديل. بعد انتهائها يُمنع التصحيح نهائياً.
+                        </p>
+                        <div className="flex items-end gap-3 flex-wrap">
+                            <div>
+                                <label htmlFor="edit-window-hours" className="block text-xs font-bold text-slate-600 mb-1.5">المهلة (ساعة)</label>
+                                <input id="edit-window-hours" type="number" min={1} value={editWindowHours}
+                                    onChange={(e) => setEditWindowHours(e.target.value)}
+                                    disabled={!canManageSettings || editWindowSaving}
+                                    className="w-32 px-3 py-2 border border-slate-200 rounded-xl text-sm font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50 disabled:text-slate-400" />
+                            </div>
+                            <Button variant="secondary" icon={Save} onClick={saveEditWindowHours}
+                                loading={editWindowSaving}
+                                disabled={!canManageSettings || !(Number(editWindowHours) >= 1) || editWindowHours === savedEditWindowHours}>
+                                حفظ
+                            </Button>
+                        </div>
+                        {editWindowMsg && (
+                            <p className={`text-xs font-bold mt-3 ${editWindowMsg.type === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>
+                                {editWindowMsg.text}
+                            </p>
+                        )}
+                    </div>
+                </motion.div>
+
                 {/* Periodic maintenance operational settings */}
                 <motion.div
                     initial={{ opacity: 0, y: 10 }}
@@ -462,6 +619,7 @@ export default function SystemSettings() {
                             {([
                                 ['periodic_default_interval_months', 'الفترة الافتراضية بالأشهر', 1],
                                 ['periodic_attach_warning_days', 'تنبيه الربط قبل عدد أيام', 0],
+                                ['periodic_commitment_grace_days', 'أيام السماح قبل الاستحقاق وبعده (فترة الالتزام)', 0],
                             ] as const).map(([key, label, min]) => (
                                 <div key={key} className="border border-slate-100 rounded-xl p-4">
                                     <label className="block text-xs font-bold text-slate-600 mb-1.5">{label}</label>

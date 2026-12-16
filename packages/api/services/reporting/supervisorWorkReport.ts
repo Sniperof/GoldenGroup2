@@ -146,7 +146,7 @@ export function buildSupervisorWorkQuery(
              visit.origin_type,
              ${VISIT_SUPERVISOR_ID_SQL} AS supervisor_id
         FROM visit_tasks task
-        JOIN visit_task_results result ON result.visit_task_id = task.id
+        JOIN visit_task_results result ON result.visit_task_id = task.id AND result.reverted_at IS NULL
         JOIN field_visits visit ON visit.id = task.field_visit_id
        WHERE result.closed_at >= ${fromStampSql}
          AND result.closed_at < ${toStampSql}
@@ -259,6 +259,10 @@ export function buildSupervisorWorkQuery(
                                  THEN -payment.amount_syp ELSE payment.amount_syp END), 0)::numeric AS collected
           FROM device_warranty_payments payment
          WHERE payment.received_by_employee_id = row.id
+           AND NOT EXISTS (
+             SELECT 1 FROM visit_task_results r
+              WHERE r.id = payment.visit_task_result_id AND r.execution_channel = 'office'
+           )
            AND payment.received_at >= ${fromStampSql}
            AND payment.received_at < ${toStampSql}
       ) warranty_money ON TRUE
