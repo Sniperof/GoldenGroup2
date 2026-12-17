@@ -76,11 +76,7 @@ test('legacy account request snapshots remain readable with safe defaults', () =
   assert.equal(snapshot.address.mapLocation, null);
 });
 
-test('account creation requires father name and the primary WhatsApp flag before database work', async () => {
-  await assert.rejects(
-    createAccountRequest({ handle: 'verified-handle', form: { ...VALID_FORM, fatherName: '' } }),
-    (error: any) => error?.status === 400,
-  );
+test('account creation requires the primary WhatsApp flag before database work', async () => {
   await assert.rejects(
     createAccountRequest({
       handle: 'verified-handle',

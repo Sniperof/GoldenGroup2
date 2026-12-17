@@ -97,10 +97,10 @@ router.get('/account/status', async (req, res) => {
  *               handle: { type: string, format: uuid, description: From OTP verify (purpose account_creation) }
  *               form:
  *                 type: object
- *                 required: [firstName, fatherName, lastName, primaryMobile, primaryMobileHasWhatsapp, governorate, detailedAddress]
+ *                 required: [firstName, lastName, primaryMobile, primaryMobileHasWhatsapp, governorate, detailedAddress]
  *                 properties:
  *                   firstName: { type: string }
- *                   fatherName: { type: string }
+ *                   fatherName: { type: string, nullable: true, description: Optional; blank or absent is stored as null. }
  *                   lastName: { type: string }
  *                   primaryMobile: { type: string, example: "0912345678" }
  *                   primaryMobileHasWhatsapp: { type: boolean }
