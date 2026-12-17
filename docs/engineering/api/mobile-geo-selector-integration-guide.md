@@ -242,7 +242,7 @@ Content-Type: application/json
 Important rules:
 
 - `primaryMobile` must match the OTP-verified phone.
-- `fatherName` and `primaryMobileHasWhatsapp` are required.
+- `primaryMobileHasWhatsapp` is required. `fatherName` is optional; omit it or send `null` when unknown.
 - If `secondaryMobile` exists, `secondaryMobileHasWhatsapp` must be an explicit Boolean.
 - Submit `null` for an absent lower geo level; do not submit an empty string or an area name.
 - Store the successful response snapshot locally. It contains normalized phone numbers, resolved address names, `publicRefNumber`, and the pending status needed by the pending-account screen.
