@@ -61,8 +61,11 @@ test('bulk ownership rebuilds the table filter result and only adds owners to cl
 });
 
 test('network output removes duplicate rows produced by legacy sheet joins', () => {
+  // The query lives in lib/outgoingNetwork.ts, shared with the card's exact count.
   const networkRoute = source.slice(source.indexOf("router.get('/:id/network'"), source.indexOf("router.post('/',"));
-  assert.match(networkRoute, /SELECT DISTINCT\s+sheet_id,/);
+  assert.match(networkRoute, /\$\{outgoingNetworkSql\}/);
+  const networkSql = readFileSync(new URL('../lib/outgoingNetwork.ts', import.meta.url), 'utf8');
+  assert.match(networkSql, /SELECT DISTINCT\s+sheet_id,/);
 });
 
 test('personal primary referrer enforcement preserves additional historical referrers', () => {

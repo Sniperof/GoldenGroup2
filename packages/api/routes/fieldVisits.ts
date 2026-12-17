@@ -1,5 +1,6 @@
 import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
 import {inspectMaintenance,isMaintenance,MaintenanceReversalError} from '../services/maintenanceReversal.js';
+import { buildClientSnapshot, canReadServiceCard } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -1862,6 +1863,14 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
     const fv = fvRows[0];
+  if (req.query.view === 'client-card') {
+    if (!await canReadServiceCard(pool, authContext, 'visit', visitId, Number(fv.client_id), fv.branch_id)) {
+      return res.sendStatus(403);
+    }
+    const snapshot = await buildClientSnapshot(pool, Number(fv.client_id), true);
+    if (!snapshot) return res.sendStatus(404);
+    return res.set('Cache-Control', 'no-store').json({ snapshot });
+  }
 
     const [tasksRes, geoRes, sourceRes, stationRes, sheetRes, surveyRes, clientGeoRes, ownershipRes] = await Promise.all([
       // Tasks: arabic label + location basis + general result + linked contract.

@@ -1,3 +1,4 @@
+import { contactPath, type ContactRead } from './contactRead';
 import { confirmDialog } from './dialogs';
 import type {
   ClientReferrer,
@@ -1230,6 +1231,12 @@ export interface ResultReasonInput { reasonId: number; reasonNote: string }
 export interface ResultReasonOption { id: number; value: string; label: string; requiresNote: boolean }
 
 export const api = {
+  contactView: <T>(context: ContactRead, view: 'tabs' | 'tasks' | 'edit', signal?: AbortSignal) =>
+    request<T>(`/telemarketing/task-lists/${encodeURIComponent(context.contactList)}/items/${encodeURIComponent(context.contactItem)}/client-details?view=${view}`, { signal, cache:'no-store' }),
+  clientCard: (path: string, signal: AbortSignal) =>
+    request<{ snapshot: import('../components/ClientSnapshot').ClientSnapshotData }>(
+      path + '?view=client-card', { signal, cache: 'no-store' },
+    ),
   reports: {
     catalog: () => request<{ groups: ReportCatalogGroup[] }>('/reports/catalog'),
     filterOptions: (key: string, params?: Record<string, string | number | null | undefined>) => {
@@ -1577,7 +1584,7 @@ export const api = {
     },
     getOwnership: (id: number) => request<ClientOwnershipView>(`/clients/${id}/ownership`),
     getActivity: (id: number) => request<ClientActivityEntry[]>(`/clients/${id}/activity`),
-    getLifecycle: (id: number) => request<ClientLifecycleResponse>(`/clients/${id}/lifecycle`),
+    getLifecycle: (id: number, context?: ContactRead) => request<ClientLifecycleResponse>(contactPath(`/clients/${id}/lifecycle`, context)),
     applyOwnershipOperation: (id: number, operation: ClientOwnershipOperation) =>
       request<ClientOwnershipView>(`/clients/${id}/ownership/operations`, {
         method: 'POST',
@@ -1589,6 +1596,7 @@ export const api = {
     getAccountStatement: (
       id: number,
       params?: { from?: string; to?: string; types?: string; view?: 'due' | 'total' },
+      context?: ContactRead,
     ) => {
       const query = new URLSearchParams();
       if (params?.view === 'total') query.set('view', 'total');
@@ -1596,7 +1604,7 @@ export const api = {
       if (params?.to) query.set('to', params.to);
       if (params?.types) query.set('types', params.types);
       const suffix = query.size > 0 ? `?${query.toString()}` : '';
-      return request<AccountStatementResponse>(`/clients/${id}/account-statement${suffix}`);
+      return request<AccountStatementResponse>(contactPath(`/clients/${id}/account-statement${suffix}`, context));
     },
     smartMatch: (data: { phone?: string; mobile?: string; name?: string; branchId?: number }) =>
       request<any>('/clients/smart-match', { method: 'POST', body: JSON.stringify(data) }),
@@ -1615,8 +1623,8 @@ export const api = {
       }),
   },
   customers: {
-    getPurchaseHistory: (customerId: number) =>
-      request<any>(`/customers/${customerId}/purchase-history`),
+    getPurchaseHistory: (customerId: number, context?: ContactRead) =>
+      request<any>(contactPath(`/customers/${customerId}/purchase-history`, context)),
     getPartsStock: (customerId: number) =>
       request<any>(`/customers/${customerId}/parts-stock`),
     // Pre-offers tab — every device-demo pre-offer with its outcome.
@@ -1629,7 +1637,7 @@ export const api = {
       }),
   },
   customerCalls: {
-    list: (customerId: number) => request<any[]>(`/customers/${customerId}/calls`),
+    list: (customerId: number, context?: ContactRead) => request<any[]>(contactPath(`/customers/${customerId}/calls`, context)),
     listByContact: (customerId: number, contactId: string) =>
       request<any[]>(`/customers/${customerId}/calls?contactId=${encodeURIComponent(contactId)}`),
     stats: (customerId: number) => request<any[]>(`/customers/${customerId}/calls/stats`),
@@ -1879,12 +1887,12 @@ export const api = {
     getLifecycle: (id: number) => request<DeviceLifecycleResponse>(`/installed-devices/${id}/lifecycle`),
     updateDetails: (id: number, data: { serialNumber: string; reason: string }) =>
       request<{ ok: true; id: number; serialNumber: string }>(`/installed-devices/${id}/details`, { method: 'PATCH', body: JSON.stringify(data) }),
-    list: (params?: { customerId?: number; branchId?: number; status?: string }) => {
+    list: (params?: { customerId?: number; branchId?: number; status?: string }, context?: ContactRead) => {
       const qs = new URLSearchParams();
       if (params?.customerId) qs.set('customerId', String(params.customerId));
       if (params?.branchId)   qs.set('branchId', String(params.branchId));
       if (params?.status)     qs.set('status', params.status);
-      return request<any[]>(`/installed-devices?${qs}`);
+      return request<any[]>(contactPath(`/installed-devices?${qs}`, context));
     },
     listPaged: (params: PagedInstalledDevicesParams = {}) => {
       const { branchId, ...rest } = params;

@@ -1,3 +1,4 @@
+import { useContactRead } from '../../lib/contactRead';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, FileSearch, ReceiptText } from '../../components/ui/icons';
 import { Link, useNavigate } from 'react-router-dom';
@@ -64,6 +65,7 @@ function StatementSkeleton() {
 }
 
 export function AccountStatementTab({ client }: Props) {
+  const contact = useContactRead();
   const navigate = useNavigate();
   const today = useMemo(() => new Date(), []);
   const [from, setFrom] = useState(() => toInputDate(shiftMonths(today, -6)));
@@ -82,6 +84,7 @@ export function AccountStatementTab({ client }: Props) {
   useEffect(() => {
     let active = true;
     setUncovered(null);
+    if (contact) return;
     api.uncoveredReceivables.summary({ clientId: client.id })
       .then(s => { if (active) setUncovered({ count: s.total.count, amountSyp: s.total.amountSyp }); })
       .catch(() => { /* no permission / not available → no indicator */ });
@@ -94,7 +97,7 @@ export function AccountStatementTab({ client }: Props) {
 
     setLoading(true);
     setError(null);
-    api.clients.getAccountStatement(client.id, { from, to, types: selectedTypes, view: viewMode })
+    api.clients.getAccountStatement(client.id, { from, to, types: selectedTypes, view: viewMode }, contact)
       .then(result => {
         if (active) setData(result);
       })

@@ -1,6 +1,7 @@
 import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
 import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
 import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
+import { buildClientSnapshot, canReadServiceCard } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -3768,6 +3769,14 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذه المهمة' });
     }
 
+  if (req.query.view === 'client-card') {
+    if (!await canReadServiceCard(pool, authContext, 'task', id, Number(taskData.clientId), taskData.branchId)) {
+      return res.sendStatus(403);
+    }
+    const snapshot = await buildClientSnapshot(pool, Number(taskData.clientId), true);
+    if (!snapshot) return res.sendStatus(404);
+    return res.set('Cache-Control', 'no-store').json({ snapshot });
+  }
     // Defensive live-rebuild: if a task is linked to a contract/device but its
     // frozen snapshot is missing (e.g. created by a path that forgot to persist
     // it), build it on read so the "العقد والجهاز" tab is never silently empty.

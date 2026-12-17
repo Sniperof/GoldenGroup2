@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { outgoingNetworkSql } from '../lib/outgoingNetwork.js';
 
 const source = readFileSync(new URL('./clients.ts', import.meta.url), 'utf8');
 const networkRoute = source.slice(
   source.indexOf("router.get('/:id/network'"),
   source.indexOf("router.post('/',"),
-);
+).replace('${outgoingNetworkSql}', () => outgoingNetworkSql);
 const networkTab = readFileSync(
   new URL('../../web/src/pages/clientProfile/NetworkTab.tsx', import.meta.url),
   'utf8',

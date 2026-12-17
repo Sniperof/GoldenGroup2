@@ -1,3 +1,7 @@
+import { contactTaskSql, contactScope, listContactTasks } from '../services/contactTabScope.js';
+import { canEditClient, canViewClient } from '../policies/clientPolicy.js';
+import { loadClientSubject } from '../services/customerOwnership.js';
+import { buildClientSnapshot } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { requirePermission } from '../middleware/permission.js';
@@ -1386,12 +1390,60 @@ router.get(
           return res.status(403).json({ error: 'هذه الجهة خارج نطاق عرض الجهاز المسموح لك' });
         }
       }
+      if (req.query.view === 'tabs' || req.query.view === 'edit' || req.query.view === 'tasks') {
+        const clientId = Number(item.entity_id);
+        const scope = await contactScope(req, res, clientId, ['telemarketing.lists.view','telemarketing.lists.view_device_demo'],
+          { contactList: taskListId, contactItem: itemId });
+        if (!scope) return;
+        if (req.query.view === 'tasks') {
+          if (!scope.can('open_tasks.view')) return res.sendStatus(403);
+          return res.json(await listContactTasks(scope, clientId));
+        }
+        const subject = await loadClientSubject(clientId);
+        const edit = !!subject && canViewClient(req.authContext!, subject).allowed && canEditClient(req.authContext!, subject).allowed;
+        if (req.query.view === 'edit') {
+          if (!edit) return res.sendStatus(403);
+          const result = await pool.query(`${CLIENT_SELECT} WHERE c.id = $1 AND c.deleted_at IS NULL`, [clientId]);
+          if (!result.rows[0]) return res.sendStatus(404);
+          return res.json(mapClientRow(result.rows[0]));
+        }
+        return res.json({
+          edit, calllog: scope.can('clients.call_log.view'),
+          devices: ['clients.devices.view','installed_devices.view','contracts.view_list'].some(scope.can),
+          purchase: scope.can('clients.purchase_history.view'), gifts: scope.can('contract_gifts.view'),
+          account: scope.can('clients.account_statement.view'), openTasks: scope.can('open_tasks.view'),
+          lifecycle: scope.can('clients.lifecycle.view'),
+        });
+      }
 
       const { rows } = await pool.query(
         `${CLIENT_SELECT} WHERE c.id = $1 AND c.branch_id = $2`,
         [item.entity_id, taskList.branch_id],
       );
-      if (!rows[0]) return res.status(404).json({ error: 'الزبون غير موجود ضمن فرع قائمة الاتصال' });
+    if (!rows[0] || req.query.view === 'client-card') {
+      // Revalidate the exact task, not just another item for this customer.
+      // Reading a saved contact is independent of permission to call or book.
+      // Day close clears the assignment. Its transaction stamps both the target
+      // and the task transition with now(), unlike a prior withdrawal.
+      if (item.open_task_id != null) {
+        const { rows: current } = await pool.query(
+          contactTaskSql,
+          [item.open_task_id, item.entity_id, taskList.branch_id, taskList.team_key, taskList.date,
+            getTelemarketingTaskTypeScope(req.authContext) === 'device_demo', !!rows[0],
+            item.contact_target_id, taskList.status === 'closed'],
+        );
+        if (!current[0]) return res.sendStatus(403);
+      } else if (!rows[0] || getTelemarketingTaskTypeScope(req.authContext) === 'device_demo') {
+        return res.sendStatus(403);
+      }
+      const snapshot = await buildClientSnapshot(pool, Number(item.entity_id), true);
+      if (!snapshot) return res.sendStatus(404);
+      res.set('Cache-Control', 'no-store');
+      if (req.query.view === 'client-card') return res.json({ snapshot });
+      return res.json({ serviceCardOnly: true, id: snapshot.id, name: snapshot.fullName, mobile: snapshot.primaryMobile,
+        contacts: snapshot.contacts, gender: snapshot.gender, nickname: snapshot.nickname,
+        detailedAddress: snapshot.address.detailedAddress, gpsCoordinates: snapshot.address.gps });
+    }
       return res.json(mapClientRow(rows[0]));
     } catch (error: any) {
       console.error('[telemarketing] contextual client details failed:', error);
