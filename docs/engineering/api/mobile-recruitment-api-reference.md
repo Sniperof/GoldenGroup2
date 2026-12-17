@@ -28,6 +28,8 @@ Vacancy details
 Optional CV or photo upload
   -> POST /api/upload
 Application form
+  -> GET /api/public/application-options   (form pick lists)
+  -> GET /api/public/areas                 (address selector)
   -> POST /api/public/applications
 Submission confirmation
   -> show the returned application ID as an optional reference
@@ -97,7 +99,7 @@ The response is a JSON array, not a paginated envelope:
     "neighborhood": null,
     "detailedAddress": "Al-Mazzeh Highway",
     "workType": "Full Time",
-    "requiredGender": "Male",
+    "requiredGender": "ذكر",
     "requiredAgeMin": 20,
     "requiredAgeMax": 35,
     "email": null,
@@ -180,6 +182,43 @@ Do not submit the numeric area IDs in these four application fields. Numeric IDs
 
 `governorate` is required. The deeper administrative levels are optional. `detailedAddress` is required and remains free text.
 
+### 6.1 Application Form Reference Lists
+
+```http
+GET /api/public/application-options
+```
+
+No authentication. Returns the pick lists the CRM itself uses for job applications (managed by administrators under System Lists). Only active values are returned, already in display order. The response may be cached for up to 5 minutes (`Cache-Control: public, max-age=300`).
+
+#### Successful Response (`200 OK`)
+
+```json
+{
+  "genders": ["ذكر", "انثى"],
+  "maritalStatuses": ["مطلق", "أرمل", "عازب", "متزوج"],
+  "certificates": ["شهادة جامعية", "شهادة ثانوية", "ماجستير", "دبلوم"],
+  "majorsByCertificate": {
+    "شهادة جامعية": ["هندسة معلوماتية", "تجارة و اقتصاد"],
+    "شهادة ثانوية": ["ثانوية علمي", "ثانوية ادبي"],
+    "ماجستير": ["إدارة أعمال"],
+    "دبلوم": []
+  },
+  "foreignLanguages": ["الإنجليزية", "الفرنسية", "لا يوجد لغة اجنبية"]
+}
+```
+
+Values above are illustrative; always render what the server returns.
+
+| Response key | Application field | Rule |
+|---|---|---|
+| `genders` | `applicant.gender` | Single choice; required. |
+| `maritalStatuses` | `applicant.maritalStatus` | Single choice; required. |
+| `certificates` | `applicant.academicQualification` | Single choice; optional. |
+| `majorsByCertificate[certificate]` | `applicant.specialization` | Show the list for the selected certificate. An empty list means no majors are defined: hide the field or allow free text. Clear the selection when the certificate changes. |
+| `foreignLanguages` | `applicant.foreignLanguages` | Multi-select; join the selected values with `, ` into one string. |
+
+Submit each selected value **exactly as returned** (same characters and spacing). Do not translate, trim, or replace it with a localized label: recruitment filters and vacancy matching compare these values as stored. A list may be empty; then hide that control, or treat the field as free text where the field is optional.
+
 ## 7. Optional CV or Photo Upload
 
 Upload each file separately before submitting the application:
@@ -247,8 +286,8 @@ For the mobile application, always send:
     "firstName": "Ahmad",
     "lastName": "Mohammad",
     "dob": "1998-05-14",
-    "gender": "Male",
-    "maritalStatus": "Single",
+    "gender": "ذكر",
+    "maritalStatus": "عازب",
     "email": "ahmad@example.com",
     "mobileNumber": "0991234567",
     "secondaryMobile": null,
@@ -257,14 +296,14 @@ For the mobile application, always send:
     "subArea": null,
     "neighborhood": null,
     "detailedAddress": "Al-Mazzeh, Example Street, Building 12",
-    "academicQualification": "Bachelor Degree",
-    "specialization": "Business Administration",
+    "academicQualification": "شهادة جامعية",
+    "specialization": "تجارة و اقتصاد",
     "previousEmployment": "Sales Representative",
     "drivingLicense": true,
     "hasCar": false,
     "expectedSalary": 3000000,
     "computerSkills": "Microsoft Office",
-    "foreignLanguages": "English",
+    "foreignLanguages": "الإنجليزية",
     "yearsOfExperience": 2,
     "cvUrl": "/uploads/1723456789_candidate-cv.pdf",
     "photoUrl": null,
@@ -286,8 +325,8 @@ For the mobile application, always send:
     "firstName": "Ahmad",
     "lastName": "Mohammad",
     "dob": "1998-05-14",
-    "gender": "Male",
-    "maritalStatus": "Single",
+    "gender": "ذكر",
+    "maritalStatus": "عازب",
     "mobileNumber": "0991234567",
     "governorate": "Damascus",
     "detailedAddress": "Al-Mazzeh, Example Street",
@@ -316,8 +355,8 @@ Do not send `enteredByUserId`, `enteredByName`, `duplicateFlag`, `branchId`, sta
 | `firstName` | non-empty string | Yes | Applicant first name. |
 | `lastName` | non-empty string | Yes | Applicant family name. |
 | `dob` | `YYYY-MM-DD` string | Yes | Applicant date of birth. |
-| `gender` | non-empty string | Yes | Use the mobile product's agreed value set. |
-| `maritalStatus` | non-empty string | Yes | Use the mobile product's agreed value set. |
+| `gender` | non-empty string | Yes | A value from `genders` (§6.1). |
+| `maritalStatus` | non-empty string | Yes | A value from `maritalStatuses` (§6.1). |
 | `mobileNumber` | string | Yes | Digits only; server accepts 10 or 11 digits. |
 | `email` | string or null | No | When provided, must be a syntactically valid email. |
 | `secondaryMobile` | string or null | No | Secondary contact number. |
@@ -327,13 +366,13 @@ Do not send `enteredByUserId`, `enteredByName`, `duplicateFlag`, `branchId`, sta
 | `neighborhood` | string or null | No | Selected neighborhood name. |
 | `detailedAddress` | non-empty string | Yes | Free-text address. |
 | `hasCar` | boolean | Yes | Must be a JSON boolean; both `true` and `false` are valid. |
-| `academicQualification` | string or null | No | Academic certificate or qualification. |
-| `specialization` | string or null | No | Academic specialization. |
+| `academicQualification` | string or null | No | A value from `certificates` (§6.1). |
+| `specialization` | string or null | No | A value from `majorsByCertificate[academicQualification]` (§6.1). |
 | `previousEmployment` | string or null | No | Previous employment summary. |
 | `drivingLicense` | boolean or string | No | Use a boolean in the mobile payload. |
 | `expectedSalary` | integer or numeric string | No | Parsed and stored as an integer. |
 | `computerSkills` | string or null | No | Free-text skills. |
-| `foreignLanguages` | string or null | No | Send one display string, for example `English, French`. |
+| `foreignLanguages` | string or null | No | Values from `foreignLanguages` (§6.1) joined with `, `, for example `الإنجليزية, الفرنسية`. |
 | `yearsOfExperience` | non-negative integer or numeric string | No | Parsed and stored as an integer. |
 | `cvUrl` | string or null | No | URL returned by `/api/upload`. |
 | `photoUrl` | string or null | No | URL returned by `/api/upload`. |
@@ -341,7 +380,7 @@ Do not send `enteredByUserId`, `enteredByName`, `duplicateFlag`, `branchId`, sta
 | `hasWhatsappPrimary` | boolean | No | Defaults to `false`. |
 | `hasWhatsappSecondary` | boolean | No | Defaults to `false`. |
 
-The backend currently enforces only non-empty values for `gender` and `maritalStatus`; it does not enforce a shared enum. Mobile must nevertheless use one consistent product-defined value set rather than arbitrary localized labels.
+The backend currently enforces only non-empty values for `gender` and `maritalStatus`; it does not reject a value outside the lists. Mobile must nevertheless submit only values returned by `GET /api/public/application-options`, never its own labels.
 
 ## 10. Successful Submission
 
@@ -549,6 +588,7 @@ All post-submission communication is external and uses the contact information s
 - [ ] The vacancy details screen uses the selected numeric `id`.
 - [ ] The application form is disabled when vacancy details return `404`.
 - [ ] `submissionType` is exactly `Apply`.
+- [ ] Gender, marital status, certificate, major and language controls are filled from `GET /api/public/application-options`, and the selected values are submitted unchanged.
 - [ ] `applicationSource` is exactly `Mobile App`.
 - [ ] `mobileNumber` contains only 10 or 11 digits before submission.
 - [ ] `hasCar` is always sent as a JSON boolean, including when it is `false`.
