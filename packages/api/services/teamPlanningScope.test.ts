@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { legacyRoleView, resolveTeam, type ScheduledTeam } from './daySchedule.js';
-import { movedInEmployeeIds, planningOwnerEmployeeIds } from './teamPlanningScope.js';
+import { movedInEmployeeIds, planningLeadEmployeeId, planningOwnerEmployeeIds } from './teamPlanningScope.js';
 import type { TeamType } from './teamTypes.js';
 
 const SUPERVISOR = 11;
@@ -47,6 +47,40 @@ test('callers never own, and a member who moved in today brings no clients (DEC-
   assert.ok(!ownersOf(team, standard(true)).includes(CALLER));
   const movedIn: ScheduledTeam = { ...team, joinedAt: { [TECHNICIAN]: '2026-12-05T09:00:00Z' } };
   assert.deepEqual(ownersOf(movedIn, standard(true)), [SUPERVISOR]);
+});
+
+const emergency: TeamType = {
+  id: 2, key: 'emergency', name: 'فريق طوارئ', description: null, isSystem: true, isActive: true, sortOrder: 20, taskTypes: ['emergency_maintenance'],
+  slots: [
+    { slotKey: 'technician', label: 'فني', slotFunction: 'lead', countsOwnership: true, minMembers: 1, maxMembers: 1, roleIds: [4] },
+    { slotKey: 'telemarketers', label: 'مسوقون', slotFunction: 'caller', countsOwnership: false, minMembers: 0, maxMembers: null, roleIds: [6] },
+  ],
+};
+
+/** The employee resolveTeamPlanningScopeForTeam hands to the device gate. */
+function gateEmployeeOf(scheduled: ScheduledTeam, type: TeamType): number | null {
+  const resolved = resolveTeam(scheduled, type);
+  return planningLeadEmployeeId({ supervisor: legacyRoleView(resolved).supervisor, lead: resolved.leadEmployeeId });
+}
+
+test('device gate follows the team lead: the supervisor of a standard team', () => {
+  assert.equal(gateEmployeeOf(team, standard(true)), SUPERVISOR);
+});
+
+test('device gate follows the team lead: a technician lead is not skipped (BUG 05)', () => {
+  const emergencyTeam: ScheduledTeam = {
+    key: 'solo_0', teamType: 'emergency', members: { technician: [TECHNICIAN], telemarketers: [CALLER] },
+  };
+  const resolved = resolveTeam(emergencyTeam, emergency);
+  // The legacy view has no supervisor here — the gate used to fall open on it.
+  assert.equal(legacyRoleView(resolved).supervisor, null);
+  assert.equal(gateEmployeeOf(emergencyTeam, emergency), TECHNICIAN);
+});
+
+test('without a lead given the supervisor stands in for it', () => {
+  assert.equal(planningLeadEmployeeId({ supervisor: SUPERVISOR }), SUPERVISOR);
+  assert.equal(planningLeadEmployeeId({ supervisor: SUPERVISOR, lead: null }), null);
+  assert.equal(planningLeadEmployeeId({}), null);
 });
 
 test('without an owner set the owners are the supervisor and the technician', () => {

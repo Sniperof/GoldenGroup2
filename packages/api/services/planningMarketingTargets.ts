@@ -441,17 +441,18 @@ async function buildZoneIds(
 }
 
 // DEC-009 لبنة 10 / R-10 — the team's department gate for DEVICE tasks.
-// Resolves the supervisor's department device authorization:
+// Resolves the team lead's department device authorization (DEC-026 D4: the
+// lead is the responsible person, a technician lead included):
 //   restricted = false → the department serves no specific devices (empty
 //     device_model_ids) → planning fallback = ALL branch devices (no narrowing).
 //     NOTE: this intentionally differs from deviceScopeService's visibility
 //     surface, where an empty department authorizes nothing.
 //   restricted = true  → only the listed device_model_ids are in scope.
-async function resolveSupervisorDeviceScope(
-  supervisorHrUserId: number | null,
+async function resolveLeadDeviceScope(
+  leadHrUserId: number | null,
   db: Queryable = pool,
 ): Promise<{ restricted: boolean; modelIds: number[] }> {
-  if (supervisorHrUserId == null) return { restricted: false, modelIds: [] };
+  if (leadHrUserId == null) return { restricted: false, modelIds: [] };
   const { rows } = await db.query(
     `SELECT (
        SELECT array_agg(v::int)
@@ -462,7 +463,7 @@ async function resolveSupervisorDeviceScope(
      JOIN hr_users u ON u.employee_id = e.id
      WHERE u.id = $1
      LIMIT 1`,
-    [supervisorHrUserId],
+    [leadHrUserId],
   );
   const ids = rows[0]?.ids ?? null;
   if (!ids || ids.length === 0) return { restricted: false, modelIds: [] };
@@ -556,7 +557,7 @@ export async function getPlanningMarketingTargets(params: {
   const extraZones = normalizeExtraZones(assignmentRows[0].extraZones);
   const zoneIds = await buildZoneIds(routes, extraZones);
   // Same department device gate the assignment (getPlanningWorkScope) applies.
-  const deviceScope = await resolveSupervisorDeviceScope(supervisorHrUserId);
+  const deviceScope = await resolveLeadDeviceScope(scope.leadHrUserId);
 
   if (zoneIds.length === 0) {
     return buildEmptyResponse({
@@ -1156,7 +1157,7 @@ export async function getPlanningWorkScope(params: {
   // by applyTeamCapability, which needs every eligible task of a grain.
   const allowedTaskTypes = teamEntry.allowedTaskTypes;
   // DEC-009 لبنة 10 / R-10 — department gate for device tasks (empty dept = all branch).
-  const deviceScope = await resolveSupervisorDeviceScope(supervisorHrUserId, db);
+  const deviceScope = await resolveLeadDeviceScope(scope.leadHrUserId, db);
   const queryParams: any[] = [
     branchId, zoneIds, actorHrUserIds, date, allowedTaskTypes, teamKey,
     deviceScope.restricted, deviceScope.modelIds,
