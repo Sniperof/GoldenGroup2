@@ -2330,10 +2330,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ previewToken }),
     }),
-    assignedTasks: (date: string, teamKey: string) => {
-      const query = new URLSearchParams({ date, teamKey });
-      return request<any>(`/planning/assigned-tasks?${query.toString()}`);
-    },
     contactTargetsDashboard: (date: string, teamKey: string) => {
       const query = new URLSearchParams({ date, teamKey });
       return request<any>(`/planning/contact-targets-dashboard?${query.toString()}`);
