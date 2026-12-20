@@ -1832,7 +1832,8 @@ export type OpenTaskReason =
   // Stored on tasks created for these types (seen in live data).
   | 'device_demo'
   | 'gift_delivery'
-  | 'device_retrieval_trial_return';
+  | 'device_retrieval_trial_return'
+  | 'device_retrieval_contract_cancelled';
 
 // Task type configuration (see docs/constitution/standards/task-scheduling-patterns.md)
 export type TaskSchedulingPattern = 'immediate' | 'short_window' | 'long_window' | 'expected_window';
@@ -2123,6 +2124,7 @@ export const OPEN_TASK_REASON_LABELS: Record<OpenTaskReason, string> = {
   device_demo: OPEN_TASK_TYPE_LABELS.device_demo,
   gift_delivery: OPEN_TASK_TYPE_LABELS.gift_delivery,
   device_retrieval_trial_return: 'إرجاع جهاز تجربة',
+  device_retrieval_contract_cancelled: 'سحب جهاز عقد ملغى',
 };
 
 export const OPEN_TASK_FAMILY_LABELS: Record<OpenTaskFamily, string> = {

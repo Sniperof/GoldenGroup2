@@ -45,6 +45,8 @@ export default function DeviceRetrievalResultModal({
   // A trial return is fixed by the task (the server enforces it too) — it ends
   // the trial contract, so it's shown read-only, never swapped for maintenance.
   const isTrialReturn = taskPurpose === 'trial_return';
+  // A cancelled contract's return is fixed the same way (the cancel opened it).
+  const isContractCancelReturn = taskPurpose === 'contract_cancel_return';
   const initialPurpose: SelectablePurpose = taskPurpose === 'replacement' ? 'replacement' : 'maintenance';
   const [decision, setDecision] = useState<RetrievalDecision>(
     () => (correction?.saved.decision as RetrievalDecision | undefined) ?? 'retrieved_successfully');
@@ -129,7 +131,7 @@ export default function DeviceRetrievalResultModal({
     try {
       await api.fieldVisits.recordTaskResult(visitId, taskId, {
         final_decision: decision,
-        retrieval_purpose: isTrialReturn ? 'trial_return' : purpose,
+        retrieval_purpose: isTrialReturn ? 'trial_return' : isContractCancelReturn ? 'contract_cancel_return' : purpose,
         service_branch_id: task?.serviceBranchId ?? task?.service_branch_id ?? null,
         refusal_reason_id: decision === 'customer_refused_retrieval' ? Number(refusalReasonId) : null,
         reschedule_reason_id: decision === 'reschedule' ? Number(rescheduleReasonId) : null,
@@ -204,6 +206,14 @@ export default function DeviceRetrievalResultModal({
               <div className="mt-1 text-sm font-black text-violet-900">إرجاع جهاز تجربة لم تُثبَّت بيعته</div>
               <p className="mt-1 text-xs text-violet-700">
                 عند تسجيل «تم السحب» يُلغى عقد التجربة ويعود الجهاز إلى فرع الخدمة.
+              </p>
+            </div>
+          ) : isContractCancelReturn ? (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-3">
+              <div className="text-xs font-bold text-rose-500">مسار السحب</div>
+              <div className="mt-1 text-sm font-black text-rose-900">إرجاع جهاز عقد ملغى إلى الشركة</div>
+              <p className="mt-1 text-xs text-rose-700">
+                العقد ملغى أصلًا. عند تسجيل «تم السحب» يعود الجهاز إلى عهدة فرع الخدمة ويُثبَّت مسحوبًا.
               </p>
             </div>
           ) : (

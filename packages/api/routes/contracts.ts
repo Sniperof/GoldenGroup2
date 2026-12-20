@@ -12,6 +12,7 @@ import { promoteClientToLifecycleStatus } from '../services/clientLifecycleServi
 import { annotateDuplicateLinkReferrers } from '../services/candidateReferrer.js';
 import { freezeContractDocument, freezeContractSettlementAmendment } from './contractDocuments.js'; // DEC-CT-15
 import { persistOpenTaskSnapshots } from './openTasks.js';
+import { isDeviceAtCustomer, openContractCancelReturnRetrieval } from '../services/contractCancelReturn.js';
 import { createInstallmentCollectionTasksForContract } from '../services/installmentCollectionTasks.js';
 import { syncContractMovements, recordMovement } from '../services/financialMovements.js';
 import { materializeContractGiftPromises } from '../services/giftPromises.js';
@@ -3313,6 +3314,7 @@ router.post('/:id/trial-retrieval', async (req, res) => {
 // عملية صريحة لأن PUT يرفض تعديل غير المسوّدة. الأثر: إبطال الذمم/الأقساط +
 // ضبط أجهزة العقد إلى contract_cancelled (تُسقطها من الصيانة الدورية) + إلغاء
 // مهامها الدورية المفتوحة. كفالة العقد تُلغى بلا شرط عبر trigger على الجدول.
+// والجهاز الموجود لدى الزبون تُفتح له مهمة سحب تعيده إلى الشركة.
 router.post('/:id/cancel', async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'غير مصرح' });
   const authContext = await getOrBuildAuthContext(req as any);
@@ -3452,13 +3454,17 @@ router.post('/:id/cancel', async (req, res) => {
     // `retrieved` حالة نهائية أيضاً ودالّة على أن الجهاز عاد فعلاً بالسحب؛
     // الكتابة فوقها بـ contract_cancelled تمحو هذا الدليل، وهو المسار الطبيعي
     // لعقد التجربة (سحب ثم إلغاء).
+    //
+    // 5) A device still at the customer goes back to the company: the cancel
+    // opens a retrieval for it (04a cancellation matrix), like a trial's return.
     const { rows: contractDevices } = await pgClient.query(
-      `SELECT id FROM installed_devices
+      `SELECT id, status, branch_id, customer_id FROM installed_devices
         WHERE contract_id = $1 AND status NOT IN ('contract_cancelled', 'retrieved')
         FOR UPDATE`,
       [contractId],
     );
     let cancelledPeriodicTasks = 0;
+    const returnRetrievalTaskIds: number[] = [];
     for (const dev of contractDevices) {
       const deviceId = Number(dev.id);
       const ids = await cancelUpcomingPeriodicMaintenanceForContractCancel(pgClient, {
@@ -3470,6 +3476,16 @@ router.post('/:id/cancel', async (req, res) => {
         `UPDATE installed_devices SET status = 'contract_cancelled', updated_at = NOW() WHERE id = $1`,
         [deviceId],
       );
+      const holderId = Number(dev.customer_id ?? c.customer_id);
+      const branchId = Number(dev.branch_id ?? c.branch_id);
+      if (isDeviceAtCustomer(dev.status) && holderId > 0 && branchId > 0) {
+        const taskId = await openContractCancelReturnRetrieval(
+          pgClient,
+          { contractId, deviceId, clientId: holderId, branchId },
+          persistOpenTaskSnapshots,
+        );
+        if (taskId != null) returnRetrievalTaskIds.push(taskId);
+      }
     }
 
     await pgClient.query('COMMIT');
@@ -3479,6 +3495,8 @@ router.post('/:id/cancel', async (req, res) => {
       // توصيل + تركيب + تشغيل (الاسم محفوظ للتوافق مع المستهلكين).
       cancelledDeliveryTasks: cancelledDelivery.length,
       cancelledPeriodicTasks, affectedDevices: contractDevices.length,
+      // The retrieval tasks that return the customer's devices to the company.
+      returnRetrievalTaskIds,
     });
   } catch (err: any) {
     await pgClient.query('ROLLBACK');
