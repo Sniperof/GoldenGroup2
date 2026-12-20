@@ -26,7 +26,7 @@ interface TelemarketingStore {
     taskLists: TaskList[];
     appointments: Appointment[];
     callLogs: CallLog[];
-    availableTeams: Array<{ key: string; label: string; type: 'team' | 'solo'; count: number }>;
+    availableTeams: Array<{ key: string; label: string }>;
     loadData: (date?: string, appointmentDate?: string) => Promise<void>;
     /** DEC-034 D1: one request writes the call and everything it leaves behind. */
     addCallLog: (log: Omit<CallLog, 'id' | 'timestamp'> & CallLogRequestExtras) => Promise<CallLog>;
