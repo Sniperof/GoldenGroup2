@@ -5,14 +5,12 @@
 //   D6  a team takes a grain (client + effective work location + D) only when
 //       it can do EVERY eligible task of that grain; one task type outside its
 //       list leaves the whole grain to a team that can do it all;
-//   D7  emergency_maintenance is outside the grain in both directions: it is
-//       never a blocker, and it is taken on its own by a team allowed it.
+//   D7  cancelled (DEF-044, 2026-12-20): emergency_maintenance is an ordinary
+//       grain task; it blocks and is blocked like any other type.
 //
 // Tasks already committed to this team for D (assigned / in progress / in a
 // generated contact target) are kept as they are: a type edit applies to the
 // next save only (DEC-026 §3).
-
-export const SEVERABLE_TASK_TYPES: ReadonlySet<string> = new Set(['emergency_maintenance']);
 
 export interface CapabilityFacts {
   clientId: number;
@@ -55,7 +53,7 @@ export function applyTeamCapability<T>(
   for (const row of rows) {
     const f = facts(row);
     if (f.committedToTeam || f.excluded) continue;
-    if (SEVERABLE_TASK_TYPES.has(f.taskType) || allowed.has(f.taskType)) continue;
+    if (allowed.has(f.taskType)) continue;
     const key = grainKey(f.clientId, f.zoneId);
     let types = blockers.get(key);
     if (!types) blockers.set(key, (types = new Set()));
@@ -68,7 +66,6 @@ export function applyTeamCapability<T>(
     const f = facts(row);
     if (f.committedToTeam) { kept.push(row); continue; }
     if (!allowed.has(f.taskType)) continue;
-    if (SEVERABLE_TASK_TYPES.has(f.taskType)) { kept.push(row); continue; }
     const key = grainKey(f.clientId, f.zoneId);
     if (blockers.has(key)) {
       lostGrains.set(key, { clientId: f.clientId, zoneId: f.zoneId });

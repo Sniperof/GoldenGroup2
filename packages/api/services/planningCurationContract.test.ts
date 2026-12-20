@@ -134,6 +134,9 @@ test('contact-grain predicate prevents another team owning a sibling task or tar
   assert.match(predicate, /context_target\.work_location_geo_unit_id[\s\S]*IS NOT DISTINCT FROM/);
   assert.match(predicate, /ttc\.location_basis IN \('contract', 'device'\)/);
   assert.match(predicate, /installed\.installation_geo_unit_id/);
+  // DEF-044: DEC-026 D7 cancelled — no task type is exempt from the grain.
+  assert.doesNotMatch(predicate, /emergency_maintenance/);
+  assert.match(predicate, /^\(NOT \(/);
 });
 
 test('all planning SQL builders reject unsafe identifiers and parameters', () => {

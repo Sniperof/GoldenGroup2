@@ -39,27 +39,41 @@ test('the grain is per location: the same client elsewhere is a separate grain',
   assert.deepEqual(ids(applyTeamCapability(rows, COLLECTION, facts).kept), [1]);
 });
 
-test('D7: emergency maintenance neither blocks nor is blocked', () => {
+test('DEF-044 (D7 cancelled): emergency maintenance is an ordinary grain task', () => {
   const rows: Row[] = [
     { id: 1, clientId: 9, taskType: 'installment_collection' },
     { id: 2, clientId: 9, taskType: 'emergency_maintenance' },
   ];
-  // Collection team keeps its collection; the emergency task does not block it.
-  assert.deepEqual(ids(applyTeamCapability(rows, COLLECTION, facts).kept), [1]);
-  // Emergency team takes the emergency task alone; the collection is not its business
-  // and is not reported as a lost grain.
+  // A collection team cannot do the emergency task, so the whole grain is left.
+  const collection = applyTeamCapability(rows, COLLECTION, facts);
+  assert.deepEqual(ids(collection.kept), []);
+  assert.deepEqual(collection.blockedGrains, [{ clientId: 9, zoneId: 100, blockingTaskTypes: ['emergency_maintenance'] }]);
+  // The emergency team cannot do the collection, so it does not take the grain either.
   const emergency = applyTeamCapability(rows, EMERGENCY, facts);
-  assert.deepEqual(ids(emergency.kept), [2]);
-  assert.deepEqual(emergency.blockedGrains, []);
+  assert.deepEqual(ids(emergency.kept), []);
+  assert.deepEqual(emergency.blockedGrains, [{ clientId: 9, zoneId: 100, blockingTaskTypes: ['installment_collection'] }]);
+  // A team that can do both takes the whole grain.
+  assert.deepEqual(ids(applyTeamCapability(rows, STANDARD, facts).kept), [1, 2]);
 });
 
-test('emergency team behaves as before: only emergency maintenance', () => {
+test('DEF-044: the emergency team takes a grain whose only task is emergency maintenance', () => {
+  const rows: Row[] = [
+    { id: 1, clientId: 4, taskType: 'emergency_maintenance' },
+    { id: 2, clientId: 4, taskType: 'emergency_maintenance', zoneId: 200 },
+  ];
+  assert.deepEqual(ids(applyTeamCapability(rows, EMERGENCY, facts).kept), [1, 2]);
+});
+
+test('emergency team takes only emergency maintenance, and only a grain it can do whole', () => {
   const rows: Row[] = [
     { id: 1, clientId: 1, taskType: 'device_demo' },
     { id: 2, clientId: 2, taskType: 'emergency_maintenance' },
     { id: 3, clientId: 2, taskType: 'periodic_maintenance' },
+    { id: 4, clientId: 3, taskType: 'emergency_maintenance' },
   ];
-  assert.deepEqual(ids(applyTeamCapability(rows, EMERGENCY, facts).kept), [2]);
+  // Client 2 also has periodic maintenance, so its grain goes to a team that can do both.
+  assert.deepEqual(ids(applyTeamCapability(rows, EMERGENCY, facts).kept), [4]);
+  assert.deepEqual(ids(applyTeamCapability(rows, STANDARD, facts).kept), [1, 2, 3, 4]);
 });
 
 test('excluded tasks never block; committed tasks are always kept', () => {
