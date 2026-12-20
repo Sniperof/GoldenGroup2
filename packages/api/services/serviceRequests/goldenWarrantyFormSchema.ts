@@ -3,6 +3,17 @@ export { assertPayloadWithinLimit } from './waterCheckFormSchema.js';
 
 export const GOLDEN_WARRANTY_FORM_VERSION = 'golden_warranty.mobile.v1';
 
+/**
+ * The description a golden-warranty request is stored with. The form has no
+ * problem description and its notes are optional, but every service request
+ * needs one (problem_description is NOT NULL). So this request type supplies
+ * its own, as water check does, with the notes appended when given.
+ */
+export function goldenWarrantyProblemDescription(notes: unknown): string {
+  const note = typeof notes === 'string' ? notes.trim() : '';
+  return note ? `طلب ضمان ذهبي - ${note}` : 'طلب ضمان ذهبي';
+}
+
 const ENVELOPE_KEYS = new Set(['requestType', 'formVersion', 'handle']);
 const STRING_LIMITS: Record<string, number> = {
   submissionMode: 20,

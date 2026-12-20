@@ -11,6 +11,7 @@ import { positiveInt, sanitizeMobileSubmittedPayload, text } from './mobileWater
 import { resolveMobileRequestPeople } from './mobileEmergencyMaintenanceIntake.js';
 import {
   GOLDEN_WARRANTY_FORM_VERSION,
+  goldenWarrantyProblemDescription,
   assertPayloadWithinLimit,
   validateGoldenWarrantyForm,
 } from './goldenWarrantyFormSchema.js';
@@ -216,7 +217,8 @@ export async function submitMobileGoldenWarranty(
     reportedDeviceSelection: resolvedDeviceId == null ? 'catalog_model' : 'registered_device',
     reportedDeviceModelId: resolvedModelId,
     reportedDeviceSnapshot,
-    problemDescription: text(body, 'notes'),
+    // Notes are optional; the type supplies its description (QA, 2026-12-20).
+    problemDescription: goldenWarrantyProblemDescription(text(body, 'notes')),
     attachments: [],
     safetyIndicatorCodes: [],
     serviceAddress,
