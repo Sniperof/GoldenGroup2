@@ -32,3 +32,19 @@ test('rejects the retired v1-only requester and geography keys',()=>{
     'names.0.region','names.0.subdistrict',
   ]);
 });
+
+// 2026-12-20: father names added to v2 in place (test team, QA).
+test('v2 accepts the optional requester and nominee father names', () => {
+  const result = validateNameNominationForm({
+    ...valid, requesterFatherName: 'محمد', names: [{ ...valid.names[0], fatherName: 'علي' }],
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.unknownFields, []);
+});
+test('a nominee father name follows the last-name rules', () => {
+  const tooLong = validateNameNominationForm({ ...valid, names: [{ ...valid.names[0], fatherName: 'أ'.repeat(101) }] });
+  assert.deepEqual(tooLong.issues, [{ field: 'names.0.fatherName', rule: 'too_long', limit: 100 }]);
+  const wrongType = validateNameNominationForm({ ...valid, names: [{ ...valid.names[0], fatherName: 7 }] });
+  assert.deepEqual(wrongType.issues, [{ field: 'names.0.fatherName', rule: 'wrong_type' }]);
+  assert.equal(validateNameNominationForm({ ...valid, names: [{ ...valid.names[0], fatherName: null }] }).ok, true);
+});
