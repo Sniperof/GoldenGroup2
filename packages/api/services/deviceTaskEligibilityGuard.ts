@@ -15,8 +15,24 @@ export function deviceStatusLabel(status: string | null | undefined): string {
  */
 export const TRIAL_RETURN_RETRIEVABLE_STATUSES = ['active', 'installed', 'faulty', 'out_of_service'] as const;
 
+/**
+ * Cancelling a contract marks a device still at the customer contract_cancelled
+ * and opens a retrieval that returns it to the company (04a cancellation
+ * matrix). Like a trial return it needs no prior disconnection; a disconnection
+ * the team records first leaves the device contract_cancelled.
+ */
+export const CONTRACT_CANCEL_RETURN_RETRIEVABLE_STATUSES = ['contract_cancelled', 'out_of_service'] as const;
+
+/** Retrieval purposes set by the system on the task, never chosen in a result. */
+export const TASK_FIXED_RETRIEVAL_PURPOSES = ['trial_return', 'contract_cancel_return'] as const;
+
+/** A device at the customer that a disconnection may take off service. */
+export const DISCONNECTABLE_DEVICE_STATUSES = ['active', 'installed', 'faulty', 'out_of_service', 'contract_cancelled'] as const;
+
 export function retrievableDeviceStatuses(retrievalPurpose: string | null | undefined): readonly string[] {
-  return retrievalPurpose === 'trial_return' ? TRIAL_RETURN_RETRIEVABLE_STATUSES : ['out_of_service'];
+  if (retrievalPurpose === 'trial_return') return TRIAL_RETURN_RETRIEVABLE_STATUSES;
+  if (retrievalPurpose === 'contract_cancel_return') return CONTRACT_CANCEL_RETURN_RETRIEVABLE_STATUSES;
+  return ['out_of_service'];
 }
 
 export type DeviceTaskType =
@@ -163,9 +179,15 @@ export async function assertCanRecordSuccessfulDeviceTaskResult(
       assertStatus(input.taskType, status, ['delivered', 'installed', 'active'], 'لا يمكن تسجيل تشييك ناجح إلا لجهاز موجود عند الزبون');
       return;
     case 'device_disconnection':
-      assertStatus(input.taskType, status, ['active', 'installed', 'faulty', 'out_of_service'], 'لا يمكن تسجيل فك ناجح إلا لجهاز موجود لدى الزبون');
+      assertStatus(input.taskType, status, [...DISCONNECTABLE_DEVICE_STATUSES], 'لا يمكن تسجيل فك ناجح إلا لجهاز موجود لدى الزبون');
       return;
     case 'device_retrieval':
+      if (input.retrievalPurpose === 'contract_cancel_return') {
+        // Returned to the company after the contract's cancel; no prior disconnection.
+        assertStatus(input.taskType, status, [...CONTRACT_CANCEL_RETURN_RETRIEVABLE_STATUSES],
+          `لا يمكن تسجيل سحب جهاز عقد ملغى إلا لجهاز ما يزال لدى الزبون (حالة الجهاز: «${deviceStatusLabel(status)}»)`);
+        return;
+      }
       if (input.retrievalPurpose === 'trial_return') {
         // DEF-049: disconnected and taken in the same visit; no prior disconnection.
         assertStatus(input.taskType, status, [...TRIAL_RETURN_RETRIEVABLE_STATUSES],

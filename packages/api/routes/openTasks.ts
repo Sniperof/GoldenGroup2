@@ -1537,8 +1537,10 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     if (!deviceIdFromContract) {
       return res.status(400).json({ error: 'device_disconnection يتطلب installedDeviceId أو عقدا مرتبطا بجهاز' });
     }
-    if (deviceStatusFromCurrentDevice !== 'active') {
-      return res.status(400).json({ error: 'لا يمكن إنشاء مهمة فك إلا لجهاز حالته active' });
+    // contract_cancelled: the contract was cancelled with the device still at
+    // the customer, and the team disconnects it before the return retrieval.
+    if (deviceStatusFromCurrentDevice !== 'active' && deviceStatusFromCurrentDevice !== 'contract_cancelled') {
+      return res.status(400).json({ error: 'لا يمكن إنشاء مهمة فك إلا لجهاز فعّال أو لجهاز عقد ملغى ما يزال لدى الزبون' });
     }
     if (!deviceGeoUnitIdFromCurrentDevice || !deviceAddressFromCurrentDevice) {
       return res.status(400).json({ error: 'لا يمكن إنشاء مهمة فك قبل اكتمال عنوان الجهاز الحالي' });

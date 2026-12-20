@@ -1913,7 +1913,8 @@ export default function ContractDetail() {
         <div className="p-6 space-y-4">
           <p className="text-xs text-slate-600 leading-relaxed bg-amber-50 border border-amber-200 rounded-xl p-3">
             سيتم إلغاء مهام تسديد الذمم وإبطال الأقساط غير المدفوعة، وإخراج جهاز العقد من الصيانة الدورية،
-            وإلغاء كفالة العقد. لا يمكن إلغاء عقد مستوفى المبالغ بالكامل.
+            وإلغاء كفالة العقد. وإذا كان الجهاز لدى الزبون تُفتح مهمة سحب تعيده إلى الشركة.
+            لا يمكن إلغاء عقد مستوفى المبالغ بالكامل.
           </p>
           <div>
             <label className="text-xs font-bold text-slate-500 mb-1 block">سبب الإلغاء</label>

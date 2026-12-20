@@ -10,7 +10,7 @@ interface QueryOptions {
   includeTotalRows?: boolean;
 }
 
-const RETRIEVAL_PURPOSES = new Set(['maintenance', 'replacement']);
+const RETRIEVAL_PURPOSES = new Set(['maintenance', 'replacement', 'trial_return', 'contract_cancel_return']);
 /**
  * The two paths a retrieval can arrive by, mirroring the «مسار السحب» column: the
  * planned retrieval task, and the direct pull a technician performs at the end of an
@@ -168,6 +168,8 @@ export function buildRetrievedDevicesQuery(
         CASE retrieval.retrieval_purpose
           WHEN 'maintenance' THEN 'صيانة وإرجاع'
           WHEN 'replacement' THEN 'استبدال الجهاز'
+          WHEN 'trial_return' THEN 'إرجاع جهاز تجربة'
+          WHEN 'contract_cancel_return' THEN 'إرجاع جهاز عقد ملغى'
           ELSE retrieval.retrieval_purpose
         END AS "retrievalPurpose",
         origin_branch.name AS "originBranchName",

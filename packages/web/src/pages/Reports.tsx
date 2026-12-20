@@ -343,6 +343,8 @@ const RETRIEVAL_PURPOSE_OPTIONS = [
   { value: 'all', label: 'كل أغراض السحب' },
   { value: 'maintenance', label: 'صيانة وإرجاع' },
   { value: 'replacement', label: 'استبدال الجهاز' },
+  { value: 'trial_return', label: 'إرجاع جهاز تجربة' },
+  { value: 'contract_cancel_return', label: 'إرجاع جهاز عقد ملغى' },
 ];
 
 const RETRIEVAL_SOURCE_OPTIONS = [
