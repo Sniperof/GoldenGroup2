@@ -31,6 +31,7 @@ import {
   bindContractInputToVisitContext,
   contractSourceUniquenessConflictPayload,
   ContractCreationContextError,
+  contractCreationContextErrorBody,
   loadContractCreationContext,
 } from '../services/contractCreationContextService.js';
 import {
@@ -782,6 +783,12 @@ router.get('/creation-context/visit/:visitId', requirePermission('contracts.crea
       code: 'INVALID_VISIT_ID',
     });
   }
+  // DEF-050: optional — the device-demo task, when the visit holds several.
+  const rawVisitTaskId = req.query.visitTaskId;
+  const visitTaskId = rawVisitTaskId === undefined || rawVisitTaskId === '' ? null : Number(rawVisitTaskId);
+  if (visitTaskId !== null && (!Number.isInteger(visitTaskId) || visitTaskId <= 0)) {
+    return res.status(400).json({ error: 'معرف مهمة عرض الجهاز غير صالح', code: 'INVALID_VISIT_TASK_ID' });
+  }
 
   try {
     const context = await loadContractCreationContext(
@@ -791,11 +798,12 @@ router.get('/creation-context/visit/:visitId', requirePermission('contracts.crea
         ? Number(req.user?.employeeId)
         : null,
       visitId,
+      visitTaskId,
     );
     return res.json(context);
   } catch (error) {
     if (error instanceof ContractCreationContextError) {
-      return res.status(error.status).json({ error: error.message, code: error.code });
+      return res.status(error.status).json(contractCreationContextErrorBody(error));
     }
     console.error('[contracts] creation context error:', error);
     return res.status(500).json({ error: 'فشل في تجهيز سياق إنشاء العقد' });
@@ -1215,6 +1223,12 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     if (!Number.isInteger(sourceVisitId) || sourceVisitId <= 0) {
       return res.status(400).json({ error: 'معرف الزيارة غير صالح', code: 'INVALID_VISIT_ID' });
     }
+    // DEF-050: the device-demo task the contract comes from (visits with several demos).
+    const rawSourceVisitTaskId = c.sourceVisitTaskId ?? c.source_visit_task_id ?? null;
+    const sourceVisitTaskId = rawSourceVisitTaskId === null || rawSourceVisitTaskId === '' ? null : Number(rawSourceVisitTaskId);
+    if (sourceVisitTaskId !== null && (!Number.isInteger(sourceVisitTaskId) || sourceVisitTaskId <= 0)) {
+      return res.status(400).json({ error: 'معرف مهمة عرض الجهاز غير صالح', code: 'INVALID_VISIT_TASK_ID' });
+    }
 
     try {
       const visitContext = await loadContractCreationContext(
@@ -1224,11 +1238,12 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
           ? Number(req.user?.employeeId)
           : null,
         sourceVisitId,
+        sourceVisitTaskId,
       );
       c = bindContractInputToVisitContext(c, visitContext);
     } catch (error) {
       if (error instanceof ContractCreationContextError) {
-        return res.status(error.status).json({ error: error.message, code: error.code });
+        return res.status(error.status).json(contractCreationContextErrorBody(error));
       }
       console.error('[contracts] visit-bound create validation error:', error);
       return res.status(500).json({ error: 'فشل في التحقق من سياق الزيارة' });

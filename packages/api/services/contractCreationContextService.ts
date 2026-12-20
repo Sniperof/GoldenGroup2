@@ -14,10 +14,40 @@ export class ContractCreationContextError extends Error {
     public readonly status: number,
     public readonly code: string,
     message: string,
+    /** Extra fields for the response body (e.g. the demo tasks to choose from). */
+    public readonly details?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'ContractCreationContextError';
   }
+}
+
+/** The JSON body for a context refusal. */
+export function contractCreationContextErrorBody(error: ContractCreationContextError) {
+  return { error: error.message, code: error.code, ...(error.details ?? {}) };
+}
+
+/**
+ * Device-demo visit tasks whose recorded result is «تم تقديم العرض» and whose
+ * source task holds at least one offer the customer accepted.
+ */
+async function loadDemoTasksWithAcceptedOffer(db: Queryable, taskRows: any[]): Promise<number[]> {
+  const candidates = taskRows.filter(row => row.final_decision === 'offer_presented'
+    && toPositiveInteger(row.source_open_task_id) != null);
+  if (candidates.length === 0) return [];
+  const { rows } = await db.query(
+    `SELECT DISTINCT otpo.open_task_id
+       FROM open_task_pre_offers otpo
+       JOIN customer_device_pre_offers customer_offer
+         ON customer_offer.id = otpo.source_customer_pre_offer_id
+        AND customer_offer.response_state = 'accepted'
+      WHERE otpo.open_task_id = ANY($1::int[])`,
+    [candidates.map(row => Number(row.source_open_task_id))],
+  );
+  const withOffer = new Set(rows.map(row => Number(row.open_task_id)));
+  return candidates
+    .filter(row => withOffer.has(Number(row.source_open_task_id)))
+    .map(row => Number(row.visit_task_id));
 }
 
 export interface ContractCreationContext {
@@ -34,6 +64,8 @@ export interface ContractCreationContext {
   };
   acceptedOfferCount: number;
   eligibleOffers: any[];
+  /** DEF-050: every device-demo task of the visit that can become a contract. */
+  contractDemoTaskIds: number[];
 }
 
 export async function loadContractCreationContext(
@@ -41,6 +73,8 @@ export async function loadContractCreationContext(
   authContext: AuthContext,
   actorEmployeeId: number | null,
   visitId: number,
+  /** DEF-050: the device-demo visit task the contract comes from, when the visit holds several. */
+  requestedVisitTaskId: number | null = null,
 ): Promise<ContractCreationContext> {
   const { rows: visitRows } = await db.query(
     `SELECT fv.id,
@@ -106,17 +140,46 @@ export async function loadContractCreationContext(
     [visitId],
   );
 
-  if (taskRows.length !== 1) {
+  if (taskRows.length === 0) {
     throw new ContractCreationContextError(
       409,
       'DEVICE_DEMO_TASK_CARDINALITY_INVALID',
-      taskRows.length === 0
-        ? 'لا تحتوي الزيارة على مهمة عرض جهاز'
-        : 'تحتوي الزيارة على أكثر من مهمة عرض جهاز وتحتاج تصحيح البيانات',
+      'لا تحتوي الزيارة على مهمة عرض جهاز',
     );
   }
 
-  const task = taskRows[0];
+  // DEF-050: a visit may hold more than one device demo (a pulled second demo,
+  // or the same demo booked then pulled again). The contract belongs to one
+  // demo task: the one the caller names, or the only one with an accepted offer.
+  const eligibleTaskIds = await loadDemoTasksWithAcceptedOffer(db, taskRows);
+  let task: any;
+  if (requestedVisitTaskId != null) {
+    task = taskRows.find(row => Number(row.visit_task_id) === requestedVisitTaskId);
+    if (!task) {
+      throw new ContractCreationContextError(
+        404,
+        'DEVICE_DEMO_TASK_NOT_IN_VISIT',
+        'مهمة عرض الجهاز المختارة لا تتبع هذه الزيارة',
+      );
+    }
+  } else if (taskRows.length === 1) {
+    task = taskRows[0];
+  } else if (eligibleTaskIds.length === 1) {
+    task = taskRows.find(row => Number(row.visit_task_id) === eligibleTaskIds[0]);
+  } else if (eligibleTaskIds.length > 1) {
+    throw new ContractCreationContextError(
+      409,
+      'DEVICE_DEMO_TASK_SELECTION_REQUIRED',
+      'تحتوي الزيارة على أكثر من مهمة عرض فيها عرض مقبول — اختر المهمة التي يُنشأ منها العقد',
+      { visitTaskIds: eligibleTaskIds },
+    );
+  } else {
+    throw new ContractCreationContextError(
+      409,
+      'ACCEPTED_OFFER_REQUIRED',
+      'لا يوجد عرض مقبول يتيح إنشاء عقد من هذه الزيارة',
+    );
+  }
   const sourceOpenTaskId = toPositiveInteger(task.source_open_task_id);
   if (sourceOpenTaskId == null) {
     throw new ContractCreationContextError(
@@ -210,6 +273,10 @@ export async function loadContractCreationContext(
     },
     acceptedOfferCount: acceptedOffers.length,
     eligibleOffers: acceptedOffers.filter(offer => offer.contractId == null),
+    // The chosen task is eligible here (offer presented, accepted offer).
+    contractDemoTaskIds: eligibleTaskIds.includes(Number(task.visit_task_id))
+      ? eligibleTaskIds
+      : [...eligibleTaskIds, Number(task.visit_task_id)],
   };
 }
 
