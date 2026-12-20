@@ -23,7 +23,10 @@ export class ContractCreationContextError extends Error {
 }
 
 /** The JSON body for a context refusal. */
-export function contractCreationContextErrorBody(error: ContractCreationContextError) {
+// details carries extra keys for the caller (visitTaskIds when a demo must be chosen).
+export function contractCreationContextErrorBody(
+  error: ContractCreationContextError,
+): { error: string; code: string } & Record<string, unknown> {
   return { error: error.message, code: error.code, ...(error.details ?? {}) };
 }
 
