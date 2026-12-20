@@ -19,7 +19,7 @@
 import { labelOf } from '@golden-crm/shared';
 import { DERIVED_LABELS } from './result-phases/CostsForm';
 import { confirmDialog } from '../../lib/dialogs';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Plus, Wrench, CheckCircle2, Clock, XCircle, AlertCircle } from '../ui/icons';
 import { api } from '../../lib/api';
 import Select from '../ui/Select';
@@ -39,6 +39,7 @@ interface Problem {
   addedDuringPhase: string;
   resolvedAt: string | null;
   repairedByEmployeeId: number | null;
+  repairedByEmployeeName?: string | null;
   resolutionVisitTaskId: number | null;
   resolutionNotes: string | null;
   noResolveReason?: string | null;
@@ -62,6 +63,15 @@ interface ProblemType {
 interface Employee {
   id: number;
   name: string;
+  /** Name with the crew slot, for the «الفني الذي أصلح» list. */
+  label: string;
+}
+
+/** The visit's field crew, from the result endpoint (DEF-048). */
+export interface FieldCrew {
+  visitTaskId: number;
+  members: Array<{ id: number; name: string; slotLabel: string; isLead: boolean }>;
+  defaultEmployeeId: number | null;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -95,9 +105,8 @@ export interface EmergencyProblemsSectionProps {
   taskId: number;
   serviceRequestId: number;
   installedDeviceId: number | null;
-  /** Default technician (from team_snapshot) — auto-fills repaired_by. */
-  defaultTechnicianEmployeeId?: number | null;
-  defaultTechnicianName?: string | null;
+  /** The visit's field crew: the «الفني الذي أصلح» choices and their default. */
+  fieldCrew?: FieldCrew | null;
   problems: Problem[];
   derivedOutcome: { outcome: string; counts: Record<string, number>; total: number } | null;
   readOnly?: boolean;
@@ -108,15 +117,24 @@ export default function EmergencyProblemsSection({
   taskId,
   serviceRequestId,
   installedDeviceId,
-  defaultTechnicianEmployeeId = null,
-  defaultTechnicianName = null,
+  fieldCrew = null,
   problems,
   derivedOutcome,
   readOnly = false,
   onChanged,
 }: EmergencyProblemsSectionProps) {
   const [problemTypes, setProblemTypes] = useState<ProblemType[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
+  // DEF-048: the visit's field crew, not the employee directory.
+  const employees: Employee[] = useMemo(
+    () => (fieldCrew?.members ?? []).map((m) => ({
+      id: m.id,
+      name: m.name,
+      label: m.slotLabel ? `${m.name} — ${m.slotLabel}` : m.name,
+    })),
+    [fieldCrew],
+  );
+  const defaultTechnicianEmployeeId = fieldCrew?.defaultEmployeeId ?? null;
+  const defaultTechnicianName = employees.find((e) => e.id === defaultTechnicianEmployeeId)?.name ?? null;
   const [showAdd, setShowAdd] = useState(false);
   const [newTypeId, setNewTypeId] = useState('');
   const [newDetails, setNewDetails] = useState('');
@@ -135,12 +153,6 @@ export default function EmergencyProblemsSection({
     })
       .then((r) => r.json())
       .then((rows) => setProblemTypes(Array.isArray(rows) ? rows : []))
-      .catch(() => {});
-    fetch('/api/employees', {
-      headers: { Authorization: `Bearer ${localStorage.getItem('hr_token') ?? ''}` },
-    })
-      .then((r) => r.json())
-      .then((rows) => setEmployees(Array.isArray(rows) ? rows : []))
       .catch(() => {});
   }, []);
 
@@ -182,7 +194,7 @@ export default function EmergencyProblemsSection({
 
   async function startResolve(pid: number) {
     setResolving(pid);
-    // Auto-fill from team_snapshot — one technician per team (per visit rules).
+    // Auto-fill from the visit's field crew (server-chosen default, DEF-048).
     setResolveRepairedBy(defaultTechnicianEmployeeId ? String(defaultTechnicianEmployeeId) : '');
     setResolveNotes('');
   }
@@ -197,6 +209,7 @@ export default function EmergencyProblemsSection({
     try {
       await api.serviceRequests.recordProblemResolution(serviceRequestId, pid, {
         repairedByEmployeeId: Number(resolveRepairedBy),
+        resolutionVisitTaskId: fieldCrew?.visitTaskId ?? null,
         resolutionNotes: resolveNotes || null,
       });
       setResolving(null);
@@ -354,7 +367,7 @@ export default function EmergencyProblemsSection({
               const typeLabel = problemTypes.find((t) => t.id === p.problemTypeId)?.value ?? `#${p.problemTypeId}`;
               const isResolved = p.status === 'resolved' || p.status === 'resolved_at_intake';
               const isFieldDiscovery = p.addedDuringPhase === 'field_discovery';
-              const empName = employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
+              const empName = p.repairedByEmployeeName ?? employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
               return (
                 <li
                   key={p.id}
@@ -486,8 +499,11 @@ export default function EmergencyProblemsSection({
                             placeholder="— اختر —"
                             ariaLabel="الفني الذي أَصلَح"
                             className="w-full"
-                            options={employees.map(e => ({ value: String(e.id), label: e.name }))}
+                            options={employees.map(e => ({ value: String(e.id), label: e.label }))}
                           />
+                          {employees.length === 0 && (
+                            <p className="text-xs text-amber-700">لا يوجد فريق ميداني مسجَّل لهذه الزيارة</p>
+                          )}
                         </div>
                         <textarea
                           value={resolveNotes}
@@ -568,7 +584,7 @@ function ProblemsTable(props: ProblemsTableProps) {
           {active.map((p) => {
             const typeLabel = problemTypes.find((t) => t.id === p.problemTypeId)?.value ?? `#${p.problemTypeId}`;
             const isResolved = p.status === 'resolved' || p.status === 'resolved_at_intake';
-            const empName = employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
+            const empName = p.repairedByEmployeeName ?? employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
             const isEditingResolve = resolving === p.id;
             const isEditingDefer = deferring?.pid === p.id;
             const sCls = STATUS_COLORS[p.status] ?? '';
@@ -627,7 +643,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                           placeholder={`— الفني ${defaultTechnicianName ? `(افتراضي: ${defaultTechnicianName})` : ''} —`}
                           ariaLabel="الفني"
                           className="flex-1 min-w-[200px]"
-                          options={employees.map(e => ({ value: String(e.id), label: e.name }))}
+                          options={employees.map(e => ({ value: String(e.id), label: e.label }))}
                         />
                         <div className="flex-[2] min-w-[200px]">
                           <Input value={resolveNotes} onChange={(e) => setResolveNotes(e.target.value)}

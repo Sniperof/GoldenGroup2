@@ -65,7 +65,7 @@ export const VISIT_TASK_RESULT_MODAL_REGISTRY = {
   device_retrieval: standardModal(DeviceRetrievalResultModal),
   device_return: standardModal(DeviceReturnResultModal),
   device_transfer: standardModal(DeviceTransferResultModal),
-  emergency_maintenance: ({ visit, task, primaryTeam, backupTeam, onClose, onSaved, editReason }) => (
+  emergency_maintenance: ({ visit, task, onClose, onSaved, editReason }) => (
     <EmergencyResultModal
       key={`${visit.id}:${task.id}`}
       taskId={task.source_open_task_id ?? task.open_task_id ?? task.id}
@@ -73,14 +73,12 @@ export const VISIT_TASK_RESULT_MODAL_REGISTRY = {
       visitTaskId={task.id}
       maintenanceKind="emergency"
       contractId={task.contract_id ?? null}
-      visitTechnicianEmployeeId={primaryTeam?.technician?.id ?? backupTeam?.technician?.id ?? null}
-      visitTechnicianName={primaryTeam?.technician?.name ?? backupTeam?.technician?.name ?? null}
       editReason={editReason ?? null}
       onClose={onClose}
       onSaved={onSaved}
     />
   ),
-  periodic_maintenance: ({ visit, task, primaryTeam, backupTeam, onClose, onSaved, editReason }) => (
+  periodic_maintenance: ({ visit, task, onClose, onSaved, editReason }) => (
     <EmergencyResultModal
       key={`${visit.id}:${task.id}`}
       taskId={task.source_open_task_id ?? task.open_task_id ?? task.id}
@@ -88,8 +86,6 @@ export const VISIT_TASK_RESULT_MODAL_REGISTRY = {
       visitTaskId={task.id}
       maintenanceKind="periodic"
       contractId={task.contract_id ?? null}
-      visitTechnicianEmployeeId={primaryTeam?.technician?.id ?? backupTeam?.technician?.id ?? null}
-      visitTechnicianName={primaryTeam?.technician?.name ?? backupTeam?.technician?.name ?? null}
       editReason={editReason ?? null}
       onClose={onClose}
       onSaved={onSaved}

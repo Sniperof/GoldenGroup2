@@ -2003,7 +2003,8 @@ export const api = {
   // is retired (410). Maintenance goes through service requests and
   // emergency-maintenance tasks.
   emergencyResult: {
-    get:          (taskId: number)            => request<any>(`/emergency-result/${taskId}`),
+    get:          (taskId: number, visitTaskId?: number | null) =>
+      request<any>(`/emergency-result/${taskId}${visitTaskId ? `?visitTaskId=${visitTaskId}` : ''}`),
     savePreState: (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/pre-state`, context),  { method: 'PUT', body: JSON.stringify(data) }),
     saveActions:  (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/actions`, context),    { method: 'PUT', body: JSON.stringify(data) }),
     savePostState:(taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/post-state`, context), { method: 'PUT', body: JSON.stringify(data) }),
