@@ -597,6 +597,10 @@ export default function ServiceRequestDetailPage() {
       // notes only. `Personal` means the acting user in the clients domain, so
       // using it here would incorrectly attribute the beneficiary to the admin.
       referrerType: req.referrerClientId ? 'Client' : null,
+      // DEF-051: ClientModal reads the referring client from referralEntityId;
+      // with only referrerId the name showed but no mediator was selected, so
+      // saving refused «يجب تحديد الزبون الوسيط» until it was picked again.
+      referralEntityId: req.referrerClientId ?? null,
       referrerId: req.referrerClientId ?? null,
       referrerName: req.referrerClientId ? (req.referrerClientName || mediatorName || null) : null,
       sourceChannel: 'App',
