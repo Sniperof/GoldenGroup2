@@ -380,8 +380,8 @@ router.put('/roles/:id', requirePermission('admin.roles.manage'), async (req, re
       const reason = (role.protected_reason as string | null) ?? '';
       return res.status(400).json({
         error: reason
-          ? `?? ???? ????? ??? ????? � ${reason}`
-          : '?? ???? ????? ??? ????? � ??? ????? ?? ????',
+          ? `لا يمكن تعديل هذا الدور — ${reason}`
+          : 'لا يمكن تعديل هذا الدور — دور محمي في النظام',
       });
     }
     if (!canWriteRole(authContext, role)) {
@@ -452,8 +452,8 @@ router.delete('/roles/:id', requirePermission('admin.roles.manage'), async (req,
       const reason = (role.protected_reason as string | null) ?? '';
       return res.status(400).json({
         error: reason
-          ? `?? ???? ??? ??? ????? � ${reason}`
-          : '?? ???? ??? ??? ????? � ??? ????? ?? ????',
+          ? `لا يمكن حذف هذا الدور — ${reason}`
+          : 'لا يمكن حذف هذا الدور — دور محمي في النظام',
       });
     }
     if (!canWriteRole(authContext, role)) {
@@ -592,8 +592,8 @@ router.put('/roles/:id/permissions', requirePermission('admin.roles.manage'), as
       const reason = (role.protected_reason as string | null) ?? '';
       return res.status(400).json({
         error: reason
-          ? `?? ???? ????? ??????? ??? ????? � ${reason}`
-          : '?? ???? ????? ??????? ??? ????? � ??? ????? ?? ????',
+          ? `لا يمكن تعديل صلاحيات هذا الدور — ${reason}`
+          : 'لا يمكن تعديل صلاحيات هذا الدور — دور محمي في النظام',
       });
     }
     if (!canWriteRole(authContext, role)) {
@@ -664,7 +664,7 @@ router.put('/roles/:id/permissions', requirePermission('admin.roles.manage'), as
 router.post('/role-templates/:id/propagate', requireSuperAdmin, async (req, res) => {
   void req;
   return res.status(410).json({
-    error: '?? ????? ??????? ??????? ??? ??????. ??????? ????? ???????? ??????? ????? ?????????? ?? ???????.',
+    error: 'تم إيقاف نشر صلاحيات القالب على الأدوار. تُعدَّل صلاحيات كل دور مباشرة من صفحة الأدوار والصلاحيات.',
   });
 });
 
@@ -1106,7 +1106,7 @@ router.post('/hr-users', requirePermission('admin.roles.users.manage'), async (r
       const roleCheck = await validateTemplateRoleAssignment(Number(roleId));
       if (roleCheck.ok === false) {
         return res.status(400).json({
-          error: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+          error: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
         });
       }
       const scopeCheck = await assertRoleWithinActorScope(authContext, Number(roleId));
@@ -1208,7 +1208,7 @@ router.put('/hr-users/:id', requirePermission('admin.roles.users.manage'), async
       const roleCheck = await validateTemplateRoleAssignment(Number(roleId));
       if (roleCheck.ok === false) {
         return res.status(400).json({
-          error: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+          error: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
         });
       }
       const scopeCheck = await assertRoleWithinActorScope(authContext, Number(roleId));
