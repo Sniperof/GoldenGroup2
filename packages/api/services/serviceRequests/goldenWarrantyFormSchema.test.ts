@@ -57,3 +57,16 @@ test('golden warranty rejects price, multiple devices, and referrer semantics', 
   assert.equal(result.ok, false);
   assert.deepEqual(result.unknownFields.sort(), ['deviceModelIds', 'price', 'referrerMode']);
 });
+
+// QA 2026-12-20: notes are optional; a request without them was refused with
+// missing_problem_description because the notes were its only description.
+test('a golden-warranty request always has a description, with or without notes', async () => {
+  const { goldenWarrantyProblemDescription } = await import('./goldenWarrantyFormSchema.js');
+  assert.equal(goldenWarrantyProblemDescription(undefined), 'طلب ضمان ذهبي');
+  assert.equal(goldenWarrantyProblemDescription('   '), 'طلب ضمان ذهبي');
+  assert.equal(goldenWarrantyProblemDescription(' بعد الساعة 5 '), 'طلب ضمان ذهبي - بعد الساعة 5');
+  const { readFileSync } = await import('node:fs');
+  for (const file of ['./mobileGoldenWarrantyIntake.ts', './internalGoldenWarrantyRequest.ts']) {
+    assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /problemDescription: goldenWarrantyProblemDescription\(/, file);
+  }
+});

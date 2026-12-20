@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { createServiceRequest } from './createService.js';
+import { goldenWarrantyProblemDescription } from './goldenWarrantyFormSchema.js';
 
 function normalizePeriods(value: unknown): Array<{ months: number; label: string }> {
   if (!Array.isArray(value)) return [];
@@ -95,7 +96,8 @@ export async function createInternalGoldenWarrantyRequest(input: {
     reportedDeviceSelection: 'registered_device',
     reportedDeviceModelId: Number(device.device_model_id),
     reportedDeviceSnapshot,
-    problemDescription: typeof input.request.notes === 'string' ? input.request.notes.trim() || null : null,
+    // Notes are optional; the type supplies its description (QA, 2026-12-20).
+    problemDescription: goldenWarrantyProblemDescription(input.request.notes),
     attachments: [],
     safetyIndicatorCodes: [],
     serviceAddress: null,
