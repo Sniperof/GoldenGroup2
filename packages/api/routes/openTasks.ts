@@ -1,3 +1,4 @@
+import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
 import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
 import { Router } from 'express';
 import pool from '../db.js';
@@ -1294,21 +1295,17 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مفعل حاليا` });
   }
   if (!taskTypeConfig.allowMultiple && !['device_delivery', 'device_installation', 'device_activation', 'device_checkup', 'device_disconnection', 'device_retrieval', 'device_return', 'device_transfer'].includes(taskType)) {
-    const { rows: activeDuplicateRows } = await pool.query(
-      `SELECT id, status
-       FROM open_tasks
-       WHERE client_id = $1
-         AND task_type = $2
-         AND status NOT IN ('completed', 'closed', 'cancelled')
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      [clientId, taskType],
-    );
-    if (activeDuplicateRows.length > 0) {
+    // DEF-050: a done task still counts while its visit has not ended in the field.
+    const activeDuplicate = await findActiveSameTypeTask(pool, Number(clientId), String(taskType));
+    if (activeDuplicate) {
       return res.status(409).json({
-        error: 'لا يمكن إنشاء مهمة ثانية من نفس النوع لهذا الزبون قبل إغلاق المهمة النشطة',
-        existingTaskId: activeDuplicateRows[0].id,
-        existingTaskStatus: activeDuplicateRows[0].status,
+        error: activeSameTypeTaskMessage(
+          activeDuplicate,
+          'لا يمكن إنشاء مهمة ثانية من نفس النوع لهذا الزبون قبل إغلاق المهمة النشطة',
+        ),
+        existingTaskId: activeDuplicate.id,
+        existingTaskStatus: activeDuplicate.status,
+        existingTaskVisitId: activeDuplicate.openVisitId,
       });
     }
   }

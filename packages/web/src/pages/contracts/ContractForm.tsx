@@ -257,6 +257,11 @@ export default function ContractForm() {
     const visitCreationId = rawVisitCreationId && /^\d+$/.test(rawVisitCreationId) && Number(rawVisitCreationId) > 0
         ? Number(rawVisitCreationId)
         : null;
+    // DEF-050: the device-demo task the contract comes from (a visit may hold several).
+    const rawVisitTaskCreationId = !isEdit ? searchParams.get('visitTaskId') : null;
+    const visitTaskCreationId = rawVisitTaskCreationId && /^\d+$/.test(rawVisitTaskCreationId) && Number(rawVisitTaskCreationId) > 0
+        ? Number(rawVisitTaskCreationId)
+        : null;
     const currentUser = useAuthStore(s => s.user);
     const hasPermission = useAuthStore(s => s.hasPermission);
     const getPermissionScope = useAuthStore(s => s.getPermissionScope);
@@ -317,7 +322,7 @@ export default function ContractForm() {
             return;
         }
         const creationContextRequest = visitCreationId
-            ? api.contracts.getCreationContextForVisit(visitCreationId)
+            ? api.contracts.getCreationContextForVisit(visitCreationId, visitTaskCreationId)
             : Promise.resolve(null);
 
         creationContextRequest
@@ -586,7 +591,7 @@ export default function ContractForm() {
                 setLoadError(err?.message ?? 'تعذّر تجهيز نموذج العقد');
             })
             .finally(() => setLoading(false));
-    }, [isEdit, editId, rawVisitCreationId, visitCreationId, hasPermission]);
+    }, [isEdit, editId, rawVisitCreationId, visitCreationId, visitTaskCreationId, hasPermission]);
 
     // ─── 1. Customer & Legal ───
     const [customerSearch, setCustomerSearch] = useState('');
@@ -1592,7 +1597,10 @@ export default function ContractForm() {
                 sourceVisit: visitCreationContext
                     ? `field_visit:${visitCreationContext.visitId}`
                     : (saleSource === 'device_demo_task' ? (sourceTaskId.trim() || null) : null),
-                ...(visitCreationContext ? { sourceVisitId: visitCreationContext.visitId } : {}),
+                ...(visitCreationContext ? {
+                    sourceVisitId: visitCreationContext.visitId,
+                    sourceVisitTaskId: visitCreationContext.deviceDemoTask.visitTaskId,
+                } : {}),
                 discountId: (isNoFinancialObligations || !selectedDiscountId) ? null : Number(selectedDiscountId),
                 appliedDeviceDiscountId: (isNoFinancialObligations || !selectedDiscountId) ? null : Number(selectedDiscountId),
                 paymentType: finalPaymentType,

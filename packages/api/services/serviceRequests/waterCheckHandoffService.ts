@@ -16,6 +16,7 @@ import {
   type ServiceResult,
 } from './_shared.js';
 import { persistOpenTaskSnapshots } from '../../routes/openTasks.js';
+import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../activeSameTypeTask.js';
 
 export const WATER_CHECK_DEVICE_DEMO_CREATION_ORIGIN = 'manual_creation' as const;
 
@@ -301,25 +302,18 @@ export async function handoffWaterCheckToDeviceDemo(
     }
 
     if (taskTypeRows[0].allowMultiple !== true) {
-      const { rows: activeDuplicateRows } = await tx.client.query<{ id: number; status: string }>(
-        `SELECT id, status
-           FROM open_tasks
-          WHERE client_id = $1
-            AND task_type = 'device_demo'
-            AND status NOT IN ('completed', 'closed', 'cancelled')
-          ORDER BY created_at DESC
-          LIMIT 1`,
-        [clientId],
-      );
-      if (activeDuplicateRows.length > 0) {
+      // DEF-050: same rule as POST /open-tasks (a done demo counts until its visit ends).
+      const activeDuplicate = await findActiveSameTypeTask(tx.client, clientId, 'device_demo');
+      if (activeDuplicate) {
         await rollbackTx(tx);
         return {
           ok: false,
           code: 'active_device_demo_exists',
-          message: 'لا يمكن تحويل الطلب لأن الزبون لديه مهمة عرض جهاز نشطة.',
+          message: activeSameTypeTaskMessage(activeDuplicate, 'لا يمكن تحويل الطلب لأن الزبون لديه مهمة عرض جهاز نشطة.'),
           details: {
-            existingTaskId: activeDuplicateRows[0].id,
-            existingTaskStatus: activeDuplicateRows[0].status,
+            existingTaskId: activeDuplicate.id,
+            existingTaskStatus: activeDuplicate.status,
+            existingTaskVisitId: activeDuplicate.openVisitId,
           },
         };
       }

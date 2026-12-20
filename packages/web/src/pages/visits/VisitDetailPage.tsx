@@ -182,6 +182,38 @@ function getDerivedOutcomeMeta(task: any) {
     };
 }
 
+type ContractDemoTasks = { taskIds: number[]; note: string | null };
+
+function readContractDemoTasks(context: VisitContractCreationContext): ContractDemoTasks {
+    const ids = Array.isArray(context.contractDemoTaskIds) && context.contractDemoTaskIds.length > 0
+        ? context.contractDemoTaskIds
+        : [context.deviceDemoTask.visitTaskId];
+    return { taskIds: ids.map(Number), note: null };
+}
+
+/**
+ * Refusals that only mean «no contract from this visit yet» stay silent; a
+ * visit holding several eligible demos lists them; anything else is shown
+ * (DEF-050: the page used to hide every refusal).
+ */
+const SILENT_CONTRACT_CONTEXT_CODES = new Set([
+    'DEVICE_DEMO_TASK_CARDINALITY_INVALID',
+    'DEVICE_DEMO_RESULT_NOT_ELIGIBLE',
+    'ACCEPTED_OFFER_REQUIRED',
+    'ASSIGNMENT_FORBIDDEN',
+]);
+
+function readContractContextRefusal(err: any): ContractDemoTasks {
+    const payload = err?.payload ?? {};
+    if (payload.code === 'DEVICE_DEMO_TASK_SELECTION_REQUIRED' && Array.isArray(payload.visitTaskIds)) {
+        return { taskIds: payload.visitTaskIds.map(Number), note: null };
+    }
+    if (err?.status === 403 || SILENT_CONTRACT_CONTEXT_CODES.has(payload.code)) {
+        return { taskIds: [], note: null };
+    }
+    return { taskIds: [], note: err?.message ?? 'تعذّر تجهيز بيانات العقد' };
+}
+
 function formatTime(ts: string | null | undefined) {
     if (!ts) return null;
     try { return new Date(ts).toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit', numberingSystem: 'latn' }); }
@@ -238,7 +270,10 @@ export default function VisitDetailPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
-    const [contractCreationContext, setContractCreationContext] = useState<VisitContractCreationContext | null>(null);
+    // DEF-050: the device-demo tasks that can become a contract (a visit may hold
+    // several), and why none can when the refusal is not an expected one.
+    const [contractDemoTaskIds, setContractDemoTaskIds] = useState<number[]>([]);
+    const [contractContextNote, setContractContextNote] = useState<string | null>(null);
 
     const [surveyOpen, setSurveyOpen] = useState(false);
     const [referralOpen, setReferralOpen] = useState(false);
@@ -265,14 +300,17 @@ export default function VisitDetailPage() {
             const [data, creationContext] = await Promise.all([
                 api.fieldVisits.get(visitId),
                 hasPermission('contracts.create')
-                    ? api.contracts.getCreationContextForVisit(visitId).catch(() => null)
-                    : Promise.resolve(null),
+                    ? api.contracts.getCreationContextForVisit(visitId)
+                        .then(readContractDemoTasks, readContractContextRefusal)
+                    : Promise.resolve({ taskIds: [], note: null }),
             ]);
             setVisit(data);
-            setContractCreationContext(creationContext);
+            setContractDemoTaskIds(creationContext.taskIds);
+            setContractContextNote(creationContext.note);
         } catch (err: any) {
             setError(err?.message ?? 'تعذّر تحميل الزيارة');
-            setContractCreationContext(null);
+            setContractDemoTaskIds([]);
+            setContractContextNote(null);
         } finally {
             setLoading(false);
         }
@@ -915,11 +953,15 @@ export default function VisitDetailPage() {
                                                 <ClipboardCheck className="w-3.5 h-3.5" /> تعديل النتيجة
                                             </button>
                                         )}
-                                        {contractCreationContext
-                                            && Number(task.id) === Number(contractCreationContext.deviceDemoTask.visitTaskId) && (
+                                        {task.task_type === 'device_demo' && contractContextNote && contractDemoTaskIds.length === 0 && (
+                                            <span className="text-xs text-amber-700 bg-amber-50 px-2 py-1 rounded inline-flex items-center gap-1">
+                                                <AlertCircle className="w-3 h-3" /> لا يمكن إنشاء عقد من هذه الزيارة: {contractContextNote}
+                                            </span>
+                                        )}
+                                        {contractDemoTaskIds.includes(Number(task.id)) && (
                                             <button
                                                 type="button"
-                                                onClick={() => navigate(`/contracts/new?visitId=${visit.id}`)}
+                                                onClick={() => navigate(`/contracts/new?visitId=${visit.id}&visitTaskId=${task.id}`)}
                                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 transition-colors"
                                             >
                                                 <FileText className="w-3.5 h-3.5" />

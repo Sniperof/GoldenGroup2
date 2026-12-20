@@ -205,6 +205,8 @@ export interface VisitContractCreationContext {
     finalDecision: string;
   };
   acceptedOfferCount: number;
+  /** DEF-050: every device-demo task of the visit that can become a contract. */
+  contractDemoTaskIds: number[];
   eligibleOffers: Array<{
     id: number;
     deviceModelId: number;
@@ -1764,8 +1766,8 @@ export const api = {
       );
     },
     get: (id: number) => request<any>(`/contracts/${id}`),
-    getCreationContextForVisit: (visitId: number) =>
-      request<VisitContractCreationContext>(`/contracts/creation-context/visit/${visitId}`),
+    getCreationContextForVisit: (visitId: number, visitTaskId?: number | null) =>
+      request<VisitContractCreationContext>(`/contracts/creation-context/visit/${visitId}${visitTaskId ? `?visitTaskId=${visitTaskId}` : ''}`),
     searchCustomers: (query: string, signal?: AbortSignal) => {
       const qs = new URLSearchParams({ q: query, limit: '20' });
       return request<ContractCustomerLookupResponse>(`/contracts/customer-lookup?${qs.toString()}`, { signal });
