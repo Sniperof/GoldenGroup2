@@ -415,7 +415,10 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                 setOriginChannel(normalizeOriginChannel(initialData.sourceChannel as string | undefined));
                 setReferralNameSnapshot(initialData.referrerName || '');
                 setClientSearch(initialData.referrerType === 'Client' ? (initialData.referrerName || '') : '');
-                setSelectedClientId(initialData.referrerType === 'Client' ? (initialData.referralEntityId || null) : null);
+                // DEF-051: a draft may name the referring client as referrerId.
+                setSelectedClientId(initialData.referrerType === 'Client'
+                    ? (initialData.referralEntityId || (initialData as { referrerId?: number | null }).referrerId || null)
+                    : null);
                 setGender((initialData.gender as any) || '');
                 setNationalId(initialData.nationalId || '');
                 setBirthDate(initialData.birthDate ? initialData.birthDate.slice(0, 10) : '');
