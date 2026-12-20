@@ -54,7 +54,7 @@ import {
   type InstallmentKind,
 } from './installmentCollectionTasks.js';
 import { findUnavailableDeviceModelsForNewCommercialUse } from './catalogActiveStateService.js';
-import { assertCanRecordSuccessfulDeviceTaskResult } from './deviceTaskEligibilityGuard.js';
+import { assertCanRecordSuccessfulDeviceTaskResult, deviceStatusLabel, retrievableDeviceStatuses } from './deviceTaskEligibilityGuard.js';
 import { isInstallationGeoLevel, INSTALLATION_GEO_LEVEL_ERROR } from '../lib/installationGeoLevel.js';
 import {
   assertActiveGoldenWarrantyCardLinks,
@@ -4720,8 +4720,14 @@ export async function applyDeviceRetrievalResult(
     if (!isPositiveInteger(vt.device_id)) {
       throw new ResultValidationError('مهمة سحب الجهاز يجب أن ترتبط بجهاز مثبت');
     }
-    if (vt.device_status !== 'out_of_service') {
-      throw new ResultValidationError('لا يمكن تسجيل سحب إلا لجهاز حالته out_of_service');
+    // DEF-049: a trial return takes a device still at the customer; the purpose
+    // is the task's own (trial-retrieval sets it), never the result body's.
+    if (!retrievableDeviceStatuses(vt.retrieval_purpose).includes(String(vt.device_status))) {
+      throw new ResultValidationError(
+        vt.retrieval_purpose === 'trial_return'
+          ? `لا يمكن تسجيل سحب جهاز التجربة إلا لجهاز موجود لدى الزبون (حالة الجهاز: «${deviceStatusLabel(vt.device_status)}»)`
+          : `لا يمكن تسجيل سحب إلا لجهاز مفكوك حالته «خارج الخدمة» (حالة الجهاز: «${deviceStatusLabel(vt.device_status)}»)`,
+      );
     }
     if (vt.service_branch_status === 'inactive') {
       throw new ResultValidationError('فرع الخدمة المحدد موقوف عن العمل');
@@ -4738,6 +4744,8 @@ export async function applyDeviceRetrievalResult(
       taskType: 'device_retrieval',
       installedDeviceId: Number(vt.device_id),
       finalDecision: shape.decision,
+      // trial_return only when the task says so (assertRetrievalShape).
+      retrievalPurpose: shape.retrievalPurpose,
     });
     let refusalReasonId: number | null = null;
     let rescheduleReasonId: number | null = null;

@@ -1,4 +1,23 @@
 import type { PoolClient } from 'pg';
+import { DEVICE_STATUS_LABELS } from './deviceLifecycleTimeline.js';
+
+/** A device status as the screens name it, for refusal messages. */
+export function deviceStatusLabel(status: string | null | undefined): string {
+  return status ? (DEVICE_STATUS_LABELS[status] ?? status) : '—';
+}
+
+/**
+ * DEF-049: a trial return ends the trial with the device still at the customer
+ * («سحب الجهاز» on the trial contract creates the retrieval directly, with no
+ * disconnection). The visit disconnects and takes the device in one step, so it
+ * accepts any status of a device at the customer. Other retrievals still follow
+ * a disconnection (out_of_service).
+ */
+export const TRIAL_RETURN_RETRIEVABLE_STATUSES = ['active', 'installed', 'faulty', 'out_of_service'] as const;
+
+export function retrievableDeviceStatuses(retrievalPurpose: string | null | undefined): readonly string[] {
+  return retrievalPurpose === 'trial_return' ? TRIAL_RETURN_RETRIEVABLE_STATUSES : ['out_of_service'];
+}
 
 export type DeviceTaskType =
   | 'device_delivery'
@@ -110,6 +129,8 @@ export async function assertCanRecordSuccessfulDeviceTaskResult(
     taskType: DeviceTaskType;
     installedDeviceId: number;
     finalDecision: string | null | undefined;
+    /** device_retrieval only: the task's own purpose (never the result body's). */
+    retrievalPurpose?: string | null;
   },
 ): Promise<void> {
   if (!isSuccessfulDeviceTaskDecision(input.taskType, input.finalDecision)) return;
@@ -145,6 +166,12 @@ export async function assertCanRecordSuccessfulDeviceTaskResult(
       assertStatus(input.taskType, status, ['active', 'installed', 'faulty', 'out_of_service'], 'لا يمكن تسجيل فك ناجح إلا لجهاز موجود لدى الزبون');
       return;
     case 'device_retrieval':
+      if (input.retrievalPurpose === 'trial_return') {
+        // DEF-049: disconnected and taken in the same visit; no prior disconnection.
+        assertStatus(input.taskType, status, [...TRIAL_RETURN_RETRIEVABLE_STATUSES],
+          `لا يمكن تسجيل سحب جهاز التجربة إلا لجهاز موجود لدى الزبون (حالة الجهاز: «${deviceStatusLabel(status)}»)`);
+        return;
+      }
       assertStatus(input.taskType, status, ['out_of_service'], 'لا يمكن تسجيل سحب ناجح إلا لجهاز مفكوك حالته خارج الخدمة');
       if (!(await hasSuccessfulDisconnection(db, input.installedDeviceId))) {
         throw new DeviceTaskEligibilityError('لا يمكن تسجيل سحب ناجح قبل وجود مهمة فك ناجحة سابقة للجهاز');
