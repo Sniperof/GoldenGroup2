@@ -67,7 +67,7 @@
 - `teamKey` يجب أن يطابق `team_X` أو `solo_X`.
 - `branchId` يؤخذ من `req.authContext.actingBranchId`.
 - غياب الفرع الفعّال يؤدي إلى `400` برسالة `A branch context is required`.
-- `solo_X` يرجع نتيجة فارغة لأهداف التسويق بسبب `SOLO_HAS_NO_MARKETING_LOAD`.
+- فريق الطوارئ (`solo_X`) يُعامل مثل أي فريق: يأخذ ما يسمح به نوعه، وتدخل مهامه المسندة كشف اتصاله (DEF-044، 2026-12-20). وأُلغي السبب `SOLO_HAS_NO_MARKETING_LOAD`.
 - غياب توزيع المسار يرجع نتيجة فارغة بسبب `ROUTE_ASSIGNMENT_NOT_FOUND`.
 
 ---

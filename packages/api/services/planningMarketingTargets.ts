@@ -1,6 +1,6 @@
 import pool from '../db.js';
 import { resolveTeamPlanningScopeForTeam } from './teamPlanningScope.js';
-import { TEAM_KEY_PATTERN, isEmergencyTeam, loadResolvedTeam } from './daySchedule.js';
+import { TEAM_KEY_PATTERN, loadResolvedTeam } from './daySchedule.js';
 import { applyTeamCapability, grainKey, type BlockedGrain } from './teamCapability.js';
 import {
   buildPlanningContactContextAvailablePredicate,
@@ -512,10 +512,9 @@ export async function getPlanningMarketingTargets(params: {
     throw new Error('teamKey must be team_X or solo_X');
   }
 
+  // DEF-044: an emergency team is counted like any other team; its type's
+  // allowed task types (applyTeamCapability) decide what it takes.
   const team = await loadResolvedTeam(pool, date, teamKey);
-  if (team && isEmergencyTeam(team)) {
-    return buildEmptyResponse({ teamKey, reason: 'SOLO_HAS_NO_MARKETING_LOAD' });
-  }
   if (!team) {
     return buildEmptyResponse({ teamKey, reason: 'TEAM_NOT_FOUND' });
   }
@@ -588,7 +587,7 @@ export async function getPlanningMarketingTargets(params: {
   // EACH zone, and no task is hidden behind a "newest task per client" pick.
   // Filters mirror #2: client active/not deleted, block conditions, unfinished
   // visit, department gate, grain held by another team, ownership scope.
-  // DEC-026: the rows come back per task so the capability rule (D5/D6/D7)
+  // DEC-026: the rows come back per task so the capability rule (D5/D6)
   // runs exactly as in #2 before counting.
   const { rows: countTaskRows } = await pool.query(
     `
@@ -1152,7 +1151,7 @@ export async function getPlanningWorkScope(params: {
   //   2) device-basis task  -> open_tasks.device_id -> installed_devices.installation_geo_unit_id
   // Ownership is a separate eligibility condition; it must not replace the
   // task-location check.
-  // DEC-026 D5/D6/D7: the team type's allowed task types (the emergency type
+  // DEC-026 D5/D6: the team type's allowed task types (the emergency type
   // allows emergency_maintenance only — DEC-006 D31). Applied after the query
   // by applyTeamCapability, which needs every eligible task of a grain.
   const allowedTaskTypes = teamEntry.allowedTaskTypes;
@@ -1407,7 +1406,7 @@ export async function getPlanningWorkScope(params: {
     queryParams,
   );
 
-  // DEC-026 D5/D6/D7 — same rule as the count (#1).
+  // DEC-026 D5/D6 — same rule as the count (#1).
   const capability = applyTeamCapability(taskRows as any[], allowedTaskTypes, (r: any) => ({
     clientId: Number(r.clientId),
     zoneId: r.effectiveZoneId == null ? null : Number(r.effectiveZoneId),
@@ -1515,10 +1514,12 @@ export async function getAssignedLeadsForTeam(params: {
   const { date, teamKey, branchId, db = pool } = params;
 
   // Resolve supervisor for contact-target creation (same as in getPlanningMarketingTargets)
-  const team = TEAM_KEY_PATTERN.test(teamKey) ? await loadResolvedTeam(db, date, teamKey) : null;
-  if (!TEAM_KEY_PATTERN.test(teamKey) || (team && isEmergencyTeam(team))) {
-    return { leads: [], supervisorHrUserId: null, reason: 'SOLO_HAS_NO_MARKETING_LOAD' };
+  // DEF-044: every team type, the emergency one included, gets the tasks
+  // assigned to it for D into its call list.
+  if (!TEAM_KEY_PATTERN.test(teamKey)) {
+    return { leads: [], supervisorHrUserId: null, reason: 'INVALID_TEAM_KEY' };
   }
+  const team = await loadResolvedTeam(db, date, teamKey);
 
   let supervisorHrUserId: number | null = null;
   if (team) {
