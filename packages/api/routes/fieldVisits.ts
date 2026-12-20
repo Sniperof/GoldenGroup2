@@ -11,6 +11,7 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
+import { eligibleHrUserWithPermissionCondition } from '../services/assigneeEligibility.js';
 import { HIDDEN_OPERATIONAL_TASK_TYPES, taskStatusLabel, taskTypeLabel, visitStatusLabel } from '@golden-crm/shared';
 import type { AuthContext, VisitResultTaskType } from '@golden-crm/shared';
 import {
@@ -3076,6 +3077,26 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
     }
 
     const ownerUserId = visit.team_responsible_user_id ?? authContext.userId ?? null;
+    const creatorUserId = authContext.userId ?? ownerUserId;
+
+    // DEF-047: assign the list to its owner (D47 team snapshot), as a list made
+    // on the name-lists page is assigned to its owner. ASSIGNED-scope view/edit
+    // read assigned_hr_user_id only, so an empty assignee hid the list from its
+    // own supervisor. Same eligibility rule as the page; an ineligible owner
+    // leaves the list unassigned for manual assignment.
+    let assignedHrUserId: number | null = null;
+    if (ownerUserId != null) {
+      const { rows: eligibleRows } = await pool.query(
+        `SELECT u.id
+           FROM hr_users u
+           LEFT JOIN roles r ON r.id = u.role_id
+           LEFT JOIN employees e ON e.id = u.employee_id
+          WHERE u.id = $1
+            AND ${eligibleHrUserWithPermissionCondition('u', 'r', 'e', 'candidates.name_lists.can_be_assigned')}`,
+        [ownerUserId],
+      );
+      assignedHrUserId = eligibleRows[0] ? Number(eligibleRows[0].id) : null;
+    }
 
     const { rows: created } = await pool.query(
       `INSERT INTO referral_sheets (
@@ -3088,7 +3109,8 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
          target_candidates,
          status,
          referral_date,
-         created_by
+         created_by,
+         assigned_hr_user_id
        ) VALUES (
          'client', $1,
          $2, $3,
@@ -3099,9 +3121,11 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
          $7,
          'New',
          $8,
-         $5
+         $9,
+         $10
        )
-       RETURNING id, target_candidates AS "targetCandidates", status, owner_user_id AS "ownerUserId"`,
+       RETURNING id, target_candidates AS "targetCandidates", status, owner_user_id AS "ownerUserId",
+                 assigned_hr_user_id AS "assignedHrUserId"`,
       [
         visit.client_id,
         visit.client_name ?? null,
@@ -3111,6 +3135,8 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
         visit.branch_id,
         targetCandidates,
         String(visit.scheduled_date ?? '').slice(0, 10),
+        creatorUserId,
+        assignedHrUserId,
       ],
     );
 
