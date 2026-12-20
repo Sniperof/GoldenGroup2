@@ -452,6 +452,10 @@ router.put(
  *       500:
  *         description: Server error
  */
+// DEF-046: `name` is the catalog name (name_ar first). The legacy name column
+// still holds generic imported descriptions for devices never re-saved.
+const FOR_SALE_NAME_SQL = `COALESCE(NULLIF(BTRIM(name_ar), ''), NULLIF(BTRIM(name), ''), NULLIF(BTRIM(name_en), ''))`;
+
 router.get(
   '/for-sale',
   requirePermission('device_models.task_lookup', 'device_models.lookup', 'reference_data.lookup'),
@@ -459,11 +463,11 @@ router.get(
   try {
     if (req.user?.isSuperAdmin === true) {
       const { rows } = await pool.query(
-        `SELECT id, name, category
+        `SELECT id, ${FOR_SALE_NAME_SQL} AS name, category
          FROM device_models
          WHERE deleted_at IS NULL
            AND is_active = TRUE
-         ORDER BY name ASC, id ASC`,
+         ORDER BY 2 ASC, id ASC`,
       );
       return res.json(rows);
     }
@@ -498,10 +502,10 @@ router.get(
     }
 
     const { rows } = await pool.query(
-      `SELECT id, name, category
+      `SELECT id, ${FOR_SALE_NAME_SQL} AS name, category
        FROM device_models
        WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND is_active = TRUE
-       ORDER BY name ASC, id ASC`,
+       ORDER BY 2 ASC, id ASC`,
       [deviceModelIds],
     );
     return res.json(rows);

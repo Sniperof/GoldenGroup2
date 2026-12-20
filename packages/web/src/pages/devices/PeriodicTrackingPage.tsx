@@ -14,6 +14,7 @@ import BranchScopeIndicator from '../../components/BranchScopeIndicator';
 import { useGeoCascade, GeoCascadeFields } from '../../components/filters/GeoCascadeFilter';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
+import { deviceModelName } from '../../lib/deviceModelLabel';
 import { FaultyDeviceFlag, PERIODIC_STATE_CONFIG, periodicStateDetail } from '../../components/devices/PeriodicCommitmentBadge';
 import type { PeriodicTrackingRow, PeriodicTrackingState, PeriodicCommitmentStatus } from '../../lib/api';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -115,7 +116,7 @@ export default function PeriodicTrackingPage() {
 
     useEffect(() => {
         api.deviceModels.list({ activeOnly: true })
-            .then((list) => setDeviceModelOptions((list as any[]).map((m) => ({ id: m.id, name: m.name ?? m.modelName ?? String(m.id) }))))
+            .then((list) => setDeviceModelOptions((list as any[]).map((m) => ({ id: m.id, name: deviceModelName(m) }))))
             .catch(() => setDeviceModelOptions([]));
     }, []);
 

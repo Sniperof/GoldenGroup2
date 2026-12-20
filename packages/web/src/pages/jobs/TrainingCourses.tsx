@@ -5,6 +5,7 @@ import { useTrainingStore } from '../../hooks/useTrainingStore';
 import type { CreateTrainingCourseRequest, DeviceModel } from '../../lib/types';
 import { authFetch } from '../../lib/authFetch';
 import { api } from '../../lib/api';
+import { deviceModelHint, deviceModelName } from '../../lib/deviceModelLabel';
 import PageHeader from '../../components/ui/PageHeader';
 import {
   GraduationCap, Plus, Search, Filter, ChevronDown,
@@ -382,7 +383,11 @@ export default function TrainingCourses() {
                     placeholder="لا يوجد / اختياري"
                     ariaLabel="الجهاز"
                     className="w-full"
-                    options={deviceModels.map(d => ({ value: d.name, label: `${d.name} ${d.brand ? `— ${d.brand}` : ''}` }))}
+                    options={deviceModels.map(d => {
+                      // DEF-046: label from the catalog name; value stays d.name (stored as device_name text).
+                      const hint = deviceModelHint(d);
+                      return { value: d.name, label: hint ? `${deviceModelName(d)} — ${hint}` : deviceModelName(d) };
+                    })}
                   />
                 </div>
 
