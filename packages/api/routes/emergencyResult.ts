@@ -52,6 +52,7 @@ import { resolveResultReason, ResultReasonError } from '../services/resultReason
 import { assertVisitEditable, loadVisitEditState } from '../services/visitResultRevert.js';
 import { ensureMaintenanceSnapshot, writeMaintenanceJournal } from '../services/maintenanceAttemptJournal.js';
 import { FxRateMissingError, attachUsdDues, getRateOn, snapshotMaintenanceUsdRate } from '../services/fxRates.js';
+import { loadVisitFieldCrewForTask } from '../services/visitFieldCrew.js';
 
 const router = Router();
 
@@ -780,6 +781,7 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
                 resolved_at AS "resolvedAt",
                 resolution_recorded_by_user_id AS "resolutionRecordedByUserId",
                 repaired_by_employee_id AS "repairedByEmployeeId",
+                (SELECT e.name FROM employees e WHERE e.id = repaired_by_employee_id) AS "repairedByEmployeeName",
                 resolution_visit_task_id AS "resolutionVisitTaskId",
                 resolution_notes AS "resolutionNotes",
                 no_resolve_reason AS "noResolveReason",
@@ -793,6 +795,17 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
       derivedOutcome = await computeDerivedOutcome(taskId);
     }
 
+    // DEF-048: «الفني الذي أصلح» comes from the visit's own field crew, not the
+    // employee directory. The visit task named by the screen, else the task's latest.
+    const crew = await loadVisitFieldCrewForTask(taskId, req.query.visitTaskId);
+    const fieldCrew = crew
+      ? {
+          visitTaskId: crew.visitTaskId,
+          members: crew.members.map(({ id, name, slotLabel, isLead }) => ({ id, name, slotLabel, isLead })),
+          defaultEmployeeId: crew.defaultEmployeeId,
+        }
+      : null;
+
     res.json({
       taskId,
       taskMeta: {
@@ -803,15 +816,6 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
         sourceServiceRequestId: meta.sourceServiceRequestId ?? null,
         problemServiceRequestId,
         installedDeviceId:      meta.installedDeviceId ?? null,
-        // Technician derived from team_snapshot (one technician per team).
-        // Field is exposed flat so the wizard can auto-fill repaired_by.
-        technicianEmployeeId:
-          meta.teamSnapshot?.technician?.id
-            ?? meta.teamSnapshot?.technicianEmployeeId
-            ?? null,
-        technicianName:
-          meta.teamSnapshot?.technician?.name
-            ?? null,
         // Periodic visit fees are covered by this agreement (null = not covered).
         serviceAgreementCoverage: meta.taskType === 'periodic_maintenance'
           ? await findCoveringServiceAgreement(pool, meta.installedDeviceId ?? null)
@@ -820,6 +824,7 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
       periodicAttachmentCandidate,
       directWorkshopRetrieval,
       problems,
+      fieldCrew,
       derivedOutcome,
       phases: {
         preState:  preRow  ? mapTechState(preRow)  : null,

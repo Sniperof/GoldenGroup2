@@ -42,16 +42,13 @@ interface Props {
   contractId?: number | null;
   maintenanceKind?: MaintenanceKind;
   readOnly?: boolean;
-  /** Visit-level technician (executing team). Overrides open_task.team_snapshot for problem auto-fill. */
-  visitTechnicianEmployeeId?: number | null;
-  visitTechnicianName?: string | null;
   /** Fires after the final phase (costs) saves successfully. */
   onCostsSaved?: () => void;
   /** After the visit completed, every save carries the editor's reason. */
   editReason?: ResultReasonInput | null;
 }
 
-export default function EmergencyResultWizard({ taskId, visitId = null, visitTaskId = null, contractId, maintenanceKind = 'emergency', readOnly = false, visitTechnicianEmployeeId = null, visitTechnicianName = null, onCostsSaved, editReason = null }: Props) {
+export default function EmergencyResultWizard({ taskId, visitId = null, visitTaskId = null, contractId, maintenanceKind = 'emergency', readOnly = false, onCostsSaved, editReason = null }: Props) {
   const [result, setResult]       = useState<any>(null);
   const [loading, setLoading]     = useState(true);
   const [activePhase, setActive]  = useState<PhaseKey>('preState');
@@ -65,7 +62,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
 
   const load = () => {
     setLoading(true);
-    api.emergencyResult.get(taskId)
+    api.emergencyResult.get(taskId, visitTaskId)
       .then(r => {
         setResult(r);
         // Auto-advance to first incomplete phase
@@ -179,8 +176,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
               taskId={taskId}
               serviceRequestId={problemServiceRequestId}
               installedDeviceId={result.taskMeta.installedDeviceId ?? null}
-              defaultTechnicianEmployeeId={visitTechnicianEmployeeId ?? result.taskMeta.technicianEmployeeId ?? null}
-              defaultTechnicianName={visitTechnicianName ?? result.taskMeta.technicianName ?? null}
+              fieldCrew={result.fieldCrew ?? null}
               problems={result.problems ?? []}
               derivedOutcome={result.derivedOutcome ?? null}
               readOnly={readOnly}
