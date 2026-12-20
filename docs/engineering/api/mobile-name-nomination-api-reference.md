@@ -17,6 +17,7 @@ Load the active occupation vocabulary and live request limits from `GET /api/app
   "requestType": "name_nomination",
   "formVersion": "name_nomination.mobile.v2",
   "requesterFirstName": "سارة",
+  "requesterFatherName": "محمد",
   "requesterLastName": "خالد",
   "requesterPhone": "0999999999",
   "requesterPhoneHasWhatsapp": true,
@@ -25,6 +26,7 @@ Load the active occupation vocabulary and live request limits from `GET /api/app
   "names": [
     {
       "firstName": "أحمد",
+      "fatherName": "علي",
       "lastName": "محمود",
       "governorate": 1,
       "cityOrArea": 12,
@@ -40,13 +42,15 @@ Load the active occupation vocabulary and live request limits from `GET /api/app
 }
 ```
 
-For an authenticated customer, omit `requesterFirstName`, `requesterLastName`, `requesterPhone`, and `requesterPhoneHasWhatsapp`; the server derives them from the account. An optional request-specific secondary phone is accepted and does not update the CRM profile.
+`requesterFatherName` is optional and follows the same rules as `requesterLastName`; omit the key when it is empty.
+
+For an authenticated customer, omit `requesterFirstName`, `requesterFatherName`, `requesterLastName`, `requesterPhone`, and `requesterPhoneHasWhatsapp`; the server derives them from the account. An optional request-specific secondary phone is accepted and does not update the CRM profile.
 
 For an OTP visitor, `requesterFirstName` is required and the verified phone is authoritative. `requesterPhone` may be omitted; when supplied it must match the verified phone. For an unverified device, requester first name and `requesterPhone` are required.
 
 ## Name fields
 
-Every item requires `firstName`, `governorate`, and `primaryPhone`. `lastName`, `cityOrArea`, `subArea`, `neighborhood`, `occupation`, both WhatsApp flags, and the secondary phone are optional. `secondaryPhoneHasWhatsapp` is forbidden without `secondaryPhone`. Geography values are active SmartGeo IDs and must form a contiguous parent chain. `cityOrArea` and `subArea` are respectively SmartGeo levels 2 and 3; they are not a separate hierarchy.
+Every item requires `firstName`, `governorate`, and `primaryPhone`. `fatherName` and `lastName` (strings of at most 100 characters), `cityOrArea`, `subArea`, `neighborhood`, `occupation`, both WhatsApp flags, and the secondary phone are optional. `secondaryPhoneHasWhatsapp` is forbidden without `secondaryPhone`. Geography values are active SmartGeo IDs and must form a contiguous parent chain. `cityOrArea` and `subArea` are respectively SmartGeo levels 2 and 3; they are not a separate hierarchy.
 
 The maximum item count and both daily ceilings are server settings. Duplicate phones do not reject intake. Attachments, consent fields, detailed address, referral controls, and free-text notes are not accepted.
 

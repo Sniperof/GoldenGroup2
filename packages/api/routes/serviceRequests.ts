@@ -437,6 +437,8 @@ const SR_SELECT = `
   COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
       'id', item.id, 'itemOrder', item.item_order, 'firstName', item.first_name,
+      -- Optional since v2 (2026-12-20); kept in the item's submitted snapshot only.
+      'fatherName', NULLIF(item.submitted_snapshot->>'fatherName', ''),
       'lastName', item.last_name, 'primaryPhone', item.primary_phone,
       'primaryPhoneHasWhatsapp', item.primary_phone_has_whatsapp,
       'secondaryPhone', item.secondary_phone, 'secondaryPhoneHasWhatsapp', item.secondary_phone_has_whatsapp,

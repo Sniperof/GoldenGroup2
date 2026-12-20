@@ -18,7 +18,7 @@ function optionalBool(value: unknown): boolean | null { return typeof value === 
 
 async function requesterSnapshot(body: Record<string, unknown>, identity: MobileIntakeIdentity, db: PoolClient) {
   if (identity.kind === 'customer') {
-    const forbidden = ['requesterFirstName','requesterLastName','requesterPhone','requesterPhoneHasWhatsapp']
+    const forbidden = ['requesterFirstName','requesterFatherName','requesterLastName','requesterPhone','requesterPhoneHasWhatsapp']
       .filter((key) => body[key] != null);
     if (forbidden.length) throw httpError(400, 'requester_identity_fields_not_accepted', { fields: forbidden });
     const { rows } = await db.query<{ first_name: string | null; last_name: string | null }>(
@@ -38,6 +38,8 @@ async function requesterSnapshot(body: Record<string, unknown>, identity: Mobile
     };
   }
   const firstName = text(body.requesterFirstName);
+  // Optional, like the last name (v2, 2026-12-20).
+  const fatherName = text(body.requesterFatherName) || null;
   const lastName = text(body.requesterLastName) || null;
   if (!firstName) throw httpError(400, 'requester_first_name_required');
   const submittedPrimary = normalizePhone(body.requesterPhone);
@@ -52,8 +54,8 @@ async function requesterSnapshot(body: Record<string, unknown>, identity: Mobile
     throw httpError(400, 'requester_secondary_whatsapp_without_phone');
   }
   return {
-    mediatorType: 'Personal', entityId: null, firstName, lastName,
-    name: [firstName,lastName].filter(Boolean).join(' '), primaryPhone,
+    mediatorType: 'Personal', entityId: null, firstName, fatherName, lastName,
+    name: [firstName,fatherName,lastName].filter(Boolean).join(' '), primaryPhone,
     primaryPhoneHasWhatsapp: optionalBool(body.requesterPhoneHasWhatsapp),
     secondaryPhone, secondaryPhoneHasWhatsapp: secondaryPhone ? optionalBool(body.requesterSecondaryPhoneHasWhatsapp) : null,
     identitySource: identity.kind === 'visitor' ? 'visitor_otp' : 'unverified_device',
@@ -92,7 +94,8 @@ export async function submitMobileNameNomination(body: Record<string, unknown>, 
     const deepest = resolved.ids.neighborhood ?? resolved.ids.subArea ?? resolved.ids.cityOrArea ?? resolved.ids.governorate;
     const branch = await resolveBranchForServiceGeoUnit(deepest, db);
     const normalized = {
-      firstName, lastName: text(raw.lastName) || null, occupation: text(raw.occupation) || null,
+      firstName, fatherName: text(raw.fatherName) || null, lastName: text(raw.lastName) || null,
+      occupation: text(raw.occupation) || null,
       primaryPhone, primaryPhoneHasWhatsapp: optionalBool(raw.primaryPhoneHasWhatsapp),
       secondaryPhone, secondaryPhoneHasWhatsapp: secondaryPhone ? optionalBool(raw.secondaryPhoneHasWhatsapp) : null,
       geo: { ids: resolved.ids, labels: resolved.labels },
