@@ -14,6 +14,7 @@ export function resolveTeamPlanningScopeForTeam(team: ResolvedTeam, branchId: nu
   return resolveTeamPlanningScope({
     supervisor: roles.supervisor,
     technician: roles.technician,
+    lead: team.leadEmployeeId,
     ownerEmployeeIds: team.ownerEmployeeIds,
     nonOwnerEmployeeIds: movedInEmployeeIds(team),
     branchId,
@@ -38,6 +39,19 @@ export function planningOwnerEmployeeIds(team: {
     .filter(id => !nonOwners.has(id));
 }
 
+/**
+ * The employee whose department gates the team's device tasks: the team lead
+ * (DEC-026 D4), whatever the lead slot's legacy role. A caller that gives no
+ * lead keeps the old rule (the supervisor).
+ */
+export function planningLeadEmployeeId(team: {
+  supervisor?: number | null;
+  lead?: number | null;
+}): number | null {
+  const lead = team.lead !== undefined ? team.lead : team.supervisor;
+  return lead != null ? Number(lead) : null;
+}
+
 /** Employees who joined the team today after leaving another (DEC-028). */
 export function movedInEmployeeIds(team: Pick<ResolvedTeam, 'joinedAt'>): number[] {
   return Object.keys(team.joinedAt ?? {}).map(Number).filter(id => Number.isInteger(id) && id > 0);
@@ -48,6 +62,13 @@ export interface TeamPlanningScope {
   technicianEmployeeId: number | null;
   supervisorHrUserId: number | null;
   technicianHrUserId: number | null;
+  /**
+   * The team lead's hr_user (DEC-026 D4: the lead is the responsible person,
+   * whatever the slot's legacy role). Its department is the team's device gate
+   * (DEC-009 R-10) — a technician lead included, so an emergency team no longer
+   * escapes the gate because it has no «supervisor».
+   */
+  leadHrUserId: number | null;
   // hr_users linked to branch-level (company) accounts: employee_id IS NULL, branch_id matches
   companyHrUserIds: number[];
   // union of supervisor + technician + company hr_user IDs used for explicit assignment matching
@@ -69,6 +90,8 @@ export interface TeamPlanningScope {
 export async function resolveTeamPlanningScope(team: {
   supervisor: number | null | undefined;
   technician: number | null | undefined;
+  /** The team lead (DEC-026 D4). Omitted → the supervisor stands in for it. */
+  lead?: number | null;
   /**
    * DEC-026 D4: every member whose personally owned clients enter the team
    * load (lead + owning field slots). When given it is the whole owner set
@@ -84,6 +107,7 @@ export async function resolveTeamPlanningScope(team: {
 }): Promise<TeamPlanningScope> {
   const supervisorEmployeeId = team.supervisor != null ? Number(team.supervisor) : null;
   const technicianEmployeeId = team.technician != null ? Number(team.technician) : null;
+  const leadEmployeeId = planningLeadEmployeeId(team);
   const branchId = team.branchId != null ? Number(team.branchId) : null;
 
   const ownerEmployeeIds = planningOwnerEmployeeIds(team);
@@ -91,6 +115,7 @@ export async function resolveTeamPlanningScope(team: {
   const employeeIds = [...new Set([
     supervisorEmployeeId,
     technicianEmployeeId,
+    leadEmployeeId,
     ...ownerEmployeeIds,
   ].filter((id): id is number => id != null))];
 
@@ -113,6 +138,7 @@ export async function resolveTeamPlanningScope(team: {
       technicianEmployeeId,
       supervisorHrUserId: null,
       technicianHrUserId: null,
+      leadHrUserId: null,
       companyHrUserIds,
       actorHrUserIds,
       reason:
@@ -137,6 +163,7 @@ export async function resolveTeamPlanningScope(team: {
 
   const supervisorHrUserId = supervisorEmployeeId != null ? (hrUserByEmployee.get(supervisorEmployeeId) ?? null) : null;
   const technicianHrUserId = technicianEmployeeId != null ? (hrUserByEmployee.get(technicianEmployeeId) ?? null) : null;
+  const leadHrUserId = leadEmployeeId != null ? (hrUserByEmployee.get(leadEmployeeId) ?? null) : null;
 
   const ownerHrUserIds = ownerEmployeeIds
     .map(id => hrUserByEmployee.get(id) ?? null)
@@ -148,6 +175,7 @@ export async function resolveTeamPlanningScope(team: {
     technicianEmployeeId,
     supervisorHrUserId,
     technicianHrUserId,
+    leadHrUserId,
     companyHrUserIds,
     actorHrUserIds,
     reason: actorHrUserIds.length === 0 ? 'TEAM_ACTORS_HAVE_NO_ACTIVE_HR_USER' : null,
