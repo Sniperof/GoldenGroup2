@@ -5,7 +5,8 @@ import type { AuthContext, AuthUser } from '@golden-crm/shared';
 import { JWT_SECRET } from '../middleware/auth.js';
 import { authorize, buildAuthContext } from '../services/authorizationService.js';
 import { loadSessionUserFromToken } from '../services/sessionUserService.js';
-import { setAuditActor } from '../auditContext.js';
+import { getRequestId, setAuditActor } from '../auditContext.js';
+import { GENERIC_SERVER_ERROR, isRawServerMessage } from '../middleware/serverErrorBody.js';
 
 export type Context = {
   user: AuthUser | null;
@@ -32,7 +33,31 @@ export async function createContext({ req }: CreateExpressContextOptions): Promi
   }
 }
 
-const t = initTRPC.context<Context>().create();
+/**
+ * Every tRPC error carries the request id; a server failure also shows it in
+ * the message, so a user's report can be matched to the log (as on REST).
+ */
+export function withRequestIdInError<S extends { message: string; data: { code: string } }>(
+  shape: S,
+  requestId: string | null,
+): S & { data: S['data'] & { requestId?: string } } {
+  const internal = shape.data.code === 'INTERNAL_SERVER_ERROR';
+  // A thrown database/driver error reaches here with its own English wording;
+  // the user gets the generic message (the original is in the log via onError).
+  const message = internal && isRawServerMessage(shape.message) ? GENERIC_SERVER_ERROR : shape.message;
+  if (!requestId) return { ...shape, message };
+  return {
+    ...shape,
+    message: internal ? `${message} (رقم المرجع: ${requestId})` : message,
+    data: { ...shape.data, requestId },
+  };
+}
+
+const t = initTRPC.context<Context>().create({
+  errorFormatter({ shape }) {
+    return withRequestIdInError(shape, getRequestId());
+  },
+});
 
 export const router = t.router;
 

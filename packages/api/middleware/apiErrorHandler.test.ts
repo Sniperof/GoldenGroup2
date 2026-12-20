@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apiErrorHandler } from './apiErrorHandler.js';
+import { auditContextMiddleware } from '../auditContext.js';
+import { logger } from '../logger.js';
+
+logger.level = 'silent';
 
 test('returns a JSON 500 response for an unhandled API error', () => {
   let statusCode: number | null = null;
@@ -94,4 +98,21 @@ test('preserves a known client-error status without returning HTML', () => {
 
   assert.equal(statusCode, 400);
   assert.deepEqual(payload, { error: 'تعذر معالجة الطلب' });
+});
+
+test('a server error inside a request returns the request id with the message', () => {
+  let payload: unknown;
+  const headers: Record<string, string> = {};
+  const response = {
+    headersSent: false,
+    setHeader(name: string, value: string) { headers[name] = value; },
+    status() { return this; },
+    json(body: unknown) { payload = body; return this; },
+  };
+  const request = { method: 'GET', originalUrl: '/api/clients?phone=0999', header: () => undefined };
+  auditContextMiddleware(request as any, response as any, () => {
+    apiErrorHandler(new Error('boom'), request as any, response as any, () => {});
+  });
+  assert.match(headers['X-Request-Id'], /^[0-9a-f]{12}$/);
+  assert.deepEqual(payload, { error: 'حدث خطأ داخلي في الخادم', requestId: headers['X-Request-Id'] });
 });

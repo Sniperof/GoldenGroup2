@@ -30,6 +30,8 @@ import { UPLOADS_DIR } from './storage/uploader.js';
 import { requireAuth } from './middleware/auth.js';
 import { requireNotHQOnly } from './middleware/permission.js';
 import { apiErrorHandler } from './middleware/apiErrorHandler.js';
+import { requestLogMiddleware } from './middleware/requestLog.js';
+import { serverErrorBodyMiddleware } from './middleware/serverErrorBody.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -109,12 +111,22 @@ import uncoveredReceivablesRouter from './routes/uncoveredReceivables.js';
 import giftsRouter from './routes/gifts.js';
 import reportsRouter from './routes/reports.js';
 import dashboardLayoutRouter from './routes/dashboardLayout.js';
-import { auditContextMiddleware } from './auditContext.js';
+import { auditContextMiddleware, REQUEST_ID_HEADER } from './auditContext.js';
+import { logger } from './logger.js';
+import { installConsoleBridge } from './consoleBridge.js';
+
+// Existing console.* calls go through the structured logger and so carry the
+// request id and actor. LOG_CONSOLE_BRIDGE=0 turns this off (raw console).
+if (process.env.LOG_CONSOLE_BRIDGE !== '0') installConsoleBridge(logger);
 
 const app = express();
 // Restrict origins when CORS_ORIGINS is set in the environment.
 // Falls back to open cors() if unset, preserving current dev behaviour.
-app.use(cors(CORS_ORIGINS.length ? { origin: CORS_ORIGINS } : undefined));
+// The request id header is exposed so a cross-origin client can show it.
+app.use(cors({
+  ...(CORS_ORIGINS.length ? { origin: CORS_ORIGINS } : {}),
+  exposedHeaders: [REQUEST_ID_HEADER],
+}));
 // `req.ip` feeds the public rate limits. Behind a reverse proxy this must be
 // set (TRUST_PROXY=1) or every caller resolves to the proxy address and the
 // per-IP windows become one shared bucket for the whole internet.
@@ -125,9 +137,15 @@ if (NODE_ENV === 'production' && TRUST_PROXY === false) {
     'will collapse into a single bucket. Set TRUST_PROXY=1 in production.env.',
   );
 }
-app.use(express.json({ limit: '10mb' }));
-// Request-scoped actor for the DB-owned task activity log (migration 475).
+// Request-scoped actor for the DB-owned task activity log (migration 475),
+// and the request id (X-Request-Id) every log line of the request carries.
+// Before the body parser, so a malformed body is logged with its id too.
 app.use(auditContextMiddleware);
+// One structured log line per API request (id, user, branch, path, status, time).
+app.use(requestLogMiddleware);
+// A 5xx never shows the user a raw database message; it gets the request id.
+app.use(serverErrorBodyMiddleware);
+app.use(express.json({ limit: '10mb' }));
 
 // ── Public mobile surface: coarse per-IP limits ─────────────────────────────
 // Applied here, before the routers, so no future /api/app route can be added
@@ -203,7 +221,16 @@ app.get('/api/health', (_req, res) => {
 });
 
 // ── tRPC — type-safe contract layer (Roles PoC) ───────────────────────────
-app.use('/trpc', createExpressMiddleware({ router: appRouter, createContext }));
+app.use('/trpc', createExpressMiddleware({
+  router: appRouter,
+  createContext,
+  // tRPC errors never reach apiErrorHandler. A server failure is logged here
+  // with its cause; refusals (auth, validation) are already in the request line.
+  onError({ error, path, type }) {
+    if (error.code !== 'INTERNAL_SERVER_ERROR') return;
+    logger.error({ err: error.cause ?? error, trpcPath: path, type }, 'Unhandled tRPC error');
+  },
+}));
 
 app.use('/api/auth', authRouter);
 // Customer mobile-app OTP — public (no staff auth). DEC-013 §6.
@@ -341,7 +368,24 @@ if (NODE_ENV !== 'development') {
 // translate expected failures (such as conflicts) before they reach this guard.
 app.use(apiErrorHandler);
 
+// A crash leaves its cause in the log as one structured line before the
+// process exits (pm2 restarts it). The exit keeps Node's own behaviour: a
+// process in an unknown state is not kept serving.
+function installCrashLogging() {
+  process.on('uncaughtException', (err, origin) => {
+    logger.fatal({ err, origin }, 'Uncaught exception — exiting');
+    logger.flush();
+    process.exit(1);
+  });
+  process.on('unhandledRejection', (reason) => {
+    logger.fatal({ err: reason }, 'Unhandled promise rejection — exiting');
+    logger.flush();
+    process.exit(1);
+  });
+}
+
 export async function start() {
+  installCrashLogging();
   return new Promise<void>((resolve) => {
     app.listen(PORT, '0.0.0.0', () => {
       const isDev = NODE_ENV === 'development';
