@@ -146,7 +146,8 @@ export function MaintenanceIndicator({ task }: { task: any }) {
 }
 
 function isVideo(a: any) {
-  return a?.type === 'video' || /\.(mp4|mov|avi|webm)$/i.test(String(a?.url ?? a));
+  // App uploads store the kind as mediaType; older rows may use type.
+  return a?.mediaType === 'video' || a?.type === 'video' || /\.(mp4|mov|avi|webm)$/i.test(String(a?.url ?? a));
 }
 
 export default function EmergencyDetailsTab({ data }: { data: TaskDetailData }) {

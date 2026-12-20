@@ -33,6 +33,7 @@ import WaterCheckRequestDetailPanel from '../../components/service-requests/Wate
 import { DeviceRequestDetailPanel, DeviceRequestHandoffModal } from '../../components/service-requests/DeviceRequestPanel';
 import NameNominationPanel from '../../components/service-requests/NameNominationPanel';
 import AgentLicensePanel from '../../components/service-requests/AgentLicensePanel';
+import RequestAttachments from '../../components/service-requests/RequestAttachments';
 import RequestOverviewSummary from '../../components/service-requests/RequestOverviewSummary';
 import RequestHandoffReadiness from '../../components/service-requests/RequestHandoffReadiness';
 import RequestActionConfirmModal, { type RequestConfirmationAction } from '../../components/service-requests/RequestActionConfirmModal';
@@ -1245,6 +1246,9 @@ export default function ServiceRequestDetailPage() {
             beneficiarySnapshot={beneficiarySnapshot}
             referrerSnapshot={referrerSnapshot}
           />
+          {/* Files sent with the request, for every type (the agent-licence
+              panel lists its own documents and photos). */}
+          {!isAgentLicense && <RequestAttachments attachments={req.attachments} />}
           {isAgentLicense ? (
         <AgentLicensePanel request={req} />
       ) : isNameNomination ? (
