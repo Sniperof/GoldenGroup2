@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import type { Branch, Department, SystemList, DeviceModel } from '../lib/types';
+import { deviceModelHint, deviceModelName } from '../lib/deviceModelLabel';
 import SmartTable from '../components/SmartTable';
 import type { ColumnDef } from '../components/SmartTable';
 import { usePermissions } from '../hooks/usePermissions';
@@ -230,11 +231,12 @@ export default function Departments() {
             {models.slice(0, 2).map((model) => (
               <span
                 key={model.id}
+                title={deviceModelHint(model) || undefined}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${
                   model.isActive === false ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-indigo-50 text-indigo-700'
                 }`}
               >
-                {model.name}
+                {deviceModelName(model)}
                 {model.isActive === false && <span className="text-[10px] font-bold">غير نشط</span>}
               </span>
             ))}
@@ -402,7 +404,7 @@ export default function Departments() {
                               ? <CheckSquare className={`w-4 h-4 flex-shrink-0 ${inactive ? 'text-amber-500' : 'text-indigo-500'}`} />
                               : <Square className="w-4 h-4 text-slate-300 flex-shrink-0" />}
                             <span className="flex min-w-0 flex-1 items-center gap-2">
-                              <span className="font-medium truncate">{m.name}</span>
+                              <span className="font-medium truncate">{deviceModelName(m)}</span>
                               {inactive && (
                                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-100/70 px-2 py-0.5 text-[11px] font-bold text-amber-700">
                                   <AlertTriangle className="w-3 h-3" />
@@ -410,7 +412,7 @@ export default function Departments() {
                                 </span>
                               )}
                             </span>
-                            {m.brand && <span className="text-xs text-slate-400 mr-auto">{m.brand}</span>}
+                            {deviceModelHint(m) && <span className="text-xs text-slate-400 mr-auto" dir="auto">{deviceModelHint(m)}</span>}
                           </button>
                         );
                       })}

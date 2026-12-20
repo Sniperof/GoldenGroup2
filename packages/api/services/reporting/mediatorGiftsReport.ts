@@ -356,7 +356,7 @@ export async function getMediatorGiftsFilterOptions(
     )
     SELECT
       COALESCE((SELECT JSONB_AGG(item ORDER BY item->>'label') FROM (
-        SELECT DISTINCT JSONB_BUILD_OBJECT('value',model.id::text,'label',model.name) item
+        SELECT DISTINCT JSONB_BUILD_OBJECT('value',model.id::text,'label',COALESCE(NULLIF(BTRIM(model.name_ar),''),NULLIF(BTRIM(model.name),''),NULLIF(BTRIM(model.name_en),''),'جهاز #'||model.id::text)) item
           FROM sales JOIN device_models model ON model.id=sales.device_model_id
       ) q),'[]'::jsonb) AS "deviceModels",
       COALESCE((SELECT JSONB_AGG(item ORDER BY item->>'label') FROM (
