@@ -1,3 +1,4 @@
+import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
 import { contactTaskSql, contactScope, listContactTasks } from '../services/contactTabScope.js';
 import { canEditClient, canViewClient } from '../policies/clientPolicy.js';
 import { loadClientSubject } from '../services/customerOwnership.js';
@@ -3369,7 +3370,7 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
 
     // Resolve task_family from task_type_config
     const { rows: ttcRows } = await pool.query(
-      `SELECT task_family FROM task_type_config WHERE task_type = $1 AND is_active = TRUE`,
+      `SELECT task_family, allow_multiple AS "allowMultiple" FROM task_type_config WHERE task_type = $1 AND is_active = TRUE`,
       [taskType],
     );
     if (!ttcRows[0]) {
@@ -3380,6 +3381,27 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
     const dbClient = await pool.connect();
     try {
       await dbClient.query('BEGIN');
+      // A client-basis task joins the one-active-task rule of the direct
+      // create route (DEF-050): a same-type task in planning, booked in a
+      // visit or still open blocks a second one. The client row lock keeps two
+      // concurrent saves from both passing the check.
+      if (!installedDeviceId && ttcRows[0].allowMultiple !== true) {
+        await dbClient.query('SELECT id FROM clients WHERE id = $1 FOR UPDATE', [Number(clientId)]);
+        const activeDuplicate = await findActiveSameTypeTask(dbClient, Number(clientId), String(taskType));
+        if (activeDuplicate) {
+          await dbClient.query('ROLLBACK');
+          return res.status(409).json({
+            code: 'ACTIVE_SAME_TYPE_TASK',
+            error: activeSameTypeTaskMessage(
+              activeDuplicate,
+              `للزبون مهمة «${taskTypeLabel(String(taskType))}» نشطة #${activeDuplicate.id}؛ لا يمكن إنشاء مهمة ثانية من نفس النوع قبل إغلاقها`,
+            ),
+            existingTaskId: activeDuplicate.id,
+            existingTaskStatus: activeDuplicate.status,
+            existingTaskVisitId: activeDuplicate.openVisitId,
+          });
+        }
+      }
       if (installedDeviceId) {
         const { rows: deviceRows } = await dbClient.query(
           `SELECT d.id,
