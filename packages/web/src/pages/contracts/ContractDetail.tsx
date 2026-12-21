@@ -1,3 +1,5 @@
+import ContextClientCard from '../../components/ContextClientCard';
+import InstallmentBuyerIdentity, { SETTLE_LEGAL_FIELDS, seedSettleLegal } from './InstallmentBuyerIdentity';
 import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -104,41 +106,6 @@ function contractTitle(type: string, subtype?: string | null) {
   return 'عقد بيع قطعي';
 }
 
-// البيانات القانونية التسع التي يشترطها البيع بالتقسيط. مصدر كل حقل مرتّب:
-// ما ثُبِّت على العقد أولاً، ثم سجل الزبون. `contract` يعني حقل buyer_* على
-// العقد، و`client` يعني عمود على clients.
-const SETTLE_LEGAL_FIELDS = [
-  { key: 'fatherName', label: 'اسم الأب', type: 'text', from: 'client', clientKey: 'fatherName' },
-  { key: 'nationalId', label: 'الرقم الوطني', type: 'text', from: 'client', clientKey: 'nationalId' },
-  { key: 'buyerMotherName', label: 'اسم الأم', type: 'text', from: 'both', contractKey: 'buyerMotherName', clientKey: 'motherName' },
-  { key: 'buyerGender', label: 'الجنس', type: 'gender', from: 'both', contractKey: 'buyerGender', clientKey: 'gender' },
-  { key: 'buyerBirthDate', label: 'تاريخ الميلاد', type: 'date', from: 'both', contractKey: 'buyerBirthDate', clientKey: 'birthDate' },
-  { key: 'buyerNationalIdRegistry', label: 'القيد', type: 'text', from: 'both', contractKey: 'buyerNationalIdRegistry', clientKey: 'nationalIdRegistry' },
-  { key: 'buyerNationalIdIssuedBy', label: 'أمانة السجل', type: 'text', from: 'both', contractKey: 'buyerNationalIdIssuedBy', clientKey: 'nationalIdIssuedBy' },
-  { key: 'buyerNationalIdIssueDate', label: 'تاريخ منح الهوية', type: 'date', from: 'both', contractKey: 'buyerNationalIdIssueDate', clientKey: 'nationalIdIssueDate' },
-  { key: 'buyerNationalIdBox', label: 'الخانة', type: 'text', from: 'both', contractKey: 'buyerNationalIdBox', clientKey: 'nationalIdBox' },
-] as const;
-
-/** التاريخ يصل أحياناً بصيغة ISO كاملة؛ حقول التاريخ تحتاج YYYY-MM-DD. */
-function toDateInputValue(raw: unknown): string {
-  if (!raw) return '';
-  const s = String(raw);
-  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
-}
-
-/** تعبئة أوّلية من العقد ثم الزبون، حتى يرى المستخدم المسجَّل فعلاً لا تخميناً. */
-function seedSettleLegal(contract: any): Record<string, string> {
-  const client = contract?.client ?? {};
-  const seeded: Record<string, string> = {};
-  for (const field of SETTLE_LEGAL_FIELDS) {
-    const fromContract = 'contractKey' in field ? contract?.[field.contractKey] : null;
-    const fromClient = 'clientKey' in field ? client?.[field.clientKey] : null;
-    const raw = fromContract ?? fromClient ?? '';
-    seeded[field.key] = field.type === 'date' ? toDateInputValue(raw) : (raw ? String(raw) : '');
-  }
-  return seeded;
-}
-
 /**
  * يعيد خريطة «مفتاح الحقل ← سبب الرفض» بنفس شروط الخادم، فيُبرز الحقل نفسه
  * ويُقرأ السبب في الملخّص من مصدر واحد.
@@ -237,6 +204,61 @@ function ClientAvatar({ dataQuality }: { dataQuality?: string | null }) {
   );
 }
 
+function ContractBuyerSummary({ data }: { data: any }) {
+  return (
+  <>
+    <div className="flex items-center gap-3">
+      <ClientAvatar dataQuality={data.client?.dataQuality} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="text-base font-bold text-slate-800">
+            {data.customerName ?? data.client?.name ?? '—'}
+            {data.client?.nickname ? ` (${data.client.nickname})` : ''}
+          </div>
+        </div>
+        <div className="text-sm text-slate-500 mt-0.5">
+          {data.client?.mobile && <span className="font-mono">{data.client.mobile}</span>}
+        </div>
+      </div>
+    </div>
+
+    <Divider />
+
+    {/* الجزء ب: العنوان الكامل + المهنة */}
+    {data.client?.geoPath?.length > 0 && (
+      <div className="mb-4">
+        <div className="text-xs font-medium text-slate-400 mb-1">📍 العنوان الكامل</div>
+        <div className="text-sm text-slate-700">{data.client.geoPath.join(' → ')}</div>
+        {data.client?.detailedAddress && (
+          <div className="text-sm text-slate-500 mt-0.5">{data.client.detailedAddress}</div>
+        )}
+        {data.client?.lat && data.client?.lng && (
+          <a href={`https://maps.google.com/?q=${data.client.lat},${data.client.lng}`}
+            target="_blank" rel="noopener noreferrer"
+            className="mt-2 text-xs text-sky-600 font-medium">🗺️ عرض على الخريطة</a>
+        )}
+      </div>
+    )}
+
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+      <div>
+        <div className="text-xs font-medium text-slate-400 mb-0.5">💼 المهنة</div>
+        <div className={`text-sm ${data.client?.occupation ? 'text-slate-700' : 'text-slate-400 italic'}`}>
+          {data.client?.occupation || 'غير محدد'}
+        </div>
+      </div>
+      <div>
+        <div className="text-xs font-medium text-slate-400 mb-0.5">💼 مهنة الزوج/ة</div>
+        <div className={`text-sm ${data.client?.spouseOccupation ? 'text-slate-700' : 'text-slate-400 italic'}`}>
+          {data.client?.spouseOccupation || 'غير محدد'}
+        </div>
+      </div>
+    </div>
+    {data.ownershipDisplay && <LabelVal label="المسؤول" value={data.ownershipDisplay} />}
+  </>
+  );
+}
+
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function ContractDetail() {
@@ -299,10 +321,15 @@ export default function ContractDetail() {
 
   useEffect(() => {
     if (!id) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    setData(null);
     api.contracts.get(Number(id))
-      .then(setData)
-      .catch(err => setError(err.message || 'فشل التحميل'))
-      .finally(() => setLoading(false));
+      .then(result => { if (active) setData(result); })
+      .catch(err => { if (active) setError(err.message || 'فشل التحميل'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [id]);
 
   // التسكير/الاعتماد is gated by the single contracts.close capability
@@ -903,85 +930,22 @@ export default function ContractDetail() {
         )}
 
         {/* ══ Groups 2+3: هوية المشتري + الجهاز ════════════════════════════ */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4">
 
           {/* ── Group 2: هوية المشتري ──────────────────────────────────────── */}
           <Card>
-            {/* الجزء أ: MiniSnapshot Header */}
-            <div className="flex items-center gap-3">
-              <ClientAvatar dataQuality={data.client?.dataQuality} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button onClick={() => data.client && navigate(`/clients/${data.client.id}`)}
-                    className="text-base font-bold text-slate-800 hover:text-sky-600 hover:underline transition-colors text-right">
-                    {data.customerName ?? data.client?.name ?? '—'}
-                    {data.client?.nickname ? ` (${data.client.nickname})` : ''}
-                  </button>
-                </div>
-                <div className="text-sm text-slate-500 mt-0.5">
-                  {data.client?.mobile && <span className="font-mono">{data.client.mobile}</span>}
-                </div>
-              </div>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <CardTitle>المشتري</CardTitle>
+              {data.client?.id && hasPermission('clients.view') && (
+                <button type="button" className="text-sm font-bold text-sky-700 hover:underline"
+                  onClick={() => navigate(`/clients/${data.client.id}`)}>فتح ملف الزبون</button>
+              )}
             </div>
-
-            <Divider />
-
-            {/* الجزء ب: العنوان الكامل + المهنة */}
-            {data.client?.geoPath?.length > 0 && (
-              <div className="mb-4">
-                <div className="text-xs font-medium text-slate-400 mb-1">📍 العنوان الكامل</div>
-                <div className="text-sm text-slate-700">{data.client.geoPath.join(' → ')}</div>
-                {data.client?.detailedAddress && (
-                  <div className="text-sm text-slate-500 mt-0.5">{data.client.detailedAddress}</div>
-                )}
-                {data.client?.lat && data.client?.lng && (
-                  <a href={`https://maps.google.com/?q=${data.client.lat},${data.client.lng}`}
-                    target="_blank" rel="noopener noreferrer"
-                    className="mt-2 text-xs text-sky-600 font-medium">🗺️ عرض على الخريطة</a>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-              <div>
-                <div className="text-xs font-medium text-slate-400 mb-0.5">💼 المهنة</div>
-                <div className={`text-sm ${data.client?.occupation ? 'text-slate-700' : 'text-slate-400 italic'}`}>
-                  {data.client?.occupation || 'غير محدد'}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs font-medium text-slate-400 mb-0.5">💼 مهنة الزوج/ة</div>
-                <div className={`text-sm ${data.client?.spouseOccupation ? 'text-slate-700' : 'text-slate-400 italic'}`}>
-                  {data.client?.spouseOccupation || 'غير محدد'}
-                </div>
-              </div>
-            </div>
-
-            <Divider />
-
-            {/* الجزء ج: الهوية القانونية */}
-            <div>
-              <div className="text-xs font-bold text-slate-500 mb-2 uppercase tracking-wide">📋 الهوية القانونية</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-2 gap-x-4 text-sm">
-                <LabelVal label="🆔 الرقم الوطني" value={data.client?.nationalId} mono />
-                <LabelVal label="🎂 الميلاد" value={fmtDate(data.buyerBirthDate || data.client?.birthDate)} mono />
-                <LabelVal label="👩‍👦 الأم" value={data.buyerMotherName || data.client?.motherName} />
-                <LabelVal label="📋 السجل المدني" value={data.buyerNationalIdRegistry || data.client?.nationalIdRegistry} />
-                <LabelVal label="🏛️ جهة الإصدار" value={data.buyerNationalIdIssuedBy || data.client?.nationalIdIssuedBy} />
-                <LabelVal label="📅 تاريخ الإصدار" value={fmtDate(data.buyerNationalIdIssueDate || data.client?.nationalIdIssueDate)} mono />
-                <LabelVal label="📦 الخانة" value={data.buyerNationalIdBox || data.client?.nationalIdBox} mono />
-              </div>
-            </div>
-
-            {/* الجزء د: الملكية */}
-            {data.ownershipDisplay && (
-              <>
-                <Divider />
-                <div className="flex items-center justify-between text-sm flex-wrap gap-2">
-                  <LabelVal label="المسؤول" value={data.ownershipDisplay} />
-                </div>
-              </>
-            )}
+            {data.client?.id && hasPermission('clients.view') ? (
+              <ContextClientCard key={data.id} path={`/clients/${data.client.id}/snapshot`}
+                fallback={<ContractBuyerSummary data={data} />} />
+            ) : <ContractBuyerSummary data={data} />}
+            <InstallmentBuyerIdentity contract={data} />
 
             {/* الجزء هـ: وسطاء العقد */}
             {Array.isArray(data.contractReferrers) && data.contractReferrers.length > 0 && (

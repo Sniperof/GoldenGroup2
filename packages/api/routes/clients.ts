@@ -1,3 +1,5 @@
+import { contactScope } from '../services/contactTabScope.js';
+import { outgoingNetworkSql } from '../lib/outgoingNetwork.js';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
 import pool from '../db.js';
@@ -622,21 +624,7 @@ function resolveClientTargetBranch(req: any, requestedBranchId?: number | string
 }
 
 function clientVisibleInBranchesCondition(paramRef: string): string {
-  return `(
-    c.branch_id = ANY(${paramRef}::int[])
-    OR EXISTS (
-      SELECT 1
-        FROM installed_devices d
-       WHERE d.customer_id = c.id
-         AND d.branch_id = ANY(${paramRef}::int[])
-    )
-    OR EXISTS (
-      SELECT 1
-        FROM contracts ct
-       WHERE ct.customer_id = c.id
-         AND ct.branch_id = ANY(${paramRef}::int[])
-    )
-  )`;
+  return `c.branch_id = ANY(${paramRef}::int[])`;
 }
 
 // Shared client-list scope predicates — translates the resolved branch view
@@ -720,35 +708,6 @@ function buildPagedClientRowsQuery(
     ORDER BY ${orderBy}
     LIMIT ${limitRef} OFFSET ${offsetRef}
   `;
-}
-
-function hasBranchScopedClientGrant(authContext: any, permission: string): boolean {
-  if (authContext.isSuperAdmin) return true;
-  const grant = authContext.grants?.find((item: any) => item.permission === permission);
-  return grant?.scope === 'GLOBAL' || grant?.scope === 'BRANCH';
-}
-
-async function hasClientDeviceOrContractInBranches(
-  clientId: string | number,
-  branchIds: number[],
-): Promise<boolean> {
-  if (branchIds.length === 0) return false;
-
-  const { rows } = await pool.query(
-    `SELECT 1
-       FROM installed_devices d
-      WHERE d.customer_id = $1
-        AND d.branch_id = ANY($2::int[])
-     UNION
-     SELECT 1
-       FROM contracts ct
-      WHERE ct.customer_id = $1
-        AND ct.branch_id = ANY($2::int[])
-     LIMIT 1`,
-    [clientId, branchIds],
-  );
-
-  return rows.length > 0;
 }
 
 async function resolveAssignmentUserIds(
@@ -1482,19 +1441,10 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
       return res.status(404).json({ message: 'الزبون غير موجود' });
     }
 
+    const scope = await contactScope(req, res, Number(clientId), ['clients.account_statement.view']);
+    if (scope === false) return;
     const access = canViewClient(authContext, subject);
-    if (!access.allowed) {
-      const branchIdsForRelatedAccess = authContext.actingBranchId != null
-        ? [authContext.actingBranchId]
-        : authContext.allowedBranchIds;
-      const canReadViaRelatedBranch =
-        hasBranchScopedClientGrant(authContext, 'clients.account_statement.view') &&
-        await hasClientDeviceOrContractInBranches(clientId!, branchIdsForRelatedAccess);
-
-      if (!canReadViaRelatedBranch) {
-        return forbidClientAccess(res, access.reason);
-      }
-    }
+    if (!scope && !access.allowed) return forbidClientAccess(res, access.reason);
 
     const from = typeof req.query.from === 'string' ? req.query.from : undefined;
     const to = typeof req.query.to === 'string' ? req.query.to : undefined;
@@ -1827,15 +1777,7 @@ router.get('/:id/service-requests', requirePermission('clients.view'), async (re
   if (!subject) return res.status(404).json({ error: 'client_not_found' });
 
   const access = canViewClient(authContext, subject);
-  if (!access.allowed) {
-    const branchIdsForRelatedAccess = authContext.actingBranchId != null
-      ? [authContext.actingBranchId]
-      : authContext.allowedBranchIds;
-    const canReadViaRelatedBranch =
-      hasBranchScopedClientGrant(authContext, 'clients.view')
-      && await hasClientDeviceOrContractInBranches(clientId, branchIdsForRelatedAccess);
-    if (!canReadViaRelatedBranch) return forbidClientAccess(res, access.reason);
-  }
+  if (!access.allowed) return forbidClientAccess(res, access.reason);
 
   const viewableTypes = Object.entries(CLIENT_REQUEST_VIEW_PERMISSION_BY_TYPE)
     .filter(([, permission]) => authContext.isSuperAdmin || authorize(authContext, { permission }).allowed)
@@ -1878,7 +1820,11 @@ router.get('/:id/snapshot', requirePermission('clients.view'), async (req, res) 
   if (!Number.isInteger(clientId) || clientId <= 0) {
     return res.status(400).json({ error: 'invalid_client_id' });
   }
-  const snapshot = await buildClientSnapshot(pool, clientId);
+  const subject = await loadClientSubject(String(clientId));
+  if (!subject) return res.status(404).json({ error: 'not_found' });
+  const access = canViewClient(getRequiredAuthContext(req), subject);
+  if (!access.allowed) return forbidClientAccess(res, access.reason);
+  const snapshot = await buildClientSnapshot(pool, clientId, true);
   if (!snapshot) return res.status(404).json({ error: 'not_found' });
   res.json({ snapshot });
 });
@@ -1893,18 +1839,7 @@ router.get('/:id', requirePermission('clients.view'), async (req, res) => {
     }
 
     const access = canViewClient(authContext, subject);
-    if (!access.allowed) {
-      const branchIdsForRelatedAccess = authContext.actingBranchId != null
-        ? [authContext.actingBranchId]
-        : authContext.allowedBranchIds;
-      const canReadViaRelatedBranch =
-        hasBranchScopedClientGrant(authContext, 'clients.view') &&
-        await hasClientDeviceOrContractInBranches(clientId!, branchIdsForRelatedAccess);
-
-      if (!canReadViaRelatedBranch) {
-        return forbidClientAccess(res, access.reason);
-      }
-    }
+    if (!access.allowed) return forbidClientAccess(res, access.reason);
 
     const { rows } = await pool.query(`${CLIENT_SELECT} WHERE c.id = $1`, [clientId]);
     res.json(mapClientRow(rows[0]));
@@ -2051,10 +1986,12 @@ router.get('/:id/lifecycle', requirePermission('clients.lifecycle.view'), async 
     const subject = await loadClientSubject(clientId);
     if (!subject) return res.status(404).json({ error: 'الزبون غير موجود' });
 
+    const scope = await contactScope(req, res, clientId, ['clients.lifecycle.view']);
+    if (scope === false) return;
     const access = canViewClientLifecycle(authContext, subject);
-    if (!access.allowed) return forbidClientAccess(res, access.reason);
+    if (!scope && !access.allowed) return forbidClientAccess(res, access.reason);
 
-    res.json(await listClientLifecycle(authContext, { id: clientId, branchId: subject.branchId }));
+    res.json(await listClientLifecycle(authContext, { id: clientId, branchId: subject.branchId }, scope));
   } catch (err) {
     console.error('[clients] GET /:id/lifecycle error:', err);
     res.status(500).json({ error: 'تعذّر تحميل دورة حياة الزبون' });
@@ -2459,18 +2396,7 @@ router.get('/:id/network', requirePermission('clients.network.view'), async (req
     }
 
     const access = canViewClient(authContext, subject);
-    if (!access.allowed) {
-      const branchIdsForRelatedAccess = authContext.actingBranchId != null
-        ? [authContext.actingBranchId]
-        : authContext.allowedBranchIds;
-      const canReadViaRelatedBranch =
-        hasBranchScopedClientGrant(authContext, 'clients.network.view') &&
-        await hasClientDeviceOrContractInBranches(clientId!, branchIdsForRelatedAccess);
-
-      if (!canReadViaRelatedBranch) {
-        return forbidClientAccess(res, access.reason);
-      }
-    }
+    if (!access.allowed) return forbidClientAccess(res, access.reason);
 
     // Incoming (who referred this client)
     const { rows: incomingRows } = await pool.query(
@@ -2707,116 +2633,7 @@ router.get('/:id/network', requirePermission('clients.network.view'), async (req
              AND COALESCE(buy.closing_date, buy.created_at)::date >= lk.linked_on
         )) AS bought_after_link
       FROM (
-      SELECT DISTINCT
-        sheet_id,
-        referral_date,
-        referral_address_text,
-        id,
-        name,
-        mobile,
-        address,
-        is_client,
-        status,
-        link_kind
-      FROM (
-        -- Names on this mediator's sheets. A converted or linked name is shown
-        -- as the client it became (followed through converted_to_lead_id; the
-        -- old sheet-wide client join paired every name with every client of
-        -- the sheet and hid the names behind them).
-        SELECT
-          rs.id as sheet_id,
-          rs.referral_date,
-          rs.referral_address_text,
-          COALESCE(cli.id, can.id) as id,
-          COALESCE(
-            cli.name,
-            NULLIF(TRIM(CONCAT_WS(' ', can.first_name, can.last_name)), ''),
-            NULLIF(can.nickname, ''),
-            CONCAT('#', can.id)
-          ) as name,
-          COALESCE(cli.mobile, can.mobile) as mobile,
-          COALESCE(cli.detailed_address, can.address_text) as address,
-          CASE WHEN cli.id IS NOT NULL THEN true ELSE false END as is_client,
-          COALESCE(cli.candidate_status, can.status) as status,
-          can.qualification_kind as link_kind
-        FROM referral_sheets rs
-        JOIN candidates can ON can.referral_sheet_id = rs.id
-        LEFT JOIN clients cli ON cli.id = can.converted_to_lead_id AND cli.deleted_at IS NULL
-        WHERE rs.referral_entity_id = $1 AND rs.referral_type = 'Client'
-
-        UNION ALL
-
-        -- Clients registered on this mediator's sheets without a name behind them.
-        SELECT
-          rs.id as sheet_id,
-          rs.referral_date,
-          rs.referral_address_text,
-          cli.id,
-          cli.name,
-          cli.mobile,
-          cli.detailed_address as address,
-          true as is_client,
-          cli.candidate_status as status,
-          NULL::text as link_kind
-        FROM referral_sheets rs
-        JOIN clients cli ON cli.referral_sheet_id = rs.id AND cli.deleted_at IS NULL
-        WHERE rs.referral_entity_id = $1 AND rs.referral_type = 'Client'
-          AND NOT EXISTS (
-            SELECT 1 FROM candidates sheet_can
-             WHERE sheet_can.converted_to_lead_id = cli.id
-               AND sheet_can.referral_sheet_id = rs.id
-          )
-
-        UNION ALL
-
-        SELECT
-          can.referral_sheet_id as sheet_id,
-          can.referral_date,
-          can.address_text as referral_address_text,
-          COALESCE(cli.id, can.id) as id,
-          COALESCE(
-            cli.name,
-            NULLIF(TRIM(CONCAT_WS(' ', can.first_name, can.last_name)), ''),
-            NULLIF(can.nickname, ''),
-            CONCAT('#', can.id)
-          ) as name,
-          COALESCE(cli.mobile, can.mobile) as mobile,
-          COALESCE(cli.detailed_address, can.address_text) as address,
-          CASE WHEN cli.id IS NOT NULL THEN true ELSE false END as is_client,
-          COALESCE(cli.candidate_status, can.status) as status,
-          can.qualification_kind as link_kind
-        FROM candidates can
-        LEFT JOIN clients cli ON cli.id = can.converted_to_lead_id
-        WHERE can.referral_entity_id = $1
-          AND can.referral_type = 'Client'
-          AND can.referral_sheet_id IS NULL
-
-        UNION ALL
-
-        SELECT
-          cli.referral_sheet_id as sheet_id,
-          cli.referral_date,
-          cli.referral_address_text,
-          cli.id,
-          cli.name,
-          cli.mobile,
-          cli.detailed_address as address,
-          true as is_client,
-          cli.candidate_status as status,
-          NULL::text as link_kind
-        FROM clients cli
-        WHERE cli.referral_entity_id = $1
-          AND cli.referrer_type = 'Client'
-          AND cli.referral_sheet_id IS NULL
-          AND NOT EXISTS (
-            SELECT 1
-            FROM candidates can
-            WHERE can.converted_to_lead_id = cli.id
-              AND can.referral_entity_id = $1
-              AND can.referral_type = 'Client'
-          )
-      ) outgoing_network
-      WHERE id IS NOT NULL
+      ${outgoingNetworkSql}
       ) n
       LEFT JOIN clients oc ON n.is_client AND oc.id = n.id
       LEFT JOIN LATERAL (

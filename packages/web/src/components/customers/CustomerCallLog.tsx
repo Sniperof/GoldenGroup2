@@ -1,3 +1,4 @@
+import { useContactRead } from '../../lib/contactRead';
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Phone, Loader2, PhoneMissed, Clock, Filter, MessageSquare, Edit3, Layers, AlertTriangle, RefreshCw } from '../ui/icons';
 import { api } from '../../lib/api';
@@ -143,6 +144,7 @@ function FilterSelect<T extends string>({
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function CustomerCallLog({ customerId, refreshKey, canEdit = true }: Props) {
+  const contact = useContactRead();
     const [logs, setLogs] = useState<CallLogEntry[]>([]);
     const [loading, setLoading] = useState(false);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -166,7 +168,7 @@ export default function CustomerCallLog({ customerId, refreshKey, canEdit = true
         setLoading(true);
         setLoadError(null);
         try {
-            const data = await api.customerCalls.list(customerId);
+            const data = await api.customerCalls.list(customerId, contact);
             setLogs(data);
         } catch {
             setLogs([]);

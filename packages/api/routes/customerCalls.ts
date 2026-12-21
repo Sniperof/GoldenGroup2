@@ -1,3 +1,4 @@
+import { contactScope } from '../services/contactTabScope.js';
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import pool from '../db.js';
@@ -198,6 +199,8 @@ router.get(
       return res.status(404).json({ error: 'الزبون غير موجود' });
     }
 
+    const scope = await contactScope(req, res, customerId, ['clients.call_log.view']);
+    if (scope === false) return;
     const branchId = getBranchId(req);
     const superAdmin = isSuperAdmin(req);
     const contactIdFilter = (req.query['contactId'] as string) || null;
@@ -205,10 +208,10 @@ router.get(
     const params: any[] = [customerId];
     const filters: string[] = [];
 
-    if (!superAdmin && branchId != null) {
+    if (!scope && !superAdmin && branchId != null) {
       params.push(branchId);
       filters.push(`(ccl.branch_id = $${params.length} OR ccl.branch_id IS NULL)`);
-    } else if (!superAdmin && req.authContext && !hasCrossBranchReach(false, req.authContext.grants)) {
+    } else if (!scope && !superAdmin && req.authContext && !hasCrossBranchReach(false, req.authContext.grants)) {
       // "All your branches" for a multi-branch user: their assignments, not every branch.
       params.push(req.authContext.allowedBranchIds);
       filters.push(`(ccl.branch_id = ANY($${params.length}::int[]) OR ccl.branch_id IS NULL)`);
@@ -972,6 +975,8 @@ router.get(
         return res.status(404).json({ error: 'الزبون غير موجود' });
       }
 
+    const scope = await contactScope(req, res, customerId, ['clients.purchase_history.view']);
+    if (scope === false) return;
       const { rows: records } = await pool.query(
         `
         (
@@ -1016,6 +1021,7 @@ router.get(
           FROM contracts c
           LEFT JOIN installed_devices d ON d.contract_id = c.id
           WHERE c.customer_id = $1
+          AND ($2::int IS NULL OR (d.customer_id = $1 AND d.branch_id = $2))
             AND c.device_model_id IS NOT NULL
             AND c.status NOT IN ('draft', 'discarded')
         )
@@ -1055,6 +1061,7 @@ router.get(
           LEFT JOIN installed_devices d ON d.contract_id = c.id
           LEFT JOIN spare_parts sp ON sp.id = cli.spare_part_id
           WHERE c.customer_id = $1
+          AND ($2::int IS NULL OR (d.customer_id = $1 AND d.branch_id = $2))
             AND cli.item_type = 'accessory'
             AND c.status NOT IN ('draft', 'discarded')
         )
@@ -1112,14 +1119,25 @@ router.get(
           LEFT JOIN visit_task_emergency_financials vtef ON vtef.visit_task_result_id = vtr.id
           LEFT JOIN spare_parts sp ON sp.id = vtepu.spare_part_id
           LEFT JOIN contracts c ON c.id = vt.contract_id
-          LEFT JOIN installed_devices d ON d.contract_id = c.id
+        LEFT JOIN installed_devices d ON
+          CASE WHEN $2::int IS NOT NULL AND vt.device_id IS NOT NULL THEN d.id = vt.device_id ELSE d.contract_id = c.id END
           WHERE fv.client_id = $1
+          AND ($2::int IS NULL OR (d.customer_id = $1 AND d.branch_id = $2))
         )
         ORDER BY purchase_date DESC NULLS LAST
         `,
-        [customerId],
+      [customerId, scope?.branchId ?? null],
       );
 
+    const hideMoney = scope && !scope.can('clients.account_statement.view');
+    if (scope) for (const row of records) {
+      if (hideMoney) Object.assign(row, {unit_price:null,total_price:null,payment_type:null,discount_info:null,notes:null});
+      if (!scope.can('contracts.view_list')) {
+        row.device_context_id = null;
+        row.source_id = null;
+        row.source_label = row.source_type === 'contract' ? 'شراء' : 'صيانة';
+      }
+    }
       return res.json({
         customerId,
         records: records.map(r => ({
@@ -1152,7 +1170,7 @@ router.get(
           totalPurchases: records.length,
           totalDevices: records.filter(r => r.item_type === 'device').length,
           totalParts: records.filter(r => r.item_type !== 'device').length,
-          totalSpent: records.reduce((sum, r) => sum + Number(r.total_price || 0), 0),
+          totalSpent: hideMoney ? null : records.reduce((sum, r) => sum + Number(r.total_price || 0), 0),
         },
       });
     } catch (err: any) {

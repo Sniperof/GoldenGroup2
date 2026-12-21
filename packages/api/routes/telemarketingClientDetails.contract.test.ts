@@ -61,7 +61,11 @@ test('workspace never loads branch-wide clients, contracts or maintenance reques
   assert.doesNotMatch(workspace, /api\.contracts\.list\(\)/);
   assert.doesNotMatch(workspace, /api\.maintenanceRequests\./);
   assert.match(workspace, /api\.telemarketing\.taskListClients\(activeTaskListId\)/);
-  assert.match(workspace, /api\.contracts\.list\(\{ customerId: selectedClientId \}\)/);
+  assert.doesNotMatch(workspace, /api\.(contracts\.list|fieldVisits\.list|openTasks\.get)|VisitsTab/);
+  assert.match(workspace, /<ProfileTabsBar tabs=\{tabs\}/);
+  assert.match(workspace, /<ContactReadContext.Provider value=\{contact\}/);
+  assert.match(workspace, /<LifecycleTab clientId=/);
+  assert.match(workspace, /api\.contactView<ContactTask\[\]>\(contact, 'tasks'/);
   // One cross-team request per board, not one per client.
   assert.match(workspace, /api\.telemarketing\.customersTargetsToday\(clientIds, date\)/);
   assert.doesNotMatch(workspace, /api\.telemarketing\.customerTargetsToday\(/);

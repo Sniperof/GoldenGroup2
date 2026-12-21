@@ -1,3 +1,4 @@
+import { useContactRead } from '../../lib/contactRead';
 import { useEffect, useState } from 'react';
 import { Gift, PackageCheck, ShieldCheck } from '../../components/ui/icons';
 import Card, { CardHeader, CardTitle } from '../../components/ui/Card';
@@ -7,6 +8,7 @@ import { api } from '../../lib/api';
 import type { Client } from '../../lib/types';
 
 export default function GiftsTab({ client }: { client: Client }) {
+  const contact = useContactRead();
   const [records, setRecords] = useState<GiftRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -16,7 +18,7 @@ export default function GiftsTab({ client }: { client: Client }) {
     let active = true;
     setLoading(true);
     setLoadError(null);
-    api.gifts.records.list({ clientId: client.id })
+    api.gifts.records.list({ clientId: client.id, ...contact })
       .then(rows => {
         if (active) setRecords(rows);
       })

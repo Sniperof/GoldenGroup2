@@ -21,7 +21,7 @@ import ReassignTeamModal from '../../components/fieldVisits/ReassignTeamModal';
 import VisitTaskResultModalHost, {
     hasVisitTaskResultModal,
 } from '../../components/fieldVisits/VisitTaskResultModalHost';
-import ClientSnapshot from '../../components/ClientSnapshot';
+import ContextClientCard from '../../components/ContextClientCard';
 import MaintenanceFinanceBlock from '../../components/fieldVisits/MaintenanceFinanceBlock';
 import CorrectResultButton from '../../components/tasks/CorrectResultButton';
 import ResultReasonModal from '../../components/tasks/ResultReasonModal';
@@ -713,7 +713,7 @@ export default function VisitDetailPage() {
                 {/* ── ٢) بيانات الزبون — ClientSnapshot المستوى الثاني ── */}
                 <Section icon={User} title="بيانات الزبون" accent="text-indigo-600">
                     {visit.clientSnapshot
-                        ? <ClientSnapshot data={visit.clientSnapshot} />
+                        ? <ContextClientCard path={`/field-visits/${visit.id}`} />
                         : <p className="text-sm text-slate-400 text-center py-3">لا تتوفر بيانات الزبون</p>}
                 </Section>
 

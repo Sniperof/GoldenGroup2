@@ -1,3 +1,4 @@
+import { contactScope, giftInServiceBranch } from '../services/contactTabScope.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -630,7 +631,14 @@ router.get('/records', requirePermission('contract_gifts.view'), async (req, res
     return res.status(403).json({ error: 'غير مسموح' });
   }
 
-  const { whereClause, params } = buildGiftRecordListWhere(req, accessPlan);
+    const scope = await contactScope(req, res, Number(req.query.clientId), ['contract_gifts.view']);
+    if (scope === false) return;
+  const base = buildGiftRecordListWhere(req, accessPlan);
+  let { whereClause, params } = base;
+  if (scope) {
+    params.push(scope.branchId, Number(req.query.clientId));
+    whereClause += ' AND ' + giftInServiceBranch('gr', '$' + (params.length - 1), '$' + params.length);
+  }
   const { rows } = await pool.query(
     `SELECT ${recordSelect}
       ${recordListFrom}
@@ -639,6 +647,9 @@ router.get('/records', requirePermission('contract_gifts.view'), async (req, res
       LIMIT 500`,
     params,
   );
+  if (scope && !scope.can('contracts.view_list')) {
+    for (const row of rows) { delete row.contractId; delete row.contractNumber; }
+  }
   res.json(rows.map(mapRecord));
 });
 

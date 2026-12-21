@@ -1,3 +1,4 @@
+import { useContactRead } from '../../lib/contactRead';
 // Plan §1: clean table of every device belonging to a customer.
 // Each row is a link to /installed-devices/:id (the standalone device page).
 //
@@ -49,10 +50,11 @@ interface DeviceRow {
 }
 
 export function DevicesTab({ client }: Props) {
+  const contact = useContactRead();
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
-  const canRegister = hasPermission('installed_devices.create_external');
-  const canViewPossession = hasPermission('installed_devices.possession.view');
+  const canRegister = !contact && hasPermission('installed_devices.create_external');
+  const canViewPossession = !contact && hasPermission('installed_devices.possession.view');
   const canViewPeriodicTracking = hasPermission('installed_devices.periodic_tracking.view');
   const [rows, setRows] = useState<DeviceRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,7 +63,7 @@ export function DevicesTab({ client }: Props) {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const devices: any[] = await api.installedDevices.list({ customerId: client.id });
+      const devices: any[] = await api.installedDevices.list({ customerId: client.id }, contact);
 
       // For each device fan-out small detail fetches (current holder + primary
       // warranty). Bounded by the number of devices a single customer has —
@@ -70,7 +72,7 @@ export function DevicesTab({ client }: Props) {
       const enriched = await Promise.all(devices.map(async (d) => {
         const [currentR, warrantiesR] = await Promise.allSettled([
           canViewPossession ? api.devicePossession.current(d.id) : Promise.resolve(null),
-          api.deviceWarranties.list(d.id),
+          contact ? Promise.resolve([]) : api.deviceWarranties.list(d.id),
         ]);
         const current = currentR.status === 'fulfilled' ? currentR.value : null;
         const warrantyList = warrantiesR.status === 'fulfilled' ? warrantiesR.value : [];
@@ -88,7 +90,7 @@ export function DevicesTab({ client }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [canViewPossession, client.id]);
+  }, [canViewPossession, client.id, contact]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 

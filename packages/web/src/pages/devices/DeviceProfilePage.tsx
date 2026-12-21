@@ -1,3 +1,4 @@
+import ContextClientCard from '../../components/ContextClientCard';
 // DEC-CT-09 + plan §2: standalone, reusable device profile page.
 //
 // Reachable from the customer-profile devices tab AND directly via
@@ -268,6 +269,7 @@ export default function DeviceProfilePage() {
       {activeTab === 'overview' && (
         <>
           <IdentitySection device={device} canEditDetails={canEditDetails} onChanged={fetchAll} />
+          {device.customerId && <ContextClientCard path={`/installed-devices/${device.id}`} />}
           <OperationalStatusSection
             device={device}
             tasks={tasks}

@@ -1,4 +1,6 @@
 import { beginRegistration, checkRegistrationScope, finishRegistration, RegistrationError } from '../services/externalDeviceRegistration.js';
+import { contactScope } from '../services/contactTabScope.js';
+import { buildClientSnapshot } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import { readRequestedBranchId, resolveBranchViewAny, sendBranchViewRefusal } from '../services/branchViewService.js';
 import pool from '../db.js';
@@ -99,7 +101,13 @@ router.get('/', requirePermission('installed_devices.view', 'clients.devices.vie
   const conditions: string[] = [];
   const params: any[] = [];
 
+    const scope = await contactScope(req, res, Number(customerId), ['clients.devices.view', 'installed_devices.view', 'contracts.view_list']);
+    if (scope === false) return;
   if (customerId) { params.push(Number(customerId)); conditions.push(`d.customer_id = $${params.length}`); }
+  if (scope) {
+    params.push(scope.branchId);
+    conditions.push(`d.branch_id = $${params.length}`);
+  }
   if (branchId && readRequestedBranchId(branchId) == null) {
     return res.status(400).json({ error: 'معرف الفرع غير صالح' });
   }
@@ -141,6 +149,13 @@ router.get('/', requirePermission('installed_devices.view', 'clients.devices.vie
   // DEC-031: one customer's devices (the customer's devices tab) carry the
   // commitment label, for the rows the user may see it on. An unfiltered list
   // stays without it.
+  if (scope && !scope.can('contracts.view_list')) {
+    for (const row of rows) {
+      delete row.contractId;
+      delete row.contractNumber;
+      delete row.saleSubtype;
+    }
+  }
   if (customerId) {
     const labels = await loadPeriodicCommitmentLabels(authContext, rows);
     return res.json(rows.map((row: any) => ({ ...row, periodicCommitment: labels.get(Number(row.id)) ?? null })));
@@ -613,6 +628,12 @@ router.get('/:id', requirePermission('installed_devices.view', 'clients.devices.
       authorize(authContext, { permission: 'contracts.view_list', branchId: rows[0].branchId }).allowed,
   };
   if (!access.allowed) return res.status(403).json({ error: 'غير مسموح' });
+  if (req.query.view === 'client-card') {
+    if (!authorize(authContext, { permission: 'installed_devices.view', branchId: rows[0].branchId }).allowed) return res.sendStatus(403);
+    const snapshot = await buildClientSnapshot(pool, Number(rows[0].customerId), true);
+    if (!snapshot) return res.sendStatus(404);
+    return res.set('Cache-Control', 'no-store').json({ snapshot });
+  }
   res.json(rows[0]);
 });
 
