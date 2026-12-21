@@ -27,6 +27,8 @@ interface Props {
   lng?: number | string | null;
   /** When true, render compactly on one line without the level labels. */
   compact?: boolean;
+  /** When true, only the place chain is shown (no map link or no-pin note). */
+  pathOnly?: boolean;
 }
 
 export function GeoPathDisplay({
@@ -35,6 +37,7 @@ export function GeoPathDisplay({
   lat,
   lng,
   compact = false,
+  pathOnly = false,
 }: Props) {
   const [units, setUnits] = useState<GeoUnit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +50,7 @@ export function GeoPathDisplay({
     return () => { live = false; };
   }, []);
 
-  const hasCoords = lat != null && lng != null && lat !== '' && lng !== '';
+  const hasCoords = !pathOnly && lat != null && lng != null && lat !== '' && lng !== '';
   const path = units ? buildGeoPath(units, geoUnitId ?? null) : [];
 
   // Nothing useful to show → quiet empty state.
@@ -122,7 +125,7 @@ export function GeoPathDisplay({
           <MapPin className="w-3 h-3" />
           عرض على الخريطة ↗
         </a>
-      ) : (path.length > 0 || (detailedText && detailedText.trim())) && (
+      ) : !pathOnly && (path.length > 0 || (detailedText && detailedText.trim())) && (
         // Address known but no pin saved — explain instead of silently hiding the link.
         <div className="text-xs text-slate-400 italic">
           لا يوجد موقع مثبت على الخريطة لهذا العنوان.
