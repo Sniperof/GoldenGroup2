@@ -26,6 +26,7 @@
 
 import pool from '../db.js';
 import { getSystemSettingNumber } from './systemSettings.js';
+import { runInJobContext } from '../auditContext.js';
 
 let timer: NodeJS.Timeout | null = null;
 let running = false;
@@ -149,7 +150,10 @@ export async function runVisitEscalationOnce(): Promise<{ l1: number; l2: number
   return { l1, l2, l3 };
 }
 
-async function tick(): Promise<void> {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('visitEscalation', runTick);
+
+async function runTick(): Promise<void> {
   if (running) return;
   running = true;
   try {

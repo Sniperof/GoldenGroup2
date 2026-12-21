@@ -11,6 +11,7 @@
 // (≈1 s on staging data), so running it late or twice changes nothing.
 // ============================================================
 import pool from '../db.js';
+import { runInJobContext } from '../auditContext.js';
 
 type Queryable = {
   query: (sql: string, params?: any[]) => Promise<{ rows: any[] }>;
@@ -51,7 +52,10 @@ async function run(reason: 'boot' | 'daily'): Promise<void> {
   }
 }
 
-function tick(): void {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('clientOfferPresented', runTick);
+
+function runTick(): void {
   const now = new Date();
   if (lastRunDate === todayLocal()) return;
   if (now.getHours() * 60 + now.getMinutes() < DAILY_MINUTE) return;

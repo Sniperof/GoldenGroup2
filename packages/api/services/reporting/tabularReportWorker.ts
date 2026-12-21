@@ -8,6 +8,7 @@ import {
   requireDefinition,
   TABULAR_SNAPSHOT_BATCH_SIZE,
 } from './tabularReportService.js';
+import { runInJobContext } from '../../auditContext.js';
 
 const WORKER_INTERVAL_MS = 2_000;
 const MAX_CONCURRENT_REPORTS = 2;
@@ -148,7 +149,10 @@ export async function runTabularReportWorkerOnce(): Promise<boolean> {
   }
 }
 
-async function tick(): Promise<void> {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('tabularReportWorker', runTick);
+
+async function runTick(): Promise<void> {
   if (ticking) return;
   ticking = true;
   try {

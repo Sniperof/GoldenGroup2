@@ -797,13 +797,13 @@ export async function saveEmployeeSystemAccount(
   const roleCheck = await validateTemplateRoleAssignment(roleId);
   if (roleCheck.ok === false) {
     if (roleCheck.reason === 'NOT_FOUND') {
-      throw createServiceError(400, { error: '????? ??? ?????' });
+      throw createServiceError(400, { error: 'الدور غير موجود' });
     }
     throw createServiceError(400, { error: TEMPLATE_ROLE_ASSIGNMENT_ERROR });
   }
   const role = roleCheck.role;
   if (!role.isActive) {
-    throw createServiceError(400, { error: '?? ???? ????? ??? ????' });
+    throw createServiceError(400, { error: 'لا يمكن إسناد دور معطّل' });
   }
 
   const account = await findEmployeeSystemAccount(employeeId);

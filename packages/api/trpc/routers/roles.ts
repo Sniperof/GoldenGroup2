@@ -165,7 +165,7 @@ function toUserBranchAssignmentError(err: unknown): TRPCError {
   }
 
   if (!(err instanceof UserBranchAssignmentError)) {
-    return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: '???? ????? ???? ????????' });
+    return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'تعذر تحديث فروع المستخدم' });
   }
 
   switch (err.code) {
@@ -246,7 +246,7 @@ export const rolesRouter = router({
       const { rows: roleRows } = await pool.query(
         'SELECT id FROM roles WHERE id = $1', [input.roleId]
       );
-      if (!roleRows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: '????? ??? ?????' });
+      if (!roleRows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'الدور غير موجود' });
 
       const { rows } = await pool.query(
         `SELECT id, role_id, title, description, display_order, is_active
@@ -265,9 +265,9 @@ export const rolesRouter = router({
         'SELECT id, is_system, is_protected FROM roles WHERE id = $1', [input.roleId]
       );
       const role = roleRows[0];
-      if (!role) throw new TRPCError({ code: 'NOT_FOUND', message: '????? ??? ?????' });
+      if (!role) throw new TRPCError({ code: 'NOT_FOUND', message: 'الدور غير موجود' });
       if (role.is_system || role.is_protected) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: '?? ???? ????? ?????? ???????? ???? ????? ?? ????' });
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'لا يمكن تعديل المهام الوظيفية لدور محمي في النظام' });
       }
 
       const client = await pool.connect();
@@ -472,7 +472,7 @@ export const rolesRouter = router({
         if (roleCheck.ok === false) {
           throw new TRPCError({
             code: roleCheck.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
-            message: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+            message: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
           });
         }
         const scopeCheck = await assertRoleWithinActorScope(ctx.authContext, input.roleId);
@@ -535,7 +535,7 @@ export const rolesRouter = router({
         if (roleCheck.ok === false) {
           throw new TRPCError({
             code: roleCheck.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
-            message: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+            message: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
           });
         }
         const scopeCheck = await assertRoleWithinActorScope(ctx.authContext, roleId);

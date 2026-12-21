@@ -14,11 +14,15 @@
 
 import { NOTIF_OUTBOX_INTERVAL_S, NOTIF_OUTBOX_BATCH } from '../../config/env.js';
 import { drainOutbox } from './outboxConsumer.js';
+import { runInJobContext } from '../../auditContext.js';
 
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 
-async function tick(): Promise<void> {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('notificationOutbox', runTick);
+
+async function runTick(): Promise<void> {
   // A slow drain must not overlap itself: two concurrent drains would still be
   // correct (SKIP LOCKED), but they would multiply DB connections for no gain.
   if (running) return;

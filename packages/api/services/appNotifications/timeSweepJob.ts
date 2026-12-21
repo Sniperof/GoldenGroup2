@@ -17,6 +17,7 @@
 
 import { getSystemSettingNumber, getSystemSettingTime } from '../systemSettings.js';
 import { runNotificationSweep } from './timeSweep.js';
+import { runInJobContext } from '../../auditContext.js';
 
 let timer: NodeJS.Timeout | null = null;
 let running = false;
@@ -49,7 +50,10 @@ export async function runNotificationSweepOnce(): Promise<void> {
   lastRunDate = todayLocal();
 }
 
-async function tick(): Promise<void> {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('notificationTimeSweep', runTick);
+
+async function runTick(): Promise<void> {
   if (running) return;
   running = true;
   try {

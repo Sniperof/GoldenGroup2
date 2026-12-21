@@ -16,6 +16,7 @@ import type {
 } from '@golden-crm/shared';
 import { fromZoneMapWire } from '@golden-crm/shared';
 import { branchContextHeaderValue } from './branchContext';
+import { withRequestReference } from './requestReference';
 import { authFetch } from './authFetch';
 import { DEVICE_BLOCK_MESSAGE_KEY, deviceClassHeader, readDeviceBlock } from './deviceClass';
 
@@ -1178,13 +1179,19 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const text = await res.text();
+    // A server failure shows its request id, so the user's report can be
+    // matched to the server log line.
+    const requestId = res.headers.get('X-Request-Id');
+    const withReference = (message: string) => withRequestReference(message, res.status, requestId);
     try {
       const parsed = JSON.parse(text);
-      const err = new Error(parsed.error || parsed.message || `API Error ${res.status}`) as Error & {
+      const err = new Error(withReference(parsed.error || parsed.message || `API Error ${res.status}`)) as Error & {
         status?: number;
         payload?: unknown;
         response?: { status: number; data: unknown };
+        requestId?: string | null;
       };
+      err.requestId = requestId;
       err.status = res.status;
       err.payload = parsed;
       err.response = { status: res.status, data: parsed };
@@ -1193,7 +1200,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       if (error instanceof Error && !error.message.startsWith('Unexpected')) {
         throw error;
       }
-      throw new Error(`API Error ${res.status}: ${text}`);
+      throw new Error(withReference(`API Error ${res.status}: ${text}`));
     }
   }
   return res.json();

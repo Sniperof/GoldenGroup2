@@ -5,6 +5,7 @@
 
 import { getSystemSettingTime } from './systemSettings.js';
 import { closeExpiredPlanningDayCycles } from './planningDayCycle.js';
+import { runInJobContext } from '../auditContext.js';
 
 let timer: NodeJS.Timeout | null = null;
 let lastRunDate: string | null = null;
@@ -34,7 +35,10 @@ export async function runContactTargetsCleanupOnce(
   };
 }
 
-async function tick(): Promise<void> {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('contactTargetsCleanup', runTick);
+
+async function runTick(): Promise<void> {
   if (running) return;
   running = true;
   try {

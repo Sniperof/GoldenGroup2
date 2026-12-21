@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import pool from '../../db.js';
+import { runInJobContext } from '../../auditContext.js';
 
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1_000;
 const CLEANUP_BATCH_SIZE = 10;
@@ -26,7 +27,10 @@ export async function cleanupExpiredTabularReportRuns(
   return rowCount ?? 0;
 }
 
-async function tick(): Promise<void> {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('tabularReportCleanup', runTick);
+
+async function runTick(): Promise<void> {
   if (running) return;
   running = true;
   try {
