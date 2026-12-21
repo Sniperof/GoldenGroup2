@@ -13,6 +13,18 @@ export type BranchResolutionStatus = 'resolved' | 'ambiguous' | 'no_coverage' | 
 export interface BranchResolutionCandidate {
   branchId: number;
   branchName: string;
+  /** The branch's coverage contains the whole place (the place or one of its parents). */
+  containsPlace?: boolean;
+  /** Level of the deepest coverage unit that contains the place (null when none does). */
+  coverageLevel?: number | null;
+}
+
+export interface BranchResolutionOptions {
+  /**
+   * The acting employee's branch. When the nearest coverage still leaves more
+   * than one branch, this branch takes the request if it is one of them.
+   */
+  preferBranchId?: number | null;
 }
 
 export interface BranchResolutionResult {
@@ -23,9 +35,40 @@ export interface BranchResolutionResult {
   candidates: BranchResolutionCandidate[];
 }
 
+/**
+ * Picks the branch for a place among every branch whose coverage touches it
+ * (2026-12-21): a branch covering the whole place beats one covering only a
+ * part of it; among those, the deepest coverage wins (a branch covering the
+ * sub-district beats one covering the governorate). A tie left after that goes
+ * to the acting employee's branch when it is among the tied ones. Every
+ * touching branch stays in `candidates` for callers that list or validate them.
+ */
+export function pickNearestBranch(
+  rows: BranchResolutionCandidate[],
+  preferBranchId?: number | null,
+): { branchId: number | null; by: 'single' | 'nearest' | 'employee_branch' | null } {
+  if (rows.length === 0) return { branchId: null, by: null };
+  if (rows.length === 1) return { branchId: Number(rows[0].branchId), by: 'single' };
+  const containing = rows.filter(r => r.containsPlace === true);
+  let tied: BranchResolutionCandidate[];
+  if (containing.length > 0) {
+    const deepest = Math.max(...containing.map(r => Number(r.coverageLevel ?? 0)));
+    tied = containing.filter(r => Number(r.coverageLevel ?? 0) === deepest);
+  } else {
+    tied = rows;
+  }
+  if (tied.length === 1) return { branchId: Number(tied[0].branchId), by: 'nearest' };
+  const preferred = Number(preferBranchId);
+  if (Number.isInteger(preferred) && preferred > 0 && tied.some(r => Number(r.branchId) === preferred)) {
+    return { branchId: preferred, by: 'employee_branch' };
+  }
+  return { branchId: null, by: null };
+}
+
 export async function resolveBranchForServiceGeoUnit(
   geoUnitId: number | null | undefined,
   db: Pool | PoolClient = pool,
+  options: BranchResolutionOptions = {},
 ): Promise<BranchResolutionResult> {
   if (!Number.isInteger(geoUnitId) || Number(geoUnitId) <= 0) {
     return {
@@ -84,13 +127,16 @@ export async function resolveBranchForServiceGeoUnit(
         UNION ALL
         SELECT * FROM fallback_coverage
       )
-    SELECT DISTINCT
-           branch_id AS "branchId",
-           branch_name AS "branchName"
-      FROM branch_coverage
-     WHERE coverage_geo_id IN (SELECT id FROM ancestors)
-        OR coverage_geo_id IN (SELECT id FROM descendants)
-     ORDER BY branch_id ASC
+    SELECT bc.branch_id AS "branchId",
+           MIN(bc.branch_name) AS "branchName",
+           BOOL_OR(bc.coverage_geo_id IN (SELECT id FROM ancestors)) AS "containsPlace",
+           MAX(g.level) FILTER (WHERE bc.coverage_geo_id IN (SELECT id FROM ancestors)) AS "coverageLevel"
+      FROM branch_coverage bc
+      LEFT JOIN public.geo_units g ON g.id = bc.coverage_geo_id
+     WHERE bc.coverage_geo_id IN (SELECT id FROM ancestors)
+        OR bc.coverage_geo_id IN (SELECT id FROM descendants)
+     GROUP BY bc.branch_id
+     ORDER BY bc.branch_id ASC
     `,
     [resolvedGeoUnitId],
   );
@@ -105,21 +151,26 @@ export async function resolveBranchForServiceGeoUnit(
     };
   }
 
-  if (rows.length > 1) {
+  const picked = pickNearestBranch(rows, options.preferBranchId);
+  if (picked.branchId == null) {
     return {
       status: 'ambiguous',
       branchId: null,
       geoUnitId: resolvedGeoUnitId,
-      reason: 'More than one active branch matched the request geography.',
+      reason: 'More than one active branch matched the request geography at the same depth.',
       candidates: rows,
     };
   }
 
   return {
     status: 'resolved',
-    branchId: rows[0].branchId,
+    branchId: picked.branchId,
     geoUnitId: resolvedGeoUnitId,
-    reason: 'Resolved from branch geographic coverage.',
+    reason: picked.by === 'nearest'
+      ? 'Resolved to the branch with the nearest geographic coverage.'
+      : picked.by === 'employee_branch'
+        ? "Resolved to the acting employee's branch among equally near coverages."
+        : 'Resolved from branch geographic coverage.',
     candidates: rows,
   };
 }

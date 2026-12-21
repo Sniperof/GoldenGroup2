@@ -88,6 +88,21 @@ interface GeoLite {
   parent_id?: number | null;
 }
 
+/** Arabic text for a refused create; the server answers with a code. */
+export function serviceRequestCreateError(e: any): string {
+  const payload = e?.payload ?? e?.response?.data ?? {};
+  if (payload?.error === 'service_request_subject_forbidden') {
+    const details = payload.details ?? {};
+    if (details.reason === 'branch_unresolved') {
+      return details.branchResolutionStatus === 'no_coverage'
+        ? 'لا يوجد فرع يغطي عنوان الطلب. راجع العنوان أو تغطية الفروع.'
+        : 'تعذر تحديد فرع الطلب من العنوان. أكمل العنوان حتى الناحية أو راجع تغطية الفروع.';
+    }
+    return 'عنوان الطلب أو الزبون يتبع فرعاً ليس ضمن صلاحيتك لإنشاء هذا الطلب.';
+  }
+  return e?.message ?? 'فَشل إنشاء الطلب';
+}
+
 export default function NewServiceRequestModal({
   channel,
   initialRequestType = 'emergency_maintenance',
@@ -398,7 +413,7 @@ export default function NewServiceRequestModal({
       else navigate(`/service-requests/${(res as { id: number }).id}`);
       onClose();
     } catch (e: any) {
-      setError(e?.message ?? 'فَشل إنشاء الطلب');
+      setError(serviceRequestCreateError(e));
     } finally {
       setBusy(false);
     }
