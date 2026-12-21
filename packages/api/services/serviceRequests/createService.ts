@@ -1,6 +1,6 @@
 import { maintenanceAddress, resolveBranchForServiceGeoUnit } from './branchResolutionService.js';
 import type { AuthContext } from '@golden-crm/shared';
-import { authorize, resolveListAccessScope } from '../authorizationService.js';
+import { authorize, defaultWriteBranchId, resolveListAccessScope } from '../authorizationService.js';
 // ============================================================
 // serviceRequests/createService.ts
 // ============================================================
@@ -224,7 +224,9 @@ export async function createServiceRequest(
           branchResolutionReason: device.branch_id ? 'installed_device_branch' : 'device_branch_missing',
           branchResolutionGeoUnitId: geoId };
       } else {
-        const coverage = await resolveBranchForServiceGeoUnit(geoId, tx.client);
+        // A tie between equally near branches goes to the employee's own branch.
+        const coverage = await resolveBranchForServiceGeoUnit(geoId, tx.client,
+          { preferBranchId: operator ? defaultWriteBranchId(operator) : null });
         input = { ...input, branchId: coverage.branchId, branchResolutionStatus: coverage.status,
           branchResolutionReason: coverage.reason, branchResolutionGeoUnitId: geoId,
           deviceSource: 'external_device', contractId: null };
@@ -234,7 +236,14 @@ export async function createServiceRequest(
         if ((input.branchId == null && resolveListAccessScope(operator, permission).scope !== 'GLOBAL')
           || !authorize(operator, { permission, branchId: input.branchId, assignedUserId: null }).allowed) {
           await rollbackTx(tx);
-          return { ok: false, code: 'service_request_subject_forbidden' };
+          return {
+            ok: false,
+            code: 'service_request_subject_forbidden',
+            details: {
+              reason: input.branchId == null ? 'branch_unresolved' : 'branch_out_of_scope',
+              branchResolutionStatus: input.branchResolutionStatus ?? null,
+            },
+          };
         }
       }
     }
