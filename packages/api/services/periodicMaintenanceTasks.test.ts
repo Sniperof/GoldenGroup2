@@ -72,6 +72,64 @@ test('service-request periodic creation preserves each approved schedule anchor'
   }
 });
 
+test('an external device under a service agreement counts its first cycle from the agreement start', async () => {
+  for (const scenario of [
+    { name: 'agreement start is the activation date', activatedAt: null, startDate: '2026-12-21', expected: 'created', anchor: '2026-12-21' },
+    { name: "the device's own activation still wins", activatedAt: '2026-11-01T08:00:00.000Z', startDate: '2026-12-21', expected: 'created', anchor: '2026-11-01T08:00:00.000Z' },
+    { name: 'no activation and no agreement start', activatedAt: null, startDate: null, expected: 'missing_schedule_anchor', anchor: null },
+  ]) {
+    const dateParams: any[][] = [];
+    const db = {
+      async query(sql: string, params?: any[]) {
+        if (sql.includes('FROM installed_devices d')) return { rows: [{
+          id: 54612, clientId: 10, branchId: 1002, contractId: null, status: 'active',
+          activatedAt: scenario.activatedAt, deviceSource: 'external', fieldReady: true,
+          serviceAgreementId: 2649, serviceAgreementMaintenancePlan: 'quarterly',
+          serviceAgreementVisitsCount: null, serviceAgreementStartDate: scenario.startDate,
+          serviceAgreementEndDate: '2027-12-20',
+        }] };
+        if (sql.includes("status NOT IN ('completed', 'closed', 'cancelled')") && sql.includes('FOR UPDATE')) return { rows: [] };
+        if (sql.includes('LEFT JOIN open_task_periodic_payload')) return { rows: [] };
+        if (sql.includes('SELECT ($1::timestamptz')) {
+          dateParams.push(params ?? []);
+          return { rows: [{ dueDate: '2027-03-21' }] };
+        }
+        if (sql.includes('INSERT INTO open_tasks')) return { rows: [{ id: 903 }] };
+        return { rows: [] };
+      },
+    };
+    const result = await createPeriodicMaintenanceTaskFromServiceRequest(db, {
+      serviceRequestId: 318,
+      installedDeviceId: 54612,
+      requestReasonId: 5,
+      requestReasonSnapshot: { id: 5, code: 'scheduled', label: scenario.name },
+      createdByUserId: 2,
+      settings: enabledSettings,
+    });
+    assert.equal(result.outcome, scenario.expected, scenario.name);
+    if (scenario.anchor) assert.equal(dateParams[0]?.[0], scenario.anchor, scenario.name);
+  }
+});
+
+test('a contract device without an activation date is not anchored on anything else', async () => {
+  const db = {
+    async query(sql: string) {
+      if (sql.includes('FROM installed_devices d')) return { rows: [{
+        id: 38, clientId: 4, branchId: 2, contractId: 77, status: 'active', activatedAt: null,
+        warrantyMonths: 12, warrantyVisits: 2, maintenancePlan: null,
+        serviceAgreementId: null, serviceAgreementStartDate: '2026-12-21',
+      }] };
+      if (sql.includes("status NOT IN ('completed', 'closed', 'cancelled')") && sql.includes('FOR UPDATE')) return { rows: [] };
+      return { rows: [] };
+    },
+  };
+  const result = await createPeriodicMaintenanceTaskFromServiceRequest(db, {
+    serviceRequestId: 700, installedDeviceId: 38, requestReasonId: 5,
+    requestReasonSnapshot: { id: 5, code: 'scheduled', label: 'x' }, createdByUserId: 12, settings: enabledSettings,
+  });
+  assert.deepEqual(result, { outcome: 'missing_schedule_anchor', reason: 'missing_activation_timestamp' });
+});
+
 test('service-request periodic creation inherits an unexecuted cancelled due date without clipping it', async () => {
   let arithmeticQueries = 0;
   let insertedDueDate: unknown;

@@ -438,6 +438,21 @@ function activeServiceAgreementJoin(alias = 'd') {
         ) sa ON TRUE`;
 }
 
+/**
+ * The date the first periodic cycle counts from: the device's activation.
+ * A device served under a service agreement (an external device) is in operation
+ * from the agreement's start, so that start is its activation date when the
+ * device itself has none.
+ */
+export function firstCycleAnchor(
+  device: { activatedAt?: string | Date | null; serviceAgreementStartDate?: string | Date | null },
+  plan: { serviceAgreementId: number | null },
+): string | Date | null {
+  if (device.activatedAt) return device.activatedAt;
+  if (plan.serviceAgreementId != null && device.serviceAgreementStartDate) return device.serviceAgreementStartDate;
+  return null;
+}
+
 function resolvePeriodicPlanSource(row: any, defaultIntervalMonths: number): {
   ok: boolean;
   skippedReason: string | null;
@@ -549,7 +564,7 @@ export async function generateFirstPeriodicMaintenanceTask(
     return { createdTaskId: null, skippedReason: plan.skippedReason, dueDate: null, intervalDays: null };
   }
   const intervalDays = plan.intervalDays;
-  const activationDate = options.activationDateOverride ?? device.activatedAt ?? null;
+  const activationDate = options.activationDateOverride ?? firstCycleAnchor(device, plan);
   if (!activationDate) {
     return { createdTaskId: null, skippedReason: 'missing_activation_timestamp', dueDate: null, intervalDays };
   }
@@ -1053,28 +1068,39 @@ export async function createPeriodicMaintenanceTaskFromServiceRequest(
   }
 
   const { rows: historyRows } = await db.query(
+    // open_tasks has no close column: a task closes when its status changes to
+    // completed/closed in the activity log (the task page reads it the same way).
     `SELECT ot.id, ot.status, ot.due_date::text AS "dueDate",
-            ot.closed_at AS "closedAt",
+            CASE WHEN ot.status IN ('completed', 'closed')
+                 THEN COALESCE((SELECT tal.created_at FROM task_activity_log tal
+              WHERE tal.task_id = ot.id AND tal.event_type = 'status_change'
+                AND tal.new_value IN ('completed', 'closed')
+              ORDER BY tal.created_at ASC, tal.id ASC LIMIT 1), ot.updated_at) END AS "closedAt",
             otp.superseded_by_open_task_id AS "supersededByOpenTaskId",
-            superseding.closed_at AS "supersedingClosedAt"
+            CASE WHEN superseding.status IN ('completed', 'closed')
+                 THEN COALESCE((SELECT tal.created_at FROM task_activity_log tal
+              WHERE tal.task_id = superseding.id AND tal.event_type = 'status_change'
+                AND tal.new_value IN ('completed', 'closed')
+              ORDER BY tal.created_at ASC, tal.id ASC LIMIT 1), superseding.updated_at) END AS "supersedingClosedAt"
        FROM open_tasks ot
        LEFT JOIN open_task_periodic_payload otp ON otp.open_task_id = ot.id
        LEFT JOIN open_tasks superseding ON superseding.id = otp.superseded_by_open_task_id
       WHERE ot.task_type = 'periodic_maintenance'
         AND ot.device_id = $1
-      ORDER BY COALESCE(ot.closed_at, ot.updated_at, ot.created_at) DESC, ot.id DESC
+      ORDER BY COALESCE(ot.updated_at, ot.created_at) DESC, ot.id DESC
       LIMIT 1`,
     [input.installedDeviceId],
   );
   const previous = historyRows[0] ?? null;
   let dueDate: string | null = null;
   if (!previous) {
-    if (!device.activatedAt) {
+    const anchor = firstCycleAnchor(device, plan);
+    if (!anchor) {
       return { outcome: 'missing_schedule_anchor', reason: 'missing_activation_timestamp' };
     }
     const { rows: dueRows } = await db.query(
       `SELECT ($1::timestamptz::date + $2::int)::text AS "dueDate"`,
-      [device.activatedAt, intervalDays],
+      [anchor, intervalDays],
     );
     dueDate = dueRows[0]?.dueDate ?? null;
   } else if (previous.supersededByOpenTaskId != null) {
