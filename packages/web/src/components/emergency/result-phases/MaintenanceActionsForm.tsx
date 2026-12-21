@@ -199,10 +199,12 @@ function PartDraftForm({ draft, allParts, maintenanceKind, activeWarranty, noRet
     onDraftChange({ ...draft, [key]: val });
   };
 
-  // Parts filtered by selected type
-  const filteredParts = draft.maintenanceType
-    ? allParts.filter(p => p.maintenanceType === draft.maintenanceType)
-    : allParts;
+  // Parts filtered by selected type. Only active catalog parts are offered
+  // (DEC-012 §5, 2026-12-21); an inactive part shows only while the part being
+  // edited already holds it.
+  const filteredParts = allParts.filter(p =>
+    (!draft.maintenanceType || p.maintenanceType === draft.maintenanceType)
+    && (p.isActive !== false || p.id === Number(draft.sparePartId)));
 
   const selectPart = (partId: number | '') => {
     if (!partId) { set('sparePartId', ''); return; }
