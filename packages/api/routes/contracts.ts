@@ -1130,10 +1130,8 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
  *         application/json:
  *           schema:
  *             type: object
- *             required: [contractNumber, customerId, customerName, basePrice, finalPrice]
+ *             required: [customerId, customerName, basePrice, finalPrice]
  *             properties:
- *               contractNumber:
- *                 type: string
  *               customerId:
  *                 type: integer
  *               customerName:
@@ -1461,7 +1459,10 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
         old_contract_number, old_device_condition)
       VALUES (NULLIF($1::text, ''),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43)
       RETURNING id`,
-      [c.contractNumber, c.customerId, c.customerName, c.contractDate,
+      // contract_number is never taken from the client: trg_set_contract_number
+      // issues it (C-YYYY-NNNNN) and /approve keeps it. A client value would let
+      // a caller forge or collide with another contract's number.
+      [null, c.customerId, c.customerName, c.contractDate,
        c.sourceVisit || null, c.sourceVisitId || null, c.deviceModelId, c.deviceModelName,
        null, c.basePrice || 0, c.finalPrice || 0, c.paymentType,
        c.downPayment || 0, c.installmentsCount || 0,
@@ -1612,8 +1613,6 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
  *           schema:
  *             type: object
  *             properties:
- *               contractNumber:
- *                 type: string
  *               customerName:
  *                 type: string
  *     responses:
@@ -1875,7 +1874,8 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
         service_branch_id=$41
         -- offer_team_snapshot is deliberately NOT updated here: DEC-CT-13 freezes it at creation.
       WHERE id=$40`,
-      [c.contractNumber, c.customerId, c.customerName, c.contractDate,
+      // $1 stays null so contract_number is left as issued — an edit never renumbers.
+      [null, c.customerId, c.customerName, c.contractDate,
        c.sourceVisit || null, c.deviceModelId, c.deviceModelName,
        c.maintenancePlan, c.basePrice, c.finalPrice, c.paymentType,
        c.downPayment || 0, c.installmentsCount || 0,
