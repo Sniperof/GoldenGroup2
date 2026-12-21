@@ -170,11 +170,31 @@ function validateMandatory(
 
 const MAX_REF_RETRIES = 3;
 
+// Request types where the intermediary role does not apply (name nomination
+// shows the requester as the intermediary of every nominated name itself).
+const NO_REFERRER_TYPES = new Set(['golden_warranty', 'agent_license', 'name_nomination', 'account_creation']);
+
+/**
+ * Staff intake (office, telemarketer, client page): a registered client who
+ * asks for a service for another client is that request's intermediary, as
+ * the app's «مقدم الطلب هو الوسيط» mode does (DEC-016). Applied when the
+ * staff surface named no intermediary; the mobile app keeps its own choice.
+ */
+export function withRequesterAsReferrer(input: CreateServiceRequestInput): CreateServiceRequestInput {
+  if (input.channel === 'mobile_app') return input;
+  if (NO_REFERRER_TYPES.has(input.requestType ?? 'emergency_maintenance')) return input;
+  if (input.requesterClientId == null || input.beneficiaryClientId == null) return input;
+  if (Number(input.requesterClientId) === Number(input.beneficiaryClientId)) return input;
+  if (input.referrerClientId != null || input.referrerUserId != null || input.referrerExternal != null) return input;
+  return { ...input, referrerClientId: input.requesterClientId };
+}
+
 export async function createServiceRequest(
-  input: CreateServiceRequestInput,
+  rawInput: CreateServiceRequestInput,
   db?: PoolClient,
   operator?: AuthContext,
 ): Promise<ServiceResult<CreatedServiceRequest>> {
+  let input = withRequesterAsReferrer(rawInput);
   const validation = validateMandatory(input);
   if (validation.ok !== true) {
     return validation as ServiceResult<CreatedServiceRequest>;
