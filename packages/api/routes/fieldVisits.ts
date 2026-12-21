@@ -1454,6 +1454,9 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
          -- DEC-026: a member of any travelling slot of the team that goes (migr 507).
          AND $2 = ANY(public.field_visit_member_ids(fv.team_snapshot, fv.reassigned_supervisor_id,
                fv.reassigned_technician_id, fv.reassigned_trainee_id, fv.reassigned_team_snapshot))
+         -- A cancelled visit is no longer the team's work (2026-12-21): most are
+         -- the legacy system's auto-closed plan entries imported by the sync.
+         AND fv.status <> 'cancelled'
          ${statusClause}
        GROUP BY fv.id, c.id, neigh.id, neigh.name, neigh.level, neigh_parent.id, neigh_parent.name,
                 district.id, district.name, sup.name, tech.name, train.name, vsa.visit_id
