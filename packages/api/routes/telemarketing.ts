@@ -786,12 +786,11 @@ async function buildAvailableTeamOptions(date: string | undefined, taskListRows:
     const team = teams.get(key) ?? null;
     const teamType = team?.teamType ?? (key.startsWith('solo_') ? EMERGENCY_TEAM_TYPE : STANDARD_TEAM_TYPE);
     const leadName = team?.leadEmployeeId != null ? nameByEmployee.get(team.leadEmployeeId) : null;
-    const emergency = teamType === EMERGENCY_TEAM_TYPE;
+    // Only the key and the name are read (team picker, appointments panel). The
+    // old solo/team shape and its fixed caller count of 1 went with DEC-026.
     return {
       key,
       label: teamDisplayLabel({ key, teamType }, leadName, team?.type?.name),
-      type: emergency ? 'solo' as const : 'team' as const,
-      count: emergency ? 1 : (team?.callerEmployeeIds.length ?? 0),
     };
   });
 }

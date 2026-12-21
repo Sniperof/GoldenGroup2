@@ -2734,7 +2734,7 @@ export const api = {
         taskLists: any[];
         appointments: any[];
         callLogs: any[];
-        availableTeams: Array<{ key: string; label: string; type: 'team' | 'solo'; count: number }>;
+        availableTeams: Array<{ key: string; label: string }>;
       }>(`/telemarketing/snapshot${qs}`);
     },
     clientDetails: (taskListId: string, itemId: string) => request<any>(
