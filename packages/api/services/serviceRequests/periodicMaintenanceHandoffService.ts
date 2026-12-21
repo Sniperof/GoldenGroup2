@@ -144,6 +144,7 @@ export async function handoffPeriodicMaintenanceRequest(input: {
       return {
         ok: false as const,
         code: 'periodic_maintenance_ineligible',
+        message: periodicIneligibleMessage(created.reason),
         details: { reason: created.reason },
       };
     }
@@ -201,4 +202,18 @@ export async function handoffPeriodicMaintenanceRequest(input: {
   } finally {
     tx.release();
   }
+}
+
+const PERIODIC_INELIGIBLE_MESSAGES: Record<string, string> = {
+  missing_activation_timestamp: 'لا يمكن حساب موعد الصيانة الدورية: الجهاز بلا تاريخ تشغيل، ولا اتفاق خدمة له تاريخ بداية.',
+  missing_superseding_execution_timestamp: 'لا يمكن حساب موعد الصيانة الدورية: الصيانة الطارئة التي حلّت محل الدورية السابقة بلا تاريخ تنفيذ.',
+  missing_active_service_agreement: 'الجهاز الخارجي يحتاج اتفاق خدمة فعالاً اليوم لإنشاء صيانة دورية.',
+  device_fields_incomplete: 'بيانات الجهاز ناقصة: الطراز أو العنوان التفصيلي أو موقع التركيب (ناحية أو حي).',
+  missing_customer_or_branch: 'الجهاز غير مرتبط بزبون أو فرع.',
+  device_not_active: 'الجهاز غير فعال.',
+  device_not_found: 'الجهاز غير موجود.',
+};
+
+function periodicIneligibleMessage(reason: string | null | undefined): string {
+  return (reason && PERIODIC_INELIGIBLE_MESSAGES[reason]) || 'الجهاز غير مؤهل لإنشاء صيانة دورية.';
 }

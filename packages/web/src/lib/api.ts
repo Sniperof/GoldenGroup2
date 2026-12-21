@@ -18,6 +18,7 @@ import type {
 import { fromZoneMapWire } from '@golden-crm/shared';
 import { branchContextHeaderValue } from './branchContext';
 import { withRequestReference } from './requestReference';
+import { rethrowWithServerCode } from './serverErrorCode';
 import { authFetch } from './authFetch';
 import { DEVICE_BLOCK_MESSAGE_KEY, deviceClassHeader, readDeviceBlock } from './deviceClass';
 
@@ -3141,7 +3142,7 @@ export const api = {
       request<any>(`/service-requests/${id}/handoff-golden-warranty`, {
         method: 'POST',
         body: JSON.stringify(body),
-      }),
+      }).catch(rethrowWithServerCode),
     refreshNameNominationBranches: (id: number) =>
       request<any>(`/service-requests/${id}/name-nomination/refresh-branches`, { method: 'POST', body: '{}' }),
     convertNameNominationItems: (id: number, itemIds: number[]) =>
@@ -3169,7 +3170,7 @@ export const api = {
     ) => request<any>(`/service-requests/${id}/handoff-periodic-maintenance`, {
       method: 'POST',
       body: JSON.stringify(data),
-    }),
+    }).catch(rethrowWithServerCode),
     archive: (id: number, reason?: string | null) =>
       request<any>(`/service-requests/${id}/archive`, {
         method: 'POST',
