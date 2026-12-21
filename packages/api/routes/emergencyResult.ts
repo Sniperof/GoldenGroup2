@@ -3,6 +3,7 @@ import {getVisitTeamEmployeeIds} from '../policies/fieldVisitPolicy.js';
 /** DEF-045: one atomic approval per active visit attempt. */
 
 import { MaintenanceInputError, validateAttempt, deliveryBalances, validateReading } from '../services/maintenanceApproval.js';
+import { findUnavailableSparePartsForNewCommercialUse } from '../services/catalogActiveStateService.js';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
 import { evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
@@ -866,6 +867,20 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     for(const p of editableParts){
       if(p.executionStatus==='not_replaced_customer_refused')await reasonCheck('part_customer_refusal_reason',p.customerRefusalReasonId,p.customerRefusalReasonText);
       if(p.executionStatus==='replaced'&&p.oldPart==='left')await reasonCheck('part_no_retrieval_reason',p.noRetrievalReasonId,p.noRetrievalReasonText);
+    }
+    // DEC-012 §5 (2026-12-21): a new part comes from the active catalog. An
+    // inactive part stays accepted only when this task already recorded it, or
+    // when it is handed from the customer's stock (sourceDeliveryId).
+    const catalogIds=editableParts.filter((p:any)=>!p.sourceDeliveryId&&p.sparePartId).map((p:any)=>p.sparePartId);
+    const unavailable=await findUnavailableSparePartsForNewCommercialUse(db,catalogIds);
+    if(unavailable.length){
+      const {rows:used}=await db.query<{id:number}>(
+        'SELECT DISTINCT spare_part_id AS id FROM emergency_result_parts WHERE open_task_id=$1 AND spare_part_id = ANY($2::int[])',
+        [taskId,unavailable.map(u=>Number(u.id))]);
+      const usedIds=new Set(used.map(r=>Number(r.id)));
+      const blocked=unavailable.filter(u=>!usedIds.has(Number(u.id)));
+      if(blocked.length)
+        throw new ResultValidationError(`القطعة «${blocked.map(b=>b.name??('#'+b.id)).join('، ')}» غير نشطة في الكتالوج؛ اختر قطعة نشطة`,409);
     }
     if(!operational){
       await applyReading(db,taskId,meta,'pre',draft.preState,recordedBy);
