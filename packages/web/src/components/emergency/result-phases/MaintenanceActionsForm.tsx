@@ -23,6 +23,7 @@ type SparePartRaw = {
 };
 
 type SavedPart = {
+  oldPart?:string; sourceDeliveryId?:number;
   id?: number;           // server id once saved
   sparePartId: number | null;
   partNameSnapshot: string;
@@ -54,6 +55,7 @@ function savedPartFromServer(p: any): SavedPart {
     maintenanceType:     p.maintenanceType ?? '',
     unitPrice:           Number(p.unitPrice),
     quantity:            Number(p.quantity),
+    oldPart:p.retrieved==null?'none':p.retrieved?'taken':'left',
     retrieved:           p.retrieved !== false,
     placementState:      p.placementState === 'customer_stock' ? 'customer_stock' : 'installed',
     noRetrievalReasonId: p.noRetrievalReasonId ?? null,
@@ -75,6 +77,7 @@ type MaintenanceKind = 'emergency' | 'periodic';
 type ActiveWarranty = { type: 'contract' | 'golden'; endDate?: string | null } | null;
 
 type DraftPart = {
+  oldPart?:string;
   sparePartId: number | '';
   partNameSnapshot: string;
   partCodeSnapshot: string;
@@ -137,12 +140,13 @@ function toSaved(d: DraftPart): SavedPart {
         : 'not_required';
   const placementState = d.executionStatus === 'delivered_to_customer_stock' ? 'customer_stock' : 'installed';
   return {
+    oldPart:d.oldPart==="none"?"none":d.retrieved?"taken":"left",
     sparePartId:         d.sparePartId ? Number(d.sparePartId) : null,
     partNameSnapshot:    d.partNameSnapshot,
     partCodeSnapshot:    d.partCodeSnapshot,
     maintenanceType:     d.maintenanceType,
     unitPrice:           Number(d.unitPrice) || 0,
-    quantity:            Number(d.quantity)  || 1,
+    quantity:            Number(d.quantity),
     retrieved:           d.executionStatus === 'replaced' ? d.retrieved : true,
     placementState,
     noRetrievalReasonId: d.executionStatus === 'replaced' && !d.retrieved && d.noRetrievalReasonId ? Number(d.noRetrievalReasonId) : null,
@@ -347,13 +351,14 @@ function PartDraftForm({ draft, allParts, maintenanceKind, activeWarranty, noRet
       {draft.executionStatus === 'replaced' && (
         <div className="flex items-center gap-3 pt-1 border-t border-rose-100">
           <span className="text-xs font-bold text-slate-600 shrink-0">هل تم سحب القطعة المبدلة؟</span>
+          <button type="button" className={draft.oldPart==='none'?'text-blue-700 font-bold':'text-slate-500'} onClick={()=>onDraftChange({...draft,oldPart:'none',retrieved:true})}>لا توجد قطعة قديمة</button>
           <div className="flex gap-2">
             {[{ val: true, label: 'نعم', active: 'bg-emerald-500 text-white border-emerald-400' },
               { val: false, label: 'لا',  active: 'bg-red-500 text-white border-red-400' }].map(opt => (
               <button key={String(opt.val)} type="button"
-                onClick={() => set('retrieved', opt.val)}
+                onClick={()=>onDraftChange({...draft,retrieved:opt.val,oldPart:opt.val?'taken':'left'})}
                 className={`px-3 py-1 rounded-lg text-xs font-bold border-2 transition-all ${
-                  draft.retrieved === opt.val ? opt.active : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                  draft.oldPart!=="none" && draft.retrieved === opt.val ? opt.active : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
                 }`}>
                 {opt.label}
               </button>
@@ -373,6 +378,7 @@ function PartDraftForm({ draft, allParts, maintenanceKind, activeWarranty, noRet
             className="w-full"
             options={noRetrievalReasons.map(r => ({ value: String(r.id), label: r.value }))}
           />
+          <input className="w-full border rounded p-2" placeholder="تفاصيل سبب عدم الاسترجاع" value={draft.noRetrievalReasonText} onChange={e=>set('noRetrievalReasonText',e.target.value)}/>
         </div>
       )}
 
@@ -460,42 +466,21 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
     api.admin.emergencyActionTypes.active()
       .then(setActionTypes)
       .catch(fail('أنواع الإجراءات'));
-    api.emergencyResult.getParts(taskId)
-      .then(existingParts => setSavedParts(existingParts.map(savedPartFromServer)))
-      .catch(fail('القطع المسجلة لهذه المهمة'));
+    if(readOnly) api.emergencyResult.getParts(taskId).then(existing=>setSavedParts(existing.map(savedPartFromServer))).catch(fail('القطع'));
+    else {
+      setSavedParts(resultContext?.draft?.parts??[]);
+      api.emergencyResult.deliveries(taskId).then(setDeliveries).catch(fail('قطع العميل'));
+    }
   }, [taskId]);
   const partsLocked = readOnly || warrantyUnverified;
 
-  // ── Persist parts list silently (no wizard reload) ───────────────────────────
-  // Parts are saved immediately on add/edit/delete WITHOUT triggering onSaved(),
-  // so the wizard stays on phase 2 and the technician can keep adding parts.
-  // onSaved() is only called from handleSaveMeta() when the user finishes the phase.
-  const persistParts = async (newParts: SavedPart[]) => {
-    if (!resultContext) {
-      throw new Error('يجب فتح نتيجة الصيانة من داخل الزيارة المرتبطة');
-    }
-    const saved = await api.emergencyResult.saveParts(taskId, newParts.map(p => ({
-      id:                   p.id ?? null,
-      sparePartId:          p.sparePartId,
-      partNameSnapshot:     p.partNameSnapshot,
-      partCodeSnapshot:     p.partCodeSnapshot || null,
-      maintenanceType:      p.maintenanceType || null,
-      unitPrice:            p.unitPrice,
-      quantity:             p.quantity,
-      retrieved:            p.retrieved,
-      placementState:       p.placementState,
-      noRetrievalReasonId:  p.noRetrievalReasonId,
-      noRetrievalReasonText: p.noRetrievalReasonText || null,
-      recommendationStatus: p.recommendationStatus,
-      customerDecision:     p.customerDecision,
-      executionStatus:      p.executionStatus,
-      customerRefusalReasonId: p.customerRefusalReasonId,
-      customerRefusalReasonText: p.customerRefusalReasonText || null,
-    })), resultContext);
-    // intentionally NOT calling onSaved() here
-    // The server's list is authoritative: it tags new parts with this visit and keeps
-    // earlier visits' parts unchanged.
-    return saved.map(savedPartFromServer);
+  const [leftReason, setLeftReason]=useState('');
+  const [leftNote, setLeftNote]=useState('');
+  const [deliveries,setDeliveries]=useState<any[]>([]);
+  const persistParts=async (next:SavedPart[])=>{
+    if(!resultContext?.draft) throw new Error('المسودة غير متاحة');
+    resultContext.draft.parts=next;
+    return next;
   };
 
   const isLockedPart = (p: SavedPart) =>
@@ -549,7 +534,7 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
       maintenanceType:     (p.maintenanceType as any) || '',
       unitPrice:           String(p.unitPrice),
       quantity:            String(p.quantity),
-      retrieved:           p.retrieved,
+      oldPart:p.oldPart, retrieved:p.retrieved,
       placementState:      p.placementState,
       noRetrievalReasonId: p.noRetrievalReasonId ? String(p.noRetrievalReasonId) : '',
       noRetrievalReasonText: p.noRetrievalReasonText || '',
@@ -571,13 +556,8 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
     }
     setSavingMeta(true); setError('');
     try {
-      await api.emergencyResult.saveActions(taskId, {
-        // Always null in V1.0 — actions live inside the problems list.
-        actionTypeId:    null,
-        actionsTaken:    null,
-        technicianNotes: techNotes.trim() || null,
-        partsUsed:       [],
-      }, resultContext);
+      if(!resultContext.draft) throw new Error('المسودة غير متاحة');
+      resultContext.draft.actions.technicianNotes=techNotes.trim()||null;
       onSaved();
       if (andNext && onNext) onNext();
     } catch (err: any) { setError(err.message || 'فشل الحفظ'); }
@@ -588,6 +568,20 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
 
   return (
     <Card padding="none" className="overflow-hidden" dir="rtl">
+      {!partsLocked&&deliveries.length>0&&<div className="p-3 text-sm">
+        <p>أضف وحدة لكل تركيب. عند عدم استرجاع القديمة حدّد السبب أولاً.</p>
+        <select value={leftReason} onChange={e=>setLeftReason(e.target.value)}><option value="">سبب عدم الاسترجاع</option>{noRetrievalReasons.items.map(r=><option key={r.id} value={r.id}>{r.value}</option>)}</select>
+        <input placeholder="تفاصيل السبب الآخر" value={leftNote} onChange={e=>setLeftNote(e.target.value)}/>
+      </div>}
+      {!partsLocked && deliveries.map(row=>{
+        const remaining=Number(row.remaining)-savedParts.filter(p=>p.sourceDeliveryId===Number(row.id)).length;
+        return remaining>0 && <div className="p-3 bg-blue-50" key={row.id}>{row.partNameSnapshot} · لدى العميل {remaining} · تسليم #{row.id}
+          {['taken','left','none'].filter(v=>v!=='left'||leftReason).map(oldPart=><button type="button" key={oldPart} className="mx-2 underline" onClick={async()=>{
+            const unit={...savedPartFromServer({...row,id:undefined,quantity:1,unitPrice:0,executionStatus:'replaced',customerDecision:'approved'}),oldPart,retrieved:oldPart==='taken',noRetrievalReasonId:oldPart==='left'?Number(leftReason):null,noRetrievalReasonText:oldPart==='left'?leftNote:'',sourceDeliveryId:Number(row.id)};
+            setSavedParts(await persistParts([...savedParts,unit]));
+          }}>تركيب دون تكلفة · {oldPart==='taken'?'استرجاع القديمة':oldPart==='left'?'بقيت القديمة':'لا توجد قديمة'}</button>)}</div>
+      })}
+      {/* Header */}
       <div className="px-5 py-3.5 border-b border-slate-100 bg-rose-50/50 flex items-center justify-between">
         <h3 className="font-bold text-slate-800 text-base">توصيات وقطع الصيانة</h3>
         {(initialData || savedParts.length > 0) && (
@@ -681,6 +675,8 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
                             رفض الزبون
                           </span>
                         )}
+                        {p.sourceDeliveryId&&<span>من تسليم #{p.sourceDeliveryId}</span>}
+                        {p.executionStatus==='replaced'&&p.oldPart==='none'&&<span>لا توجد قطعة قديمة</span>}
                         {p.executionStatus === 'replaced' && !p.retrieved && (
                           <span className="text-xs font-bold rounded-full border border-amber-200 bg-amber-50 text-amber-700 px-2 py-0.5">
                             لم تُسحب
@@ -703,7 +699,7 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
                     </div>
                     {!readOnly && !isLockedPart(p) && (
                       <div className="flex items-center gap-1 shrink-0">
-                        <button onClick={() => startEdit(i)} disabled={saving || warrantyUnverified}
+                        <button onClick={() => startEdit(i)} disabled={saving || warrantyUnverified || !!p.sourceDeliveryId}
                           title={warrantyUnverified ? 'التعديل موقوف حتى يُتحقق من كفالة الجهاز' : undefined}
                           className="p-1.5 text-slate-400 hover:text-sky-500 hover:bg-sky-50 rounded-lg transition-colors disabled:opacity-40">
                           <Edit className="h-3.5 w-3.5" />

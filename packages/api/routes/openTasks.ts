@@ -1,5 +1,6 @@
 import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
 import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
+import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -6441,6 +6442,7 @@ router.get('/:id/derived-outcome', requirePermission('open_tasks.view'), async (
 // ============================================================================
 // DEC-023 D17: simple correction of a recorded result (visit or office).
 const correctionAuthorizer = (context: ReturnType<typeof getAuthContext>): CorrectionAuthorizer => ({
+  maintenance:(db,id,lock)=>allowsMaintenanceVisit(db,context,id,'field_visits.edit_results',lock),
   visit: branchId => authorize(context, { permission: 'field_visits.edit_results', branchId }).allowed,
   office: (taskType, branchId) => (taskType === 'installment_collection'
     ? canRecordOfficeCollection(context, branchId)

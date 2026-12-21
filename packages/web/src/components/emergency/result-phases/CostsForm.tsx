@@ -164,6 +164,7 @@ export default function CostsForm({
   const [transportFee, setTransportFee]         = useState(String(initialData?.transportFee ?? ''));
   const [assemblyFee, setAssemblyFee]           = useState(String(initialData?.assemblyFee ?? ''));
   const [discountPct, setDiscountPct]           = useState(String(initialData?.discountPercentage ?? ''));
+  const [discountReasonText,setDiscountReasonText]=useState("");
   const [discountReasonId, setDiscountReasonId] = useState(initialData?.discountReasonId ? String(initialData.discountReasonId) : '');
   const [partsCostTotal, setPartsCostTotal]     = useState(0);
 
@@ -202,7 +203,8 @@ export default function CostsForm({
 
   // ── Load on mount ──────────────────────────────────────────────────────────
   useEffect(() => {
-    api.emergencyResult.getParts(taskId)
+    if(!readOnly) setPartsCostTotal((resultContext?.draft?.parts??[]).reduce((sum:number,p:any)=>sum+(['replaced','delivered_to_customer_stock'].includes(p.executionStatus)?p.unitPrice*p.quantity:0),0));
+    else     api.emergencyResult.getParts(taskId)
       .then(parts => setPartsCostTotal(parts.reduce((s: number, p: any) => {
         const status = p.executionStatus ?? (p.placementState === 'customer_stock' ? 'delivered_to_customer_stock' : 'replaced');
         return status === 'replaced' || status === 'delivered_to_customer_stock'
@@ -261,8 +263,11 @@ export default function CostsForm({
   const assembly   = visitFeesCovered ? 0 : Number(assemblyFee)  || 0;
   const discPctNum = Number(discountPct)  || 0;
   const subtotal   = partsCostTotal + transport + assembly;
-  const discAmt    = Math.round(subtotal * discPctNum / 100);
-  const grandTotal = subtotal - discAmt;
+  // Each approved attempt may have a different discount.
+  const grandTotal = readOnly && initialData?.totalCost != null
+    ? Number(initialData.totalCost)
+    : subtotal - Math.round(subtotal * discPctNum / 100);
+  const discAmt = Math.max(0, subtotal - grandTotal);
 
   const entrySyp = (e: PaymentEntry) => {
     const v = Number(e.amountValue) || 0;
@@ -278,11 +283,17 @@ export default function CostsForm({
   const installableAmount = grandTotal - (paymentType === 'installment' ? totalFirstPaymentSyp : 0);
 
   // ── Shared save logic (quiet = no onSaved trigger) ────────────────────────
-  const saveCostsAndEntries = async () => {
+  const [refuseRemainder,setRefuse]=useState(false);
+  const [laterDate,setLaterDate]=useState('');
+  const [singleDue,setSingleDue]=useState(false);
+  const remaining=Math.max(0,grandTotal-totalFirstPaymentSyp);
+  const defer=paymentType==='cash'&&remaining>0&&singleDue;
+  const follows=['needs_followup','unresolved','partially_performed','not_performed'].includes(finalDecision);
+  const saveCostsAndEntries = async (rows:Installment[]=installments) => {
     if (!resultContext) {
       throw new Error('يجب فتح نتيجة الصيانة من داخل الزيارة المرتبطة');
     }
-    await api.emergencyResult.saveCosts(taskId, {
+    const costs = { discountReasonText,refuseRemainder:follows&&refuseRemainder,
       finalDecision,
       operationRestored: operationRestored && finalDecision === 'resolved',
       closingNotes:        closingNotes.trim() || null,
@@ -293,9 +304,9 @@ export default function CostsForm({
       discountReasonId:    discountReasonId ? Number(discountReasonId) : null,
       invoiceNotes:        invoiceNotes.trim() || null,
       decisionReasonId:    decisionReasonId ? Number(decisionReasonId) : null,
-      followUpPriority:    finalDecision === 'needs_followup' ? followUpPriority : null,
-      followUpExpectedDate: finalDecision === 'needs_followup' && followUpExpectedDate ? followUpExpectedDate : null,
-      paymentType:         paymentType || null,
+      followUpPriority:    follows ? followUpPriority : null,
+      followUpExpectedDate: follows && followUpExpectedDate ? followUpExpectedDate : null,
+      paymentType:         defer?'installment':paymentType || null,
       hasFirstPayment:     paymentType === 'installment' ? hasFirstPayment : null,
       closingEmployeeId:   closingEmployeeId ? Number(closingEmployeeId) : null,
       coveredPeriodicTaskId: !isPeriodic && coverPeriodic && periodicAttachmentCandidate
@@ -308,9 +319,9 @@ export default function CostsForm({
         accessoriesRemoved,
         customerAcknowledged: retrievalCustomerAcknowledged,
       } : null,
-    }, resultContext);
-    const validEntries = paymentEntries.filter(e => e.method && Number(e.amountValue) > 0);
-    if (validEntries.length) await api.emergencyResult.savePaymentEntries(taskId, validEntries, resultContext);
+    };
+    const entries = paymentType==='installment'&&!hasFirstPayment?[]:paymentEntries.filter(e=>e.method&&Number(e.amountValue)>0);
+    await api.emergencyResult.approve(taskId,{...resultContext.draft,costs,entries,installments:defer?[{amountSyp:remaining,dueDate:laterDate}]:paymentType==='installment'?rows:[]},resultContext);
   };
 
   // ── Save (with onSaved trigger) ───────────────────────────────────────────
@@ -334,36 +345,13 @@ export default function CostsForm({
 
   const handleSaveInstallments = async (rows: Installment[], count: number) => {
     if (!resultContext) throw new Error('يجب فتح نتيجة الصيانة من داخل الزيارة المرتبطة');
-    // Auto-save costs first if not yet saved
-    if (!initialData && finalDecision) await saveCostsAndEntries().catch(() => {});
-    await api.emergencyResult.saveInstallments(taskId, {
-      installments: rows, hasFirstPayment, installmentsCount: count,
-    }, resultContext);
     setInstallments(rows);
   };
 
   const handleConfirmInstallments = async (rows: Installment[]) => {
     if (!resultContext) throw new Error('يجب فتح نتيجة الصيانة من داخل الزيارة المرتبطة');
     if (!finalDecision) throw new Error('يجب تحديد القرار النهائي أولاً');
-    // 1. حفظ التكاليف (يضمن وجود costsId)
-    await saveCostsAndEntries();
-    // 2. حفظ الأقساط بالصفوف الحالية من المكوّن مباشرة
-    await api.emergencyResult.saveInstallments(taskId, {
-      installments: rows, hasFirstPayment, installmentsCount: rows.length,
-    }, resultContext);
-    // 3. اعتماد الجدول
-    await api.emergencyResult.confirmInstallments(taskId, resultContext);
-    setInstallmentsConfirmed(true);
-    setInstallments(rows);
-    // Re-read so the USD amounts fixed by the server (migr 495) are shown.
-    api.emergencyResult.getInstallments(taskId)
-      .then((data: any) => {
-        if (Array.isArray(data?.installments)) {
-          setInstallments(data.installments.map((i: any) => ({ ...i, amountSyp: String(i.amountSyp), amountUsdFixed: i.amountUsd ?? null })));
-        }
-        setUsdRateSnapshot(data?.usdRateSnapshot ?? null);
-      })
-      .catch(() => {});
+    await saveCostsAndEntries(rows);
     setSaved(true);
     onSaved();
   };
@@ -536,10 +524,11 @@ export default function CostsForm({
           </div>
         )}
 
-        {finalDecision === 'needs_followup' && !isNewPath && (
+        {['needs_followup','partially_performed'].includes(finalDecision) && <label><input type="checkbox" checked={refuseRemainder} onChange={e=>setRefuse(e.target.checked)}/> رفض العميل المتبقي نهائياً، اذكر السبب في ملاحظات الإغلاق</label>}
+        {follows && !refuseRemainder && (
           <div className="rounded-2xl border-2 border-violet-200 bg-violet-50/30 p-4 space-y-3">
             <div className="flex items-center gap-2 text-xs font-bold text-violet-700">
-              <Plus className="h-4 w-4" /> ستُنشأ مهمة طوارئ جديدة بعد الحفظ
+              <Plus className="h-4 w-4" /> ستبقى المهمة نفسها بحاجة متابعة
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
@@ -592,7 +581,7 @@ export default function CostsForm({
               className="w-36 rounded-xl border border-slate-200 px-3 py-1.5 text-sm text-left font-bold focus:outline-none focus:border-rose-400 bg-white" dir="ltr" />
           </div>
           <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">
-            <label className="text-xs font-bold text-slate-600 shrink-0">أجور فك أو تركيب</label>
+            <label className="text-xs font-bold text-slate-600 shrink-0">أجور الخدمة والتركيب</label>
             <input type="number" min="0" value={visitFeesCovered ? '0' : assemblyFee} onChange={e => setAssemblyFee(e.target.value)}
               placeholder="0" disabled={readOnly || visitFeesCovered}
               className="w-36 rounded-xl border border-slate-200 px-3 py-1.5 text-sm text-left font-bold focus:outline-none focus:border-rose-400 bg-white" dir="ltr" />
@@ -610,7 +599,8 @@ export default function CostsForm({
               {discAmt > 0 && <span className="text-xs font-bold text-amber-700">− {discAmt.toLocaleString('ar-SY')} ل.س</span>}
             </div>
           </div>
-          {discPctNum > 0 && (
+          {discPctNum>0 && <input placeholder="تفاصيل سبب الخصم الآخر" value={discountReasonText} onChange={e=>setDiscountReasonText(e.target.value)}/>}
+        {discPctNum > 0 && (
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 bg-amber-50/40">
               <label className="text-xs font-bold text-amber-700 shrink-0">سبب الحسم</label>
               <Select
@@ -643,7 +633,7 @@ export default function CostsForm({
               <label className="block text-xs font-bold text-slate-600 mb-2">نوع الدفع</label>
               <div className="flex gap-2">
                 {[
-                  { value: 'cash',        label: 'كاش',   desc: 'المبلغ دفعة واحدة' },
+                  { value: 'cash',        label: 'كاش',   desc: 'تحصيل كامل أو جزئي' },
                   { value: 'installment', label: 'تقسيط', desc: 'دفعة أولى + أقساط' },
                 ].map(pt => (
                   <button key={pt.value} type="button" disabled={readOnly}
@@ -671,6 +661,11 @@ export default function CostsForm({
               />
             )}
 
+            {paymentType==='cash'&&remaining>0&&!readOnly&&<div className="p-2">
+              <p>المتبقي من المحاولة {remaining.toLocaleString('ar-SY')} ل.س</p>
+              <label><input type="checkbox" checked={singleDue} onChange={e=>setSingleDue(e.target.checked)}/> تحديد تحصيل لاحق بقسط واحد</label>
+              {singleDue?<DateField value={laterDate} onChange={setLaterDate}/>:<p>يبقى المتبقي ذمة غير مجدولة. للتوزيع على أقساط اختر تقسيط.</p>}
+            </div>}
             {/* ── تقسيط ── */}
             {paymentType === 'installment' && (
               <div className="space-y-4">
@@ -770,10 +765,10 @@ export default function CostsForm({
               </button>
             )}
             <button type="button" onClick={handleSave}
-              disabled={saving || !finalDecision || (requiresDecisionReason && !decisionReasonId) || (finalDecision === 'needs_followup' && !isNewPath && !followUpExpectedDate)}
+              disabled={saving || !finalDecision || (requiresDecisionReason && !decisionReasonId) || (follows && !refuseRemainder && !followUpExpectedDate)}
               className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-500 disabled:opacity-60 shadow-sm">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              {saving ? 'جاري الحفظ...' : isFollowupDecision ? 'حفظ مع متابعة' : 'حفظ وإنهاء'}
+              {saving ? 'جاري الحفظ...' : follows&&!refuseRemainder ? 'اعتماد ومتابعة' : 'اعتماد النتيجة'}
             </button>
           </div>
         )}

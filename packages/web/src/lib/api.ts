@@ -677,6 +677,7 @@ export interface DashboardWidget {
 }
 
 export interface EmergencyResultContext {
+  draft?: Record<string,any>;
   visitId: number;
   visitTaskId: number;
   /** After the visit completed: the editor's reason (owner decision 2026-12-03). */
@@ -2005,20 +2006,14 @@ export const api = {
   // is retired (410). Maintenance goes through service requests and
   // emergency-maintenance tasks.
   emergencyResult: {
+    deliveries: (taskId:number) => request<any[]>(`/emergency-result/${taskId}/deliveries`),
+    approve: (taskId:number,data:any,context:EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/approve`,context),{method:'POST',body:JSON.stringify(data)}),
     get:          (taskId: number, visitTaskId?: number | null) =>
       request<any>(`/emergency-result/${taskId}${visitTaskId ? `?visitTaskId=${visitTaskId}` : ''}`),
-    savePreState: (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/pre-state`, context),  { method: 'PUT', body: JSON.stringify(data) }),
-    saveActions:  (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/actions`, context),    { method: 'PUT', body: JSON.stringify(data) }),
-    savePostState:(taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/post-state`, context), { method: 'PUT', body: JSON.stringify(data) }),
-    saveCosts:    (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/costs`, context),      { method: 'PUT', body: JSON.stringify(data) }),
-    saveParts:          (taskId: number, parts: any[], context: EmergencyResultContext) => request<any[]>(withEmergencyResultContext(`/emergency-result/${taskId}/parts`, context), { method: 'PUT', body: JSON.stringify({ parts }) }),
     getParts:           (taskId: number)              => request<any[]>(`/emergency-result/${taskId}/parts`),
     deviceHistory:      (contractId: number)          => request<any[]>(`/emergency-result/device/${contractId}/history`),
     getPaymentEntries:  (taskId: number)              => request<any[]>(`/emergency-result/${taskId}/payment-entries`),
-    savePaymentEntries: (taskId: number, entries: any[], context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/payment-entries`, context), { method: 'PUT', body: JSON.stringify({ entries }) }),
     getInstallments:    (taskId: number)              => request<any>(`/emergency-result/${taskId}/installments`),
-    saveInstallments:   (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/installments`, context), { method: 'PUT', body: JSON.stringify(data) }),
-    confirmInstallments:(taskId: number, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/installments/confirm`, context), { method: 'POST' }),
   },
   emergencyTickets: {
     list: (params?: { openTaskId?: number }) => {

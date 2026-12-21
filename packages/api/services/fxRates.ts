@@ -329,10 +329,10 @@ export async function unconfirmContractSchedule(db: Db, contractId: number): Pro
  * Maintenance schedule confirmation (migr 495): snapshot the central rate on
  * the costs row and fix amount_usd on the installments being confirmed.
  * One rate per schedule: if the schedule already carries a snapshot with
- * linked rows, new rows reuse it. No rate in effect -> FxRateMissingError.
+ * linked rows, new rows reuse it unless a new maintenance attempt starts a group. No rate in effect -> FxRateMissingError.
  * Spot cash is never linked; only the deferred installments are.
  */
-export async function snapshotMaintenanceUsdRate(db: Db, costsId: number, installmentIds: number[]): Promise<number | null> {
+export async function snapshotMaintenanceUsdRate(db: Db, costsId: number, installmentIds: number[], newGroup = false): Promise<number | null> {
   const ids = installmentIds.filter((n) => Number.isInteger(n) && n > 0);
   if (ids.length === 0) return null;
   const { rows } = await db.query(
@@ -343,7 +343,7 @@ export async function snapshotMaintenanceUsdRate(db: Db, costsId: number, instal
     [costsId],
   );
   let rate: number;
-  if (rows[0]?.usd_rate_snapshot != null && rows[0]?.has_linked) {
+  if (!newGroup && rows[0]?.usd_rate_snapshot != null && rows[0]?.has_linked) {
     rate = Number(rows[0].usd_rate_snapshot);
   } else if (!(await isUsdLinkEnabled())) {
     return null; // switch off: a new maintenance schedule stays plain SYP

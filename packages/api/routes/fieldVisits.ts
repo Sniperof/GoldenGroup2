@@ -1,3 +1,5 @@
+import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
+import {inspectMaintenance,isMaintenance,MaintenanceReversalError} from '../services/maintenanceReversal.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -3526,6 +3528,11 @@ router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visi
       return res.status(403).json({ error: 'ليست لديك صلاحية تعديل نتائج زيارات هذا الفرع' });
     }
     const chain = await loadRevertChain(pool, visitId, taskId);
+    for(const link of chain) if(isMaintenance(link.taskType)){
+      if(!await allowsMaintenanceVisit(pool,authContext,visitId,'field_visits.edit_results'))return res.status(403).json({error:'الزيارة خارج نطاق صلاحيتك'});
+      assertVisitEditable(state);
+      await inspectMaintenance(pool,link.openTaskId,link.resultId,false,true);
+    }
     return res.json({
       chain: chain.map(link => ({
         ...link,
@@ -3533,6 +3540,9 @@ router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visi
       })),
     });
   } catch (error) {
+    if(error instanceof MaintenanceReversalError)
+      return res.status(error.status).json({error:await error.publicMessage(pool,getAuthContext(req))});
+    if(error instanceof VisitResultRevertError) return res.status(error.status).json({error:error.message});
     console.error('[field-visits] revert chain failed', error);
     return res.status(500).json({ error: 'فشل تحميل سلسلة التراجع' });
   }
@@ -3556,6 +3566,9 @@ router.post('/:visitId/tasks/:taskId/revert', requirePermission('field_visits.ed
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    const selected=await db.query('SELECT task_type FROM visit_tasks WHERE id=$1 AND field_visit_id=$2',[taskId,visitId]);
+    if(isMaintenance(selected.rows[0]?.task_type)&&!await allowsMaintenanceVisit(db,authContext,visitId,'field_visits.edit_results',true))
+      throw new VisitResultRevertError('الزيارة خارج نطاق صلاحيتك',403);
     await useResultReason(db, revertReason);
     const result = await revertVisitTaskResult(db, visitId, taskId, revertReason.text, authContext.userId,
       branchId => authorize(authContext, { permission: 'field_visits.edit_results', branchId }).allowed);
@@ -3563,6 +3576,8 @@ router.post('/:visitId/tasks/:taskId/revert', requirePermission('field_visits.ed
     return res.json({ success: true, ...result });
   } catch (error: any) {
     await db.query('ROLLBACK');
+    if(error instanceof MaintenanceReversalError)
+      return res.status(error.status).json({error:await error.publicMessage(db,authContext)});
     if (error instanceof VisitResultRevertError || (Number.isInteger(error?.status) && /ReversalError$/.test(String(error?.name)))) {
       return res.status(error.status).json({ error: error.message });
     }
@@ -3641,6 +3656,8 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
     }
 
     const taskType = vtRows[0].task_type;
+    if(isMaintenance(taskType)&&!await allowsMaintenanceVisit(pool,authContext,visitId,redo?'field_visits.edit_results':'tasks.results.record'))
+      return res.status(403).json({error:'الزيارة خارج نطاق صلاحيتك'});
     const body = req.body ?? {};
     const applyResult = VISIT_TASK_RESULT_APPLIERS[taskType as VisitResultTaskType];
     if (applyResult) {

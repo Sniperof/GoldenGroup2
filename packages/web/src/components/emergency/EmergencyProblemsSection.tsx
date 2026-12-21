@@ -110,7 +110,7 @@ export interface EmergencyProblemsSectionProps {
   problems: Problem[];
   derivedOutcome: { outcome: string; counts: Record<string, number>; total: number } | null;
   readOnly?: boolean;
-  onChanged: () => void;
+  onChanged: (change:any) => void;
 }
 
 export default function EmergencyProblemsSection({
@@ -173,18 +173,10 @@ export default function EmergencyProblemsSection({
       // automatically since the request is linked.
       // Pass openTaskId so the backend stamps it immediately
       // (Phase 6c.1 — added to /service-requests/:id/problems route).
-      await api.serviceRequests.addProblem(serviceRequestId, {
-        installedDeviceId,
-        problemTypeId: Number(newTypeId),
-        details: newDetails || null,
-        addedDuringPhase: 'field_discovery',
-        creatorRoleSnapshot: 'technician',
-        openTaskId: taskId,
-      });
       setShowAdd(false);
       setNewTypeId('');
       setNewDetails('');
-      onChanged();
+      onChanged({installedDeviceId,problemTypeId:Number(newTypeId),details:newDetails||null});
     } catch (e: any) {
       setError(e?.message ?? 'فَشل إضافة العطل');
     } finally {
@@ -207,13 +199,9 @@ export default function EmergencyProblemsSection({
     setBusy(true);
     setError(null);
     try {
-      await api.serviceRequests.recordProblemResolution(serviceRequestId, pid, {
-        repairedByEmployeeId: Number(resolveRepairedBy),
-        resolutionVisitTaskId: fieldCrew?.visitTaskId ?? null,
-        resolutionNotes: resolveNotes || null,
-      });
+      onChanged({problemId:pid,status:"resolved",repairedByEmployeeId:Number(resolveRepairedBy),resolutionNotes:resolveNotes||null});
       setResolving(null);
-      onChanged();
+
     } catch (e: any) {
       setError(e?.message ?? 'فَشل تَسجيل الحلّ');
     } finally {
@@ -225,8 +213,7 @@ export default function EmergencyProblemsSection({
     if (!await confirmDialog(`نَقل العطل إلى "${STATUS_LABELS[toStatus]}"؟`)) return;
     setBusy(true);
     try {
-      await api.serviceRequests.setProblemStatus(serviceRequestId, pid, { toStatus });
-      onChanged();
+      onChanged({problemId:pid,status:toStatus});
     } catch (e: any) {
       setError(e?.message ?? 'فَشل تَغيير الحالة');
     } finally {
@@ -246,12 +233,9 @@ export default function EmergencyProblemsSection({
     setBusy(true);
     setError(null);
     try {
-      await api.serviceRequests.setProblemStatus(serviceRequestId, deferring.pid, {
-        toStatus: deferring.to,
-        noResolveReason: deferReason,
-      });
+      onChanged({problemId:deferring.pid,status:deferring.to,reason:deferReason});
       setDeferring(null);
-      onChanged();
+
     } catch (e: any) {
       setError(e?.message ?? 'فَشل تَغيير الحالة');
     } finally {

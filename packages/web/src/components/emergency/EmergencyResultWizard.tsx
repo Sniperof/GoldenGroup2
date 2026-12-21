@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { CheckCircle2, ChevronRight, Loader2 } from '../ui/icons';
 import { api, type EmergencyResultContext, type ResultReasonInput } from '../../lib/api';
 import TechStateForm from './result-phases/TechStateForm';
@@ -56,8 +56,10 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
   // The warranty decides whether a part is free. When it cannot be read, the
   // device is NOT assumed to be out of warranty: parts pricing waits.
   const [warrantyUnverified, setWarrantyUnverified] = useState(false);
+  const draft = useMemo<Record<string, any>>(()=>({parts:[],actions:{newProblems:[],problemsStatusUpdates:[]}}),[visitTaskId, taskId]);
+  const refresh=()=>setResult((r:any)=>({...r}));
   const resultContext: EmergencyResultContext | null = visitId && visitTaskId
-    ? { visitId, visitTaskId, editReason }
+    ? { visitId, visitTaskId, editReason, draft }
     : null;
 
   const load = () => {
@@ -66,8 +68,9 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
       .then(r => {
         setResult(r);
         // Auto-advance to first incomplete phase
+        if(!readOnly){setActive("preState");}
         const first = PHASES.find(p => !r.completedPhases[p.key]);
-        if (first) setActive(first.key);
+        if(!readOnly) setActive("preState"); else if (first) setActive(first.key);
         else setActive('costs'); // all done, show costs
 
         // Resolve the device's active warranty to colour the flow (DEC-CT-17).
@@ -92,7 +95,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { load(); }, [taskId]);
+  useEffect(() => { load(); }, [taskId,visitTaskId]);
 
   if (loading) return (
     <div className="flex justify-center py-12">
@@ -100,8 +103,8 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
     </div>
   );
 
-  const completed = result?.completedPhases ?? {};
-  const phases    = result?.phases ?? {};
+  const completed = readOnly ? result?.completedPhases ?? {} : draft;
+  const phases = readOnly ? result?.phases ?? {} : draft;
   const problemServiceRequestId = result?.taskMeta?.problemServiceRequestId ?? result?.taskMeta?.sourceServiceRequestId ?? null;
 
   const warrantyTheme = activeWarranty ? WARRANTY_THEME[activeWarranty.type] : null;
@@ -126,6 +129,18 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
         </div>
       )}
 
+      {!readOnly && <p className="text-sm text-amber-800">مسودة لهذه المحاولة فقط. احفظ كل مرحلة قبل مغادرتها. لا تُعتمد التغييرات حتى اعتماد النتيجة النهائية. الأعطال الجديدة في المسودة {draft.actions.newProblems.length}</p>}
+      {!!result?.attempts?.length && <details className="rounded-xl border p-3 text-sm">
+        <summary className="cursor-pointer font-bold">المحاولات المعتمدة · إجمالي المهمة {Number(result.phases?.costs?.totalCost??0).toLocaleString('ar-SY')} ل.س</summary>
+        {result.attempts.map((a:any)=><section className="mt-2 border-t pt-2" key={a.visitTaskId}>
+          <div>الزيارة #{a.visitId} · القطع {a.parts??0} · النقل {a.transport??0} · أجور الخدمة والتركيب {a.assembly??0} · الخصم {a.discount??0}</div>
+          <div>صافي المحاولة {a.total} · التحصيل عند التنفيذ {a.paid} {a.usdRate && ' · سعر الدولار '+a.usdRate}</div>
+          {a.refusal && <div>رفض المتبقي · {a.refusal}</div>}
+          {a.preState && <details><summary>القراءات الفنية عند اعتماد المحاولة</summary>
+            {(['pre','post'] as const).map(phase=><TechStateForm key={phase} taskId={taskId} phase={phase} initialData={a[phase+'State']} resultContext={null} readOnly onSaved={()=>{}}/>)}
+          </details>}
+        </section>)}
+      </details>}
       {/* Progress strip */}
       <div className="flex items-center gap-0">
         {PHASES.map((p, i) => {
@@ -164,7 +179,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
           resultContext={resultContext}
           initialData={phases.preState}
           readOnly={readOnly}
-          onSaved={() => load()}
+          onSaved={refresh}
           onNext={() => setActive('actions')}
         />
       )}
@@ -180,7 +195,13 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
               problems={result.problems ?? []}
               derivedOutcome={result.derivedOutcome ?? null}
               readOnly={readOnly}
-              onChanged={() => load()}
+              onChanged={(change:any)=>{
+                if(change.problemId) draft.actions.problemsStatusUpdates.push(change);
+                else draft.actions.newProblems.push(change);
+                setResult((r:any)=>({...r, problems:change.problemId
+                  ? r.problems.map((p:any)=>Number(p.id)===Number(change.problemId)?{...p,...change}:p)
+                  : r.problems,derivedOutcome:null}));
+              }}
             />
           )}
           <MaintenanceActionsForm
@@ -191,7 +212,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
             activeWarranty={activeWarranty}
             warrantyUnverified={warrantyUnverified}
             readOnly={readOnly}
-            onSaved={() => load()}
+            onSaved={refresh}
             onNext={() => setActive('postState')}
             onBack={() => setActive('preState')}
           />
@@ -205,7 +226,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
           initialData={phases.postState}
           preData={phases.preState}
           readOnly={readOnly}
-          onSaved={() => load()}
+          onSaved={refresh}
           onNext={() => setActive('costs')}
           onBack={() => setActive('actions')}
         />
@@ -218,12 +239,12 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
           maintenanceKind={maintenanceKind}
           readOnly={readOnly}
           onSaved={() => {
-            load();
+            if(!onCostsSaved)load();
             if (onCostsSaved) onCostsSaved();
           }}
           onBack={() => setActive('postState')}
           // Phase 6c.2 — new-path props
-          sourceServiceRequestId={problemServiceRequestId}
+          sourceServiceRequestId={readOnly?problemServiceRequestId:null}
           derivedOutcome={result?.derivedOutcome ?? null}
           periodicAttachmentCandidate={result?.periodicAttachmentCandidate ?? null}
           serviceAgreementCoverage={result?.taskMeta?.serviceAgreementCoverage ?? null}

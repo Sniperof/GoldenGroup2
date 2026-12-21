@@ -48,7 +48,7 @@ function buildReceiptHtml(data: ReceiptData): string {
 
   // Compute discount from actual subtotal (not reverse-engineering from grandTotal)
   const subtotal = executedParts.reduce((s: number, p: any) => s + Number(p.lineTotal || 0), 0) + transportFee + assemblyFee;
-  const discountAmt = discountPct > 0 ? Math.round(subtotal * discountPct / 100) : 0;
+  const discountAmt = Math.max(0,subtotal-grandTotal);
 
   const entryRows = paymentEntries.length > 0
     ? paymentEntries.map((e: any, i: number) => {
@@ -117,9 +117,9 @@ function buildReceiptHtml(data: ReceiptData): string {
     <div class="section">
       <h2>التكاليف</h2>
       <div class="cost-line"><span>قطع الغيار</span><strong>${executedParts.reduce((s: number, p: any) => s + Number(p.lineTotal||0), 0).toLocaleString('ar-SY')} ل.س</strong></div>
-      ${transportFee > 0 ? `<div class="cost-line"><span>أجور مواصلات وخدمة</span><strong>${transportFee.toLocaleString('ar-SY')} ل.س</strong></div>` : ''}
-      ${assemblyFee > 0 ? `<div class="cost-line"><span>أجور فك وتركيب</span><strong>${assemblyFee.toLocaleString('ar-SY')} ل.س</strong></div>` : ''}
-      ${discountPct > 0 ? `<div class="cost-line"><span>الحسم (${discountPct}%)</span><strong style="color:#d97706">− ${discountAmt.toLocaleString('ar-SY')} ل.س</strong></div>` : ''}
+      ${transportFee > 0 ? `<div class="cost-line"><span>أجور النقل</span><strong>${transportFee.toLocaleString('ar-SY')} ل.س</strong></div>` : ''}
+      ${assemblyFee > 0 ? `<div class="cost-line"><span>أجور الخدمة والتركيب</span><strong>${assemblyFee.toLocaleString('ar-SY')} ل.س</strong></div>` : ''}
+      ${discountAmt > 0 ? `<div class="cost-line"><span>مجموع الخصومات</span><strong style="color:#d97706">− ${discountAmt.toLocaleString('ar-SY')} ل.س</strong></div>` : ''}
       <div class="total-line"><span>الإجمالي الواجب دفعه</span><strong>${grandTotal.toLocaleString('ar-SY')} ل.س</strong></div>
     </div>
 

@@ -7178,7 +7178,7 @@ export async function applyEmergencyMaintenanceLifecycleResult(
               fv.status AS visit_status, fv.branch_id
          FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
-        WHERE vt.id = $1 LIMIT 1`,
+        WHERE vt.id = $1 LIMIT 1 FOR UPDATE OF vt,fv`,
       [visitTaskId],
     );
     if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
@@ -7189,10 +7189,14 @@ export async function applyEmergencyMaintenanceLifecycleResult(
     if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
       throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
     }
-    if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
+    if (!['pending', 'in_progress'].includes(vt.status)) {
       throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
     }
 
+    if(!vt.source_open_task_id)throw new ResultValidationError('تعذر إثبات المهمة الأصلية');
+    await db.query('SELECT id FROM open_tasks WHERE id=$1 FOR UPDATE',[vt.source_open_task_id]);
+    if((await db.query('SELECT id FROM visit_task_results WHERE visit_task_id=$1 AND reverted_at IS NULL',[visitTaskId])).rowCount)
+      throw new ResultValidationError('النتيجة معتمدة، استخدم التراجع',409);
     const decision = body.final_decision;
     if (decision !== 'rescheduled' && decision !== 'cancelled') {
       throw new ResultValidationError(`final_decision غير صالح: ${decision}`);
@@ -7232,13 +7236,6 @@ export async function applyEmergencyMaintenanceLifecycleResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
-         final_decision = EXCLUDED.final_decision,
-         reason_code    = EXCLUDED.reason_code,
-         closing_notes  = COALESCE(EXCLUDED.closing_notes, visit_task_results.closing_notes),
-         closed_by      = EXCLUDED.closed_by,
-         closed_at      = NOW(),
-         updated_at     = NOW()
        RETURNING id`,
       [visitTaskId, decision, String(body.reason_code_id), body.closing_notes ?? null, performedByUserId],
     );
@@ -7278,7 +7275,7 @@ export async function applyEmergencyMaintenanceLifecycleResult(
     }
 
     if (vt.source_open_task_id) {
-      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: Number(vt.source_open_task_id), taskType: vt.task_type });
+      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: Number(vt.source_open_task_id), taskType: vt.task_type, detail:{version:1,operational:true,decision,follow:false,links:[],total:0,paid:0} });
     }
 
     // Auto-advance the visit if guards pass

@@ -1,6 +1,7 @@
 import type { AuthContext, AuthorizationResult } from '@golden-crm/shared';
 import { authorize } from '../services/authorizationService.js';
-import { getVisitTeamEmployeeIds, type FieldVisitAccessSubject } from './fieldVisitPolicy.js';
+import { canViewOpenTask } from './openTaskPolicy.js';
+import { canViewFieldVisitOrOwn, getVisitTeamEmployeeIds, type FieldVisitAccessSubject } from './fieldVisitPolicy.js';
 
 /**
  * Reading a maintenance (emergency / periodic) result: the result itself, its
@@ -55,4 +56,49 @@ export function canReadMaintenanceResult(
     lastDenied = { allowed: false, reason: 'ASSIGNMENT_FORBIDDEN', grant };
   }
   return lastDenied;
+}
+
+/** Check the exact visit carrying this result, including reassignments. */
+export async function allowsMaintenanceVisit(db:Pick<import('pg').PoolClient,'query'>,context:AuthContext,
+  visitId:number,permission:string,lock=false){
+ const {rows:[visit]}=await db.query(`SELECT fv.branch_id,fv.team_snapshot,fv.reassigned_supervisor_id,
+   fv.reassigned_technician_id,fv.reassigned_trainee_id,actor.employee_id
+   FROM field_visits fv LEFT JOIN hr_users actor ON actor.id=$2 AND actor.is_active
+   WHERE fv.id=$1 ${lock?'FOR UPDATE OF fv':''}`,[visitId,context.userId]);
+ if(!visit)return false;
+ const assigned=visit.employee_id!=null&&getVisitTeamEmployeeIds(visit).includes(Number(visit.employee_id));
+ return authorize(context,{permission,branchId:visit.branch_id,assignedUserId:assigned?context.userId:null}).allowed;
+}
+
+export type MaintenanceBlocker = {kind:'task'|'visit'|'part'|'installment'|'result'; id:number};
+
+// Editing the original visit does not confer access to a dependent record.
+export async function visibleMaintenanceReference(
+  db:Pick<import('pg').PoolClient,'query'>, context:AuthContext, ref:MaintenanceBlocker,
+):Promise<string> {
+  if(!Number.isSafeInteger(ref.id) || ref.id<=0) return '';
+  const label=' #'+ref.id;
+  if(context.isSuperAdmin) return label;
+  if(ref.kind==='task'){
+    const {rows:[task]}=await db.query('SELECT branch_id FROM open_tasks WHERE id=$1',[ref.id]);
+    return task && canViewOpenTask(context,task.branch_id).allowed ? label : '';
+  }
+  if(ref.kind==='visit'){
+    const {rows:[v]}=await db.query(`SELECT f.branch_id,f.team_snapshot,f.reassigned_supervisor_id,
+      f.reassigned_technician_id,f.reassigned_trainee_id,u.employee_id FROM field_visits f
+      LEFT JOIN hr_users u ON u.id=$2 AND u.is_active WHERE f.id=$1`,[ref.id,context.userId]);
+    return v && canViewFieldVisitOrOwn(context,v,v.employee_id).allowed ? label : '';
+  }
+  // Other result types have their own read policies. Do not infer access.
+  if(ref.kind==='result') return '';
+  const source=ref.kind==='part'
+    ? 'emergency_result_parts b JOIN visit_tasks vt ON vt.id=b.visit_task_id AND vt.source_open_task_id=b.open_task_id'
+    : 'emergency_installments b JOIN visit_tasks vt ON vt.source_open_task_id=b.open_task_id';
+  const {rows}=await db.query(`SELECT f.branch_id, f.team_snapshot,f.reassigned_supervisor_id,
+    f.reassigned_technician_id,f.reassigned_trainee_id,ot.branch_id AS task_branch,u.employee_id
+    FROM ${source} JOIN open_tasks ot ON ot.id=b.open_task_id
+    JOIN field_visits f ON f.id=vt.field_visit_id
+    LEFT JOIN hr_users u ON u.id=$2 AND u.is_active WHERE b.id=$1`,[ref.id,context.userId]);
+  if(!rows.length) return '';
+  return canReadMaintenanceResult(context,{branchId:rows[0].task_branch,visits:rows},rows[0].employee_id).allowed ? label : '';
 }
