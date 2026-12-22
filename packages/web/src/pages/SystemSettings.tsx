@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Navigate } from 'react-router-dom';
-import { Settings, Database, Trash2, AlertTriangle, RefreshCw, CheckCircle2, Clock, Save } from '../components/ui/icons';
+import { Settings, Database, AlertTriangle, RefreshCw, CheckCircle2, Clock, Save } from '../components/ui/icons';
 import { usePermissions } from '../hooks/usePermissions';
 import { api } from '../lib/api';
 import Button from '../components/ui/Button';
@@ -787,7 +787,7 @@ export default function SystemSettings() {
                         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex gap-4 mb-6">
                             <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0" />
                             <div>
-                                <h3 className="text-base font-bold text-amber-800 mb-1">منطقة الخطر</h3>
+                                <h3 className="text-base font-bold text-amber-800 mb-1">إعادة تحميل التطبيق</h3>
                                 <p className="text-xs text-amber-700 leading-relaxed">
                                     البيانات مخزنة في قاعدة البيانات. إعادة التحميل ستقوم بتحديث التطبيق وجلب أحدث البيانات من الخادم.
                                 </p>
@@ -796,31 +796,30 @@ export default function SystemSettings() {
 
                         <div className="flex items-center justify-between p-4 border border-slate-100 rounded-xl bg-white hover:bg-slate-50 transition-colors">
                             <div>
-                                <h3 className="text-base font-bold text-slate-800">إعادة ضبط المصنع (حذف الكل)</h3>
+                                <h3 className="text-base font-bold text-slate-800">تحديث بيانات التطبيق</h3>
                                 <p className="text-xs text-slate-500 mt-1">إعادة تحميل التطبيق</p>
                             </div>
 
                             {!showConfirm ? (
                                 <Button
                                     variant="secondary"
-                                    icon={Trash2}
+                                    icon={RefreshCw}
                                     onClick={() => setShowConfirm(true)}
                                     disabled={!canManageSettings}
-                                    className="text-red-600 border-red-200 hover:bg-red-50"
                                 >
-                                    حذف البيانات
+                                    إعادة التحميل
                                 </Button>
                             ) : (
                                 <div className="flex items-center gap-2 animate-in fade-in slide-in-from-right-4 duration-300">
                                     <span className="text-xs text-red-600 font-bold">هل أنت متأكد؟</span>
                                     <Button
-                                        variant="danger"
+                                        variant="secondary"
                                         icon={CheckCircle2}
                                         onClick={handleClearData}
                                         loading={isClearing}
                                         disabled={!canManageSettings}
                                     >
-                                        تأكيد الحذف
+                                        تأكيد إعادة التحميل
                                     </Button>
                                     <Button variant="ghost" onClick={() => setShowConfirm(false)}>
                                         إلغاء
