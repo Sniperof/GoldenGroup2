@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import pool from '../../db.js';
 import { router, withPermission } from '../init.js';
 import { clearPermissionCache } from '../../middleware/permission.js';
-import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR } from '../../services/roleAssignmentGuard.js';
+import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR, ACCOUNT_PROTECTED_ERROR, canManageAccount } from '../../services/roleAssignmentGuard.js';
 import {
   listPermissionCatalog,
   listRolePermissionGrants,
@@ -516,6 +516,9 @@ export const rolesRouter = router({
         });
         if (!access.allowed) {
           throw new TRPCError({ code: 'FORBIDDEN', message: 'غير مسموح بإسناد دور ضمن هذا الفرع' });
+        }
+        if (!(await canManageAccount(ctx.authContext, { id, roleId: cur[0].role_id, isSuperAdmin: false }))) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: ACCOUNT_PROTECTED_ERROR });
         }
       }
 

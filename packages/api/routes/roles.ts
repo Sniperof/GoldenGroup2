@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import pool from '../db.js';
 import { requirePermission, requireSuperAdmin, clearPermissionCache } from '../middleware/permission.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
-import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR } from '../services/roleAssignmentGuard.js';
+import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR, ACCOUNT_PROTECTED_ERROR, canManageAccount } from '../services/roleAssignmentGuard.js';
 import {
   listPermissionCatalog,
   listRolePermissionGrants,
@@ -1191,6 +1191,8 @@ router.put('/hr-users/:id', requirePermission('admin.roles.users.manage'), async
     if (!authContext.isSuperAdmin) {
       if (current[0].is_super_admin) return res.status(403).json({ error: 'غير مسموح' });
       if (current[0].branch_id !== authContext.actingBranchId) return res.status(403).json({ error: 'غير مسموح' });
+      const manageable = await canManageAccount(authContext, { id: userId, roleId: current[0].role_id, isSuperAdmin: false });
+      if (!manageable) return res.status(403).json({ error: ACCOUNT_PROTECTED_ERROR });
     }
 
     const updates: string[] = [];

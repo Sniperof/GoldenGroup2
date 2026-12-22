@@ -86,6 +86,24 @@ export async function assertRoleWithinActorScope(
   return { ok: true };
 }
 
+export const ACCOUNT_PROTECTED_ERROR =
+  'لا يمكنك تعديل حساب صلاحياته أوسع من صلاحياتك';
+
+/**
+ * May the actor change this existing account (password, username, active state,
+ * role)? Checking only the NEW role is not enough: resetting the password of a
+ * more powerful account gives its powers just the same.
+ */
+export async function canManageAccount(
+  authContext: AuthContext,
+  account: { id: number; roleId: number | null; isSuperAdmin: boolean },
+): Promise<boolean> {
+  if (authContext.isSuperAdmin) return true;
+  if (account.isSuperAdmin) return false;
+  if (account.id === authContext.userId || account.roleId == null) return true;
+  return (await assertRoleWithinActorScope(authContext, account.roleId)).ok;
+}
+
 export type TemplateRoleAssignmentTarget = {
   id: number;
   name: string;

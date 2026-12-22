@@ -11,6 +11,7 @@ import { sanitizeText } from '../utils/sanitize.js';
 import { insertReferrer } from '../repositories/applicationRepository.js';
 import { requirePermission, resolveTargetBranchId } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
+import { canReachApplication } from '../policies/jobApplicationPolicy.js';
 import {
   deriveEmployeeRoleFromVacancyTitle,
   getApplicationProcessingBlockReason,
@@ -70,6 +71,20 @@ async function assertAppBranchAccess(req: any, res: any, appId: string | number)
   const { rows } = await pool.query('SELECT branch_id FROM job_applications WHERE id = $1', [appId]);
   if (!rows[0]) { res.status(404).json({ error: 'الطلب غير موجود' }); return false; }
   if (!authContext.allowedBranchIds.includes(rows[0].branch_id)) {
+    res.status(403).json({ error: 'غير مسموح' });
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Follows the permission's own scope (GLOBAL reaches any branch), unlike
+ * assertAppBranchAccess, which holds every scope to the assigned branches.
+ */
+async function assertAppScope(req: any, res: any, appId: string | number, permission: string): Promise<boolean> {
+  const { rows } = await pool.query('SELECT branch_id FROM job_applications WHERE id = $1', [appId]);
+  if (!rows[0]) { res.status(404).json({ error: 'الطلب غير موجود' }); return false; }
+  if (!canReachApplication(req.authContext!, permission, rows[0].branch_id)) {
     res.status(403).json({ error: 'غير مسموح' });
     return false;
   }
@@ -1557,6 +1572,7 @@ router.patch('/:id/escalate', requirePermission('jobs.applications.escalate'), a
  *         description: Success
  */
 router.patch('/:id/resolve-escalation', requirePermission('jobs.applications.resolve_escalation'), async (req, res) => {
+  if (!(await assertAppScope(req, res, req.params.id as string, 'jobs.applications.resolve_escalation'))) return;
   const client = await pool.connect();
   try {
     const appId = (Array.isArray(req.params.id) ? req.params.id[0] : req.params.id)!;
@@ -1762,6 +1778,7 @@ router.patch('/:id/archive', requirePermission('jobs.applications.archive'), asy
  */
 router.get('/:id/audit-logs', requirePermission('jobs.applications.view_audit_logs'), async (req, res) => {
   try {
+    if (!(await assertAppScope(req, res, req.params.id as string, 'jobs.applications.view_audit_logs'))) return;
     const { rows } = await pool.query(
       `SELECT id, entity_type AS "entityType", entity_id AS "entityId",
         application_id AS "applicationId",

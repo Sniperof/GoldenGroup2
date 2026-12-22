@@ -468,7 +468,8 @@ export async function findEmployeeBranchId(employeeId: number): Promise<number |
 
 export async function findEmployeeSystemAccount(employeeId: number) {
   const { rows } = await pool.query(
-    `SELECT id, username, is_active AS "isActive", role_id AS "roleId"
+    `SELECT id, username, is_active AS "isActive", role_id AS "roleId",
+            COALESCE(is_super_admin, FALSE) AS "isSuperAdmin"
      FROM hr_users
      WHERE employee_id = $1`,
     [employeeId]

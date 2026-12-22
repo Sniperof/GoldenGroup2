@@ -4,8 +4,8 @@ import { runWithChangeContext } from '../auditContext.js';
 import { authorize, defaultWriteBranchId, resolveActingBranch } from '../services/authorizationService.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { requirePermission } from '../middleware/permission.js';
-import { assertRoleWithinActorScope, ROLE_ESCALATION_ERROR } from '../services/roleAssignmentGuard.js';
-import { getEmployeeBranchId } from '../repositories/employeeRepository.js';
+import { ACCOUNT_PROTECTED_ERROR, assertRoleWithinActorScope, canManageAccount, ROLE_ESCALATION_ERROR } from '../services/roleAssignmentGuard.js';
+import { findEmployeeSystemAccount, getEmployeeBranchId } from '../repositories/employeeRepository.js';
 import {
   changeEmployeeStatus,
   EmployeeStatusChangeError,
@@ -548,6 +548,11 @@ router.put('/:id/system-account', requirePermission('admin.roles.users.manage'),
     });
     if (!access.allowed) {
       return forbidBranchAccess(res, access.reason);
+    }
+
+    const account = await findEmployeeSystemAccount(Number(employeeIdParam));
+    if (account && !(await canManageAccount(authContext, account))) {
+      return res.status(403).json({ error: ACCOUNT_PROTECTED_ERROR });
     }
 
     if (req.body?.roleId) {
