@@ -24,6 +24,8 @@ interface Props {
   confirmed: boolean;
   onSave: (installments: Installment[], count: number) => Promise<void>;
   onConfirm: (rows: Installment[]) => Promise<void>;
+  draftConfirmed: boolean;
+  onDraftChange: () => void;
   disabled?: boolean;
   /** Central USD rate of the day (migr 495): dual SYP/USD entry; null = no rate → cannot confirm. */
   usdRate?: number | null;
@@ -53,7 +55,7 @@ function generate(count: number, total: number, startDate: string): Installment[
 }
 
 export default function InstallmentsSchedule({
-  installableAmount, initialInstallments, confirmed, onSave, onConfirm, disabled,
+  installableAmount, initialInstallments, confirmed, onSave, onConfirm, disabled, draftConfirmed, onDraftChange,
   usdRate = null, usdRateSnapshot = null, usdLinkEnabled = true,
 }: Props) {
   const [count, setCount]               = useState(String(initialInstallments?.length || 3));
@@ -68,6 +70,7 @@ export default function InstallmentsSchedule({
     if (!n || n < 1) return;
     const today = new Date().toISOString().slice(0, 10);
     setRows(generate(n, installableAmount, today));
+    onDraftChange();
     setError('');
   };
 
@@ -78,6 +81,7 @@ export default function InstallmentsSchedule({
   }, []);
 
   const updateRow = (idx: number, field: 'dueDate' | 'amountSyp', val: string) => {
+    onDraftChange();
     setRows(prev => prev.map((r, i) => i === idx
       ? { ...r, [field]: val, ...(field === 'amountSyp' ? { amountUsd: undefined } : {}) }
       : r));
@@ -85,6 +89,7 @@ export default function InstallmentsSchedule({
   };
   // USD typed → SYP = USD × today's central rate.
   const updateUsd = (idx: number, val: string) => {
+    onDraftChange();
     setRows(prev => prev.map((r, i) => i === idx
       ? { ...r, amountUsd: val, amountSyp: usdRate && val !== '' ? String(sypFromUsd(Number(val) || 0, usdRate)) : r.amountSyp }
       : r));
@@ -95,6 +100,8 @@ export default function InstallmentsSchedule({
   const totalEntered = rows.reduce((s, r) => s + (Number(r.amountSyp) || 0), 0);
   const diff         = totalEntered - installableAmount;
   const balanced     = Math.abs(diff) <= 1;
+  const validRows = installableAmount > 0 && rows.length === Number(count) && rows.length > 0
+    && rows.every(r => /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) && Number.isFinite(Number(r.amountSyp)) && Number(r.amountSyp) > 0);
 
   const handleSave = async () => {
     setSaving(true); setError('');
@@ -104,7 +111,7 @@ export default function InstallmentsSchedule({
   };
 
   const handleConfirm = async () => {
-    if (!balanced) { setError('يجب تعديل القيم حتى يتوازن المجموع أولاً'); return; }
+    if (!balanced || !validRows) { setError('أكمل تواريخ الأقساط وقيمها وتأكد من تطابق العدد والمجموع'); return; }
     if (usdLinkEnabled && !usdRate) { setError('لا يوجد سعر صرف معتمد اليوم — لا يمكن اعتماد جدول الأقساط'); return; }
     setConfirming(true); setError('');
     try { await onConfirm(rows); }
@@ -149,7 +156,7 @@ export default function InstallmentsSchedule({
         <div className="flex items-center gap-2">
           <label className="text-xs font-bold text-slate-600 shrink-0">عدد الأقساط</label>
           <Input type="number" min={1} max={60} value={count}
-            onChange={e => setCount(e.target.value)}
+            onChange={e => { setCount(e.target.value); onDraftChange(); }}
             inputSize="sm"
             fullWidth={false}
             className="w-20 text-center font-bold" />
@@ -251,13 +258,16 @@ export default function InstallmentsSchedule({
             size="sm"
             icon={CheckCircle2}
             onClick={handleConfirm}
-            disabled={!balanced || (usdLinkEnabled && !usdRate)}
+            disabled={draftConfirmed || !balanced || !validRows || (usdLinkEnabled && !usdRate)}
             loading={confirming}
             className="flex-1"
           >
-            اعتماد الجدول وإنشاء الاستحقاقات
+            {draftConfirmed ? 'جدول الأقساط مؤكّد في المسودة' : 'تأكيد جدول الأقساط'}
           </Button>
         </div>
+      )}
+      {!disabled && rows.length > 0 && (
+        <p className="text-xs text-slate-600">لن تُنشأ الاستحقاقات قبل اعتماد نتيجة الصيانة.</p>
       )}
     </div>
   );

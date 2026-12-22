@@ -73,6 +73,23 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    CREATE FUNCTION maintenance_journal_since() returns timestamptz language sql as $$ SELECT '-infinity'::timestamptz $$;
    INSERT INTO clients VALUES(1,'Synthetic','');
    INSERT INTO hr_users VALUES(1,11,true);
+   CREATE TABLE employees(id int,status text,name text);
+      CREATE TABLE roles(id int, team_slot_type text, display_name text);
+      CREATE TABLE role_permission_grants(role_id int, permission_id int);
+      CREATE TABLE permissions(id int,key text);
+      ALTER TABLE role_permission_grants ADD scope_type text DEFAULT 'BRANCH';
+   ALTER TABLE hr_users ADD role_id int, ADD branch_id int;
+   ALTER TABLE open_tasks ADD service_branch_id int;
+   ALTER TABLE contracts ADD service_branch_id int;
+   INSERT INTO roles VALUES(80,null,'Local'),(81,null,'Global');
+   INSERT INTO permissions VALUES(80,'contracts.close');
+   INSERT INTO role_permission_grants VALUES(80,80,'BRANCH'),(81,80,'GLOBAL');
+   INSERT INTO employees VALUES(80,'active','Local closer'),(81,'active','Global closer'),(82,'active','Other branch'),(83,'inactive','Inactive'),(84,'active','No grant');
+   INSERT INTO employees VALUES(85,'active','Extra branch closer');
+   INSERT INTO hr_users VALUES(180,80,true,80,1),(181,81,true,81,2),(182,82,true,80,2),(183,83,true,80,1),(184,84,true,2,1),(185,85,true,80,2);
+   CREATE TABLE user_branch_assignments(id int,user_id int,branch_id int,is_primary bool,status text,created_at timestamp);
+   INSERT INTO user_branch_assignments VALUES(180,180,1,true,'active',now()),
+      (182,182,1,false,'inactive',now()),(185,185,2,true,'active',now()),(186,185,1,false,'active',now());
    INSERT INTO spare_parts VALUES(20,'[1]');
    INSERT INTO installed_devices VALUES(2,1,1,'active'),(3,1,1,'active');
    INSERT INTO field_visits VALUES(10,1,1,'in_progress'),(11,1,1,'scheduled');
@@ -112,7 +129,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
     return body.error;
   };
   const post=async(d:any,n=0,task?:number)=>{
-    const response=await fetch('http://127.0.0.1:'+(server.address() as any).port+'/api/emergency-result/'+(task??(n>=4?n+4:5+Math.min(n,2)))+'/approve?visitId='+(10+n)+'&visitTaskId='+(100+n),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+    const response=await fetch('http://127.0.0.1:'+(server.address() as any).port+'/api/emergency-result/'+(task??(n>=4?n+4:5+Math.min(n,2)))+'/approve?visitId='+(10+n)+'&visitTaskId='+(100+n),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...d,costs:{closingEmployeeId:80,...d.costs}})});
     return {status:response.status,body:await response.json() as any};
   };
   const draft:any={preState:{additionalNotes:'before',waterSourceTds:0,hasPressureRegulator:false},postState:{additionalNotes:'after'},actions:{technicianNotes:'draft'},parts:[],costs:{finalDecision:'needs_followup',followUpExpectedDate:'2030-01-01',transportFee:50}};
@@ -120,6 +137,16 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   scope='BRANCH';await q('UPDATE field_visits SET branch_id=2 WHERE id=10');assert.equal((await post(draft)).status,403);await q('UPDATE field_visits SET branch_id=1');
   scope='ASSIGNED';assert.equal((await post(draft)).status,403);
   scope='GLOBAL';
+  for (const closingEmployeeId of [undefined,null,0,180,82,83,84]) {
+    const rejected=await post({...draft,costs:{...draft.costs,closingEmployeeId}});
+    assert.equal(rejected.status,400,JSON.stringify(rejected));
+  }
+  await q('UPDATE open_tasks SET service_branch_id=2 WHERE id=5');
+  assert.equal((await post(draft)).status,400);
+  await q("INSERT INTO contracts(id,service_branch_id) VALUES(45,2); UPDATE open_tasks SET service_branch_id=NULL,contract_id=45 WHERE id=5");
+  assert.equal((await post(draft)).status,400);
+  await q('UPDATE open_tasks SET contract_id=NULL WHERE id=5');
+  assert.equal((await q('SELECT * FROM visit_task_results')).rowCount,0);
   assert.equal((await post({...draft,postState:{}})).status,400);
   const failed=await post({...draft,costs:{finalDecision:'needs_followup'}});
   assert.equal(failed.status,400,JSON.stringify(failed));
@@ -128,8 +155,9 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(draft)
   });
   assert.equal(mismatched.status,409);
-  const approved=await post(draft);
+  const approved=await post({...draft,costs:{...draft.costs,closingEmployeeId:85}});
   assert.equal(approved.status,200,JSON.stringify(approved));
+  assert.deepEqual((await q('SELECT closing_employee_id,recorded_by FROM emergency_result_costs WHERE open_task_id=5')).rows[0],{closing_employee_id:85,recorded_by:1});
   assert.deepEqual((await q("SELECT water_source_tds::int AS tds,has_pressure_regulator AS regulator FROM device_technical_states WHERE open_task_id=5 AND phase='pre'")).rows,[{tds:0,regulator:false}]);
   const resultId=Number(approved.body.resultId);
   assert.equal((await post(draft)).status,409);
@@ -269,6 +297,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   await q(`
    ALTER TABLE emergency_result_costs ADD usd_rate_snapshot numeric,ADD usd_rate_snapshot_at timestamptz;
    ALTER TABLE emergency_installments ADD amount_usd numeric;
+   ALTER TABLE emergency_payment_entries ADD entry_type text DEFAULT 'payment',ADD usd_settled numeric;
    ALTER TABLE system_lists ADD metadata jsonb,ADD display_order int;
    ALTER TABLE installed_devices ADD contract_id int;
    ALTER TABLE clients ADD contacts jsonb,ADD detailed_address text,ADD governorate int,ADD district int,ADD neighborhood int,ADD rating text,ADD is_candidate bool;
@@ -502,7 +531,6 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    ALTER TABLE field_visits ADD scheduled_date date, ADD scheduled_time text;
    ALTER TABLE visit_tasks ADD sequence_no int;
    ALTER TABLE hr_users ADD name text;
-   CREATE TABLE employees(id int,status text,name text);
    CREATE TABLE emergency_action_types(id int,arabic_label text);
    CREATE TABLE visit_task_device_retrieval_results(visit_task_result_id bigint,retrieval_purpose text);
    CREATE TABLE visit_task_device_disconnection_results(visit_task_result_id bigint,water_disconnected bool,electricity_disconnected bool,accessories_removed bool,customer_acknowledged bool);
@@ -584,11 +612,8 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
         ADD started_by int, ADD created_at timestamptz, ADD updated_at timestamptz;
       CREATE TABLE visit_scheduled_alerts(visit_id int,resolved_at timestamptz);
       CREATE TABLE visit_sources(visit_id int primary key, source_type text, source_label text, actor_employee_ids int[]);
-      ALTER TABLE hr_users ADD role text, ADD role_id int;
+      ALTER TABLE hr_users ADD role text;
       CREATE TABLE client_assignments(client_id int, hr_user_id int);
-      CREATE TABLE roles(id int, team_slot_type text, display_name text);
-      CREATE TABLE role_permission_grants(role_id int, permission_id int);
-      CREATE TABLE permissions(id int,key text);
       ALTER TABLE employees ADD branch_id int;
       INSERT INTO employees(id,status,branch_id) VALUES(11,'active',1);
       UPDATE open_tasks SET status='in_scheduling' WHERE id IN (10,11);
@@ -598,10 +623,8 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
     const {randomUUID}=await import('node:crypto');
     const pass=randomUUID();
     await q(`
-      ALTER TABLE hr_users ADD username text,ADD password_hash text,ADD is_super_admin boolean DEFAULT false,ADD branch_id int;
+      ALTER TABLE hr_users ADD username text,ADD password_hash text,ADD is_super_admin boolean DEFAULT false;
       ALTER TABLE permissions ADD allowed_scopes text[] DEFAULT ARRAY['BRANCH'];
-      ALTER TABLE role_permission_grants ADD scope_type text DEFAULT 'BRANCH';
-      CREATE TABLE user_branch_assignments(id int,user_id int,branch_id int,is_primary bool,status text,created_at timestamp);
       INSERT INTO roles VALUES(1,null,'Fixture'),(2,null,'Observer');
       UPDATE hr_users SET username='field045',name='Fixture',role='fixture',role_id=1,branch_id=1 WHERE id=1;
       INSERT INTO hr_users(id,employee_id,is_active,name,role,role_id,username,branch_id)
@@ -657,6 +680,13 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
       ALTER TABLE visit_scheduled_alerts ADD responsible_user_id int;
       ALTER TABLE field_visits ADD created_at timestamp DEFAULT now();
     `);
+    browserApp.get('/fixture-fault-count/:id',async(req,res)=>{
+      const count=await q(`SELECT
+        (SELECT count(*)::int FROM service_request_problems WHERE open_task_id=$1) AS n,
+        (SELECT count(*)::int FROM emergency_installments WHERE open_task_id=$1) AS installments,
+        (SELECT count(*)::int FROM visit_task_results r JOIN visit_tasks v ON v.id=r.visit_task_id WHERE v.source_open_task_id=$1) AS results`,[req.params.id]);
+      res.json(count.rows[0]);
+    });
     browserApp.get('/fixture/:id',async(req,res)=>{
       const {rows}=await q(`SELECT f.id::int,f.status,c.name client_name,
         json_agg(json_build_object('id',v.id,'source_open_task_id',v.source_open_task_id,
@@ -692,7 +722,28 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
       INSERT INTO telemarketing_task_list_items VALUES
         ('i10','fixture','client',3,31,10,'A','pending',null),('i11','fixture','client',4,41,11,'B','pending',null);
     `);
+    await q(`
+      ALTER TABLE service_requests ADD beneficiary_client_id int;
+      ALTER TABLE service_request_problems ADD service_request_id int, ADD installed_device_id int,
+        ADD problem_type_id int,ADD details text,ADD status text,ADD created_by_user_id int,
+        ADD added_during_phase text,ADD creator_role_snapshot text,ADD resolved_at timestamptz,
+        ADD resolution_recorded_by_user_id int,ADD repaired_by_employee_id int,ADD resolution_visit_task_id int,
+        ADD resolution_notes text,ADD no_resolve_reason text,ADD deleted_at timestamptz,
+        ADD created_at timestamptz DEFAULT now(),ADD updated_at timestamptz,ADD edit_count int DEFAULT 0;
+      CREATE TABLE service_request_audit_log(service_request_id int,event_type text,event_payload jsonb,actor_user_id int,actor_role text,note text);
+      INSERT INTO service_requests(id,linked_open_task_id,status,beneficiary_client_id) VALUES(45,10,'promoted',3),(46,11,'promoted',4);
+      UPDATE open_tasks SET source_service_request_id=CASE id WHEN 10 THEN 45 ELSE 46 END WHERE id IN (10,11);
+    `);
     await runBrowser('visits');
+    const savedFaults = await q("SELECT open_task_id,details,status,resolution_visit_task_id,no_resolve_reason,resolution_notes FROM service_request_problems ORDER BY open_task_id,details");
+    assert.deepEqual(savedFaults.rows.map((r:any)=>[r.open_task_id,r.details,r.status,Number(r.resolution_visit_task_id),r.no_resolve_reason,r.resolution_notes]),
+      [[10,'Draft A','resolved',106,null,'repair Draft A'],[10,'Draft B','resolved',106,null,'repair Draft B'],[11,'Draft A','resolved',107,null,'repair Draft A'],[11,'Draft B','resolved',107,null,'repair Draft B'],[11,'Draft C','resolved',107,null,'repair Draft C'],[11,'Draft D','resolved',107,null,'repair Draft D']]);
+    assert.equal((await q("SELECT * FROM service_request_audit_log WHERE event_type='problem_added'")).rowCount,6);
+    const periodicPlan=await q("SELECT amount_syp,confirmed FROM emergency_installments WHERE open_task_id=11");
+    assert.ok(periodicPlan.rows.every(i=>i.confirmed));
+    assert.equal(periodicPlan.rows.reduce((sum,i)=>sum+Number(i.amount_syp),0),180000);
+    assert.equal((await q("SELECT * FROM visit_task_results WHERE visit_task_id=107 AND reverted_at IS NULL")).rowCount,1);
+    console.log('PASS distinct persisted field discoveries and confirmed periodic installment plan');
     assert.equal((await q("SELECT * FROM contact_targets WHERE status='closed' AND closing_reason='booked' AND first_contacted_by_hr_user_id=1")).rowCount,2);
     assert.equal((await q("SELECT * FROM field_visits f JOIN telemarketing_call_logs l ON l.id=f.booking_call_log_id AND l.entity_id=f.client_id JOIN customer_call_logs c ON c.customer_id=f.client_id AND c.caller_id=l.called_by AND c.outcome=l.outcome JOIN call_task_links k ON k.call_id=c.id AND k.is_primary JOIN visit_tasks v ON v.field_visit_id=f.id AND v.source_open_task_id=k.task_id WHERE f.id IN (16,17)")).rowCount,2);
     assert.equal((await q("SELECT * FROM visit_geo_logs WHERE visit_id IN (16,17) AND NOT location_missing")).rowCount,2);
@@ -706,23 +757,35 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
         assert.equal((await post({...draft,costs:{finalDecision}},7)).status,400);
         await q("INSERT INTO service_agreements(id,installed_device_id,status,customer_id,branch_id) VALUES(3,7,'active',4,1)");
       }
-      const response=await post({...draft,costs:{finalDecision}},index+6);
+      const response=await post({...draft,costs:{finalDecision,closingEmployeeId:index?81:80}},index+6);
       assert.equal(response.status,200,JSON.stringify(response));
     }
   }
   assert.equal((await q("SELECT id FROM open_tasks WHERE id IN (10,11) AND status='completed'")).rowCount,2);
+  const closers = await q(`SELECT c.closing_employee_id, c.recorded_by, r.closed_by
+    FROM emergency_result_costs c JOIN visit_tasks vt ON vt.source_open_task_id=c.open_task_id
+    JOIN visit_task_results r ON r.visit_task_id=vt.id
+    WHERE c.open_task_id IN (10,11) ORDER BY c.open_task_id`);
+  assert.deepEqual(closers.rows.map((row:any)=>[Number(row.closing_employee_id),Number(row.recorded_by),Number(row.closed_by)]),
+    [[80,1,1],[process.env.DEF045_BROWSER==='1'?85:81,1,1]]);
 
   // S14. The generated next task and the original visit share one audit operation.
   const childTask=(await q("SELECT id FROM open_tasks WHERE source_context_type='periodic_result' AND source_context_id=11")).rows[0];
   assert.ok(childTask);
   await q("UPDATE field_visits SET status='completed',completed_at=now() WHERE id=17");
-  await tx((db:any)=>revertVisitTaskResult(db,17,107,'periodic correction',1,()=>true));
+  if(process.env.DEF045_BROWSER==='1'){
+    // DEF-045 preserves the blocker for changed problem records. The
+    // unlinked periodic fixture exercises the successful S14 reversal below.
+    await assert.rejects(()=>tx((db:any)=>revertVisitTaskResult(db,17,107,'periodic correction',1,()=>true)),/تغيّر سجل الأعطال/);
+  } else {
+    await tx((db:any)=>revertVisitTaskResult(db,17,107,'periodic correction',1,()=>true));
   const affected=await q(`SELECT a.task_id,ot.status FROM task_activity_log a
     JOIN open_tasks ot ON ot.id=a.task_id
     JOIN visit_task_results r ON r.revert_operation_id=a.reference_id
     WHERE a.context='result_revert' AND r.visit_task_id=107 ORDER BY a.task_id`);
   assert.deepEqual(affected.rows.map(r=>Number(r.task_id)),[11,Number(childTask.id)]);
   assert.equal(affected.rows[1].status,'cancelled');
+  }
   // Three attempts, different readings and fees. The last one closes by explicit refusal.
   await q(`
     INSERT INTO open_tasks(id,task_type,client_id,device_id,status,branch_id)

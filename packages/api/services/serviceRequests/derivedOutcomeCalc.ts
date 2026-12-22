@@ -23,21 +23,8 @@
 import type { PoolClient } from 'pg';
 import pool from '../../db.js';
 
-export type DerivedOutcome =
-  | 'fully_resolved'
-  | 'partially_resolved'
-  | 'all_deferred'
-  | 'partially_unresolvable'
-  | 'fully_unresolvable'
-  | 'all_cancelled'
-  | 'mixed'
-  | 'no_problems';
-
-export interface OutcomeBreakdown {
-  outcome: DerivedOutcome;
-  counts: Record<string, number>;
-  total: number;
-}
+import { classifyMaintenanceOutcome, type OutcomeBreakdown } from '@golden-crm/shared';
+export type { DerivedOutcome, OutcomeBreakdown } from '@golden-crm/shared';
 
 export async function computeDerivedOutcome(
   openTaskId: number,
@@ -58,23 +45,5 @@ export async function computeDerivedOutcome(
     counts[r.status] = Number(r.n);
     total += Number(r.n);
   }
-  return { outcome: classify(counts, total), counts, total };
-}
-
-function classify(counts: Record<string, number>, total: number): DerivedOutcome {
-  if (total === 0) return 'no_problems';
-  const resolved = counts['resolved'] ?? 0;
-  const deferred = counts['deferred'] ?? 0;
-  const unresolvable = counts['unresolvable_field'] ?? 0;
-  const cancelled = counts['cancelled'] ?? 0;
-
-  if (resolved === total) return 'fully_resolved';
-  if (unresolvable === total) return 'fully_unresolvable';
-  if (cancelled === total) return 'all_cancelled';
-  if (deferred === total) return 'all_deferred';
-
-  if (resolved > 0 && deferred > 0 && unresolvable === 0) return 'partially_resolved';
-  if (unresolvable > 0) return 'partially_unresolvable';
-
-  return 'mixed';
+  return { outcome: classifyMaintenanceOutcome(counts, total), counts, total };
 }

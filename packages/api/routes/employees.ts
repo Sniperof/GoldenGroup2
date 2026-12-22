@@ -1,3 +1,4 @@
+import { contractCloserSource } from '../services/contractClosers.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -294,13 +295,7 @@ router.get('/closers', requirePermission('employees.lookup', 'employees.view_lis
         e.id AS "employeeId",
         COALESCE(e.name, u.name) AS name,
         COALESCE(r.display_name, u.role) AS "roleDisplayName"
-      FROM hr_users u
-      LEFT JOIN employees e ON e.id = u.employee_id
-      JOIN roles r ON r.id = u.role_id
-      JOIN role_permission_grants rpg ON rpg.role_id = r.id
-      JOIN permissions p ON p.id = rpg.permission_id
-      WHERE p.key = 'contracts.close'
-        AND u.is_active = true
+      ${contractCloserSource}
         ${target === 'employee' ? 'AND e.id IS NOT NULL' : ''}
         ${branchFilter}
       ORDER BY COALESCE(e.name, u.name)
