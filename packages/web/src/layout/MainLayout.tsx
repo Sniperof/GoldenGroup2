@@ -1,3 +1,4 @@
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useEffect, useLayoutEffect, useState, type ComponentType } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -343,7 +344,7 @@ export default function MainLayout() {
           <button type="button" onClick={handleLogout} title="تسجيل الخروج" aria-label="تسجيل الخروج" className={`p-1.5 rounded-lg hover:bg-red-50 hover:text-red-500 text-slate-400 ${isCollapsed ? 'lg:hidden' : ''}`}><LogOut className="w-4 h-4" /></button>
         </div></div>
       </aside>
-      <main className="flex-1 overflow-y-auto custom-scroll bg-slate-50 mt-16 lg:mt-0"><Outlet /></main>
+      <main className="flex-1 overflow-y-auto custom-scroll bg-slate-50 mt-16 lg:mt-0"><ErrorBoundary><Outlet /></ErrorBoundary></main>
       {HIDDEN_FEATURES_ENABLED.quickActionsFab && <EdgeQuickAdd onAddSuggested={() => { setCandidateInitialMode(false); setShowCandidateModal(true); }} onAddCandidate={() => { setCandidateInitialMode(true); setShowCandidateModal(true); }} onServiceRequestClick={() => setShowServiceRequestModal(true)} />}
       {showServiceRequestModal && <NewServiceRequestModal channel="internal_button" onClose={() => setShowServiceRequestModal(false)} />}
       <AddCandidateModal isOpen={showCandidateModal} onClose={() => setShowCandidateModal(false)} initialDirectMode={candidateInitialMode} />

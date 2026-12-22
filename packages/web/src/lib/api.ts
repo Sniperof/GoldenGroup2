@@ -1185,25 +1185,26 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     // matched to the server log line.
     const requestId = res.headers.get('X-Request-Id');
     const withReference = (message: string) => withRequestReference(message, res.status, requestId);
+    let parsed: any;
     try {
-      const parsed = JSON.parse(text);
-      const err = new Error(withReference(parsed.error || parsed.message || `API Error ${res.status}`)) as Error & {
-        status?: number;
-        payload?: unknown;
-        response?: { status: number; data: unknown };
-        requestId?: string | null;
-      };
-      err.requestId = requestId;
-      err.status = res.status;
-      err.payload = parsed;
-      err.response = { status: res.status, data: parsed };
-      throw err;
-    } catch (error) {
-      if (error instanceof Error && !error.message.startsWith('Unexpected')) {
-        throw error;
-      }
-      throw new Error(withReference(`API Error ${res.status}: ${text}`));
+      parsed = JSON.parse(text);
+    } catch {
+      // A non-JSON response can still have a real server reference.
+      throw Object.assign(new Error(withReference(`API Error ${res.status}: ${text}`)), {
+        status: res.status, requestId,
+      });
     }
+    const err = new Error(withReference(parsed?.error || parsed?.message || `API Error ${res.status}`)) as Error & {
+      status?: number;
+      payload?: unknown;
+      response?: { status: number; data: unknown };
+      requestId?: string | null;
+    };
+    err.requestId = requestId;
+    err.status = res.status;
+    err.payload = parsed;
+    err.response = { status: res.status, data: parsed };
+    throw err;
   }
   return res.json();
 }
