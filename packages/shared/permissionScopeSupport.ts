@@ -39,6 +39,8 @@ export const SCOPE_SUPPORT_GROUPS: readonly ScopeSupportGroup[] = [
   {
     ASSIGNED: 'branch-wide', BRANCH: 'full',
     keys: [
+      'jobs.applications.resolve_escalation',
+      'jobs.applications.view_audit_logs',
       'jobs.vacancies.view_list',
       'jobs.vacancies.create',
       'jobs.interviews.view_detail',
@@ -148,6 +150,7 @@ export const SCOPE_SUPPORT_GROUPS: readonly ScopeSupportGroup[] = [
   {
     ASSIGNED: 'full', BRANCH: 'full',
     keys: [
+      'clients.call_log.edit',
       'candidates.view_list',
       'clients.view_list',
       'clients.view',
@@ -383,9 +386,6 @@ export const SCOPE_SUPPORT_GROUPS: readonly ScopeSupportGroup[] = [
   {
     ASSIGNED: 'unlimited', BRANCH: 'unlimited',
     keys: [
-      'jobs.applications.view_audit_logs',
-      'jobs.applications.resolve_escalation',
-      'clients.call_log.edit',
       'clients.parts_stock.view',
       'clients.pre_offers.view',
       'branches.view',

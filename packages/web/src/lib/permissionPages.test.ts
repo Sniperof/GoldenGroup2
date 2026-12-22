@@ -67,7 +67,7 @@ test('quick fill never widens past the page scope, except for new records', () =
   const plan = presetPlan(catalog, page('clients'), 'full', 'ASSIGNED');
   assert.ok(plan.grant.some(e => e.key === 'clients.create'));
   assert.deepEqual(plan.skipped.map(e => e.key).sort(), [
-    'clients.activity_log.view', 'clients.assignment.manage', 'clients.call_log.create', 'clients.call_log.edit', 'clients.contacts.edit',
+    'clients.activity_log.view', 'clients.assignment.manage', 'clients.call_log.create', 'clients.contacts.edit',
     'clients.delete', 'clients.device_warranties.view', 'clients.ownership.view', 'clients.parts_stock.view', 'clients.pre_offers.view', 'clients.visits.view',
   ]);
   const g = applyPreset(catalog, {}, page('clients'), 'full', 'ASSIGNED');

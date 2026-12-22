@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
+import { CALL_LOG_EDIT_PERMISSIONS, canEditCallLog } from '../policies/callLogPolicy.js';
 import { hasCrossBranchReach, isFollowUpOutcomeCode, normaliseOutcomeCode } from '@golden-crm/shared';
 import {
   CallOutcomeError,
@@ -763,11 +764,26 @@ router.post(
  */
 router.patch(
   '/calls/:callId',
-  requirePermission('clients.call_log.edit', 'telemarketing.calls.create'),
+  requirePermission(...CALL_LOG_EDIT_PERMISSIONS),
   async (req, res) => {
     const { callId } = req.params;
     if (!callId) {
       return res.status(400).json({ error: 'معرّف المكالمة مطلوب' });
+    }
+
+    // The middleware only asks "may this user edit calls?"; which calls is asked here.
+    const { rows: callRows } = await pool.query(
+      `SELECT COALESCE(ccl.branch_id, c.branch_id) AS "branchId", ccl.caller_id AS "callerId"
+         FROM customer_call_logs ccl
+         LEFT JOIN clients c ON c.id = ccl.customer_id
+        WHERE ccl.id = $1`,
+      [callId],
+    );
+    if (callRows.length === 0) {
+      return res.status(404).json({ error: 'سجل المكالمة غير موجود' });
+    }
+    if (!canEditCallLog(req.authContext!, callRows[0])) {
+      return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه المكالمة' });
     }
 
     const { outcome, notes, status, answeredBy } = req.body;
