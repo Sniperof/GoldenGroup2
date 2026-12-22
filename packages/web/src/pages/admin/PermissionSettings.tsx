@@ -1,497 +1,403 @@
-import { useEffect, useState, useMemo } from 'react';
-import { Navigate } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, Navigate } from 'react-router-dom';
+import { isScopeSupported } from '@golden-crm/shared';
 import { trpc } from '../../lib/trpc';
+import type { PermissionScopeUsage } from '../../lib/trpc-contract';
 import { authFetch } from '../../lib/authFetch';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import type { Permission } from '../../hooks/useRoleStore';
 import {
-  Shield, Save, Loader2, AlertTriangle, ShieldCheck,
-  Key, Briefcase, Users, UserCheck, FileText, BarChart2,
-  ClipboardList, Calendar, AlertCircle, BookOpen, Settings, ListChecks
-} from '../../components/ui/icons';
+  SCOPES, SCOPE_LABELS, buildCatalog, normalizeArabic, scopeNote, type Entry, type ScopeType,
+} from '../../lib/permissionPages';
 import Button from '../../components/ui/Button';
-import Card from '../../components/ui/Card';
+import Modal from '../../components/ui/Modal';
 import PageHeader from '../../components/ui/PageHeader';
-import {
-  getPermissionModuleLabel,
-  getPermissionSubmoduleLabel,
-} from '../../lib/permissionDisplay';
+import { AlertTriangle, Check, Loader2, Lock, Search, Shield } from '../../components/ui/icons';
+import { SCOPE_ICONS, pageIcon, sectionIcon } from './rolePermissions/icons';
+import { countChanges, countPermissions, countRoles } from './rolePermissions/wording';
 
-type ScopeKey = 'GLOBAL' | 'BRANCH' | 'ASSIGNED';
-const ALL_SCOPE_KEYS: ScopeKey[] = ['GLOBAL', 'BRANCH', 'ASSIGNED'];
+type Filter = 'all' | 'assigned' | 'idle' | 'changed';
+type Allowed = Record<string, ScopeType[]>;
 
-const SCOPE_LABELS: Record<ScopeKey, string> = {
-  GLOBAL: 'كل الفروع',
-  BRANCH: 'فرع المستخدم',
-  ASSIGNED: 'السجلات المسندة',
+const FILTERS: Array<{ id: Filter; label: string }> = [
+  { id: 'all', label: 'الكل' },
+  { id: 'assigned', label: 'تدعم «المسند إليه»' },
+  { id: 'idle', label: 'أدوار بنطاق لا يعمل' },
+  { id: 'changed', label: 'ما غيّرته' },
+];
+
+const SCOPE_MEANING: Record<ScopeType, string> = {
+  ASSIGNED: 'السجلات المسندة إلى المستخدم نفسه فقط.',
+  BRANCH: 'كل سجلات الفروع المعيَّن عليها المستخدم.',
+  GLOBAL: 'سجلات الشركة كلها. متاح دائماً ولا يمكن إيقافه.',
 };
 
-const SCOPE_DESCRIPTIONS: Record<ScopeKey, string> = {
-  GLOBAL: 'كل الفروع',
-  BRANCH: 'فرع المستخدم',
-  ASSIGNED: 'السجلات المسندة للمستخدم',
-};
+const sameScopes = (a: ScopeType[], b: ScopeType[]) => SCOPES.every(s => a.includes(s) === b.includes(s));
+const readAllowed = (permissions: Permission[]): Allowed =>
+  Object.fromEntries(permissions.map(p => [p.key, SCOPES.filter(s => s === 'GLOBAL' || p.allowedScopes?.includes(s))]));
 
-function normalizeAllowedScopeSet(scopes?: Iterable<unknown>): Set<ScopeKey> {
-  const normalized = new Set<ScopeKey>(['GLOBAL']);
-  for (const scope of scopes ?? []) {
-    if (ALL_SCOPE_KEYS.includes(scope as ScopeKey)) {
-      normalized.add(scope as ScopeKey);
-    }
-  }
-  return normalized;
-}
-
-const ACTION_LABELS: Record<string, string> = {
-  view_list: 'عرض القائمة',
-  view_detail: 'عرض التفاصيل',
-  view_eligible: 'عرض المؤهلين',
-  view_audit_logs: 'عرض سجل التغييرات',
-  view_history: 'عرض السجل',
-  lookup: 'عرض القوائم المرجعية',
-  create: 'إنشاء',
-  add_trainees: 'إضافة متدربين',
-  edit: 'تعديل',
-  delete: 'حذف',
-  edit_notes: 'تعديل الملاحظات',
-  change_status: 'تغيير الحالة',
-  change_stage: 'تغيير المرحلة',
-  record_decision: 'تسجيل قرار',
-  record_result: 'تسجيل نتيجة',
-  record_attendance: 'تسجيل حضور',
-  hire: 'تعيين',
-  schedule: 'جدولة',
-  appear: 'الظهور',
-  escalate: 'تصعيد',
-  archive: 'أرشفة',
-  start: 'بدء',
-  complete: 'إتمام',
-  view: 'عرض',
-  manage: 'إدارة',
-  generate: 'توليد',
-  book: 'حجز',
-  update_result: 'تسجيل نتيجة',
-  can_be_assigned: 'قابل للإسناد',
-  direct_manager_eligible: 'مؤهل كمدير قسم',
-  direct_manager_branch_fallback: 'مدير بديل للفرع',
-  conduct: 'إجراء',
-  be_trainer: 'التدريب كمدرب',
-  review: 'مراجعة',
-  reject: 'رفض',
-  promote: 'ترحيل',
-  reopen_closed: 'إعادة فتح',
-};
-
-function isLegacyPermission(perm: Permission): boolean {
-  return perm.key.startsWith('referral_sheets.') || perm.module === 'referral_sheets';
-}
-
-const MODULE_CONFIG: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
-  jobs:         { label: 'إدارة التوظيف',              icon: <Briefcase className="w-4 h-4" />,    color: 'text-sky-600 bg-sky-50' },
-  clients:      { label: 'سجلات الزبائن',              icon: <Users className="w-4 h-4" />,        color: 'text-violet-600 bg-violet-50' },
-  candidates:   { label: 'الأسماء المقترحة',            icon: <UserCheck className="w-4 h-4" />,    color: 'text-indigo-600 bg-indigo-50' },
-  employees:    { label: 'سجلات الموظفين',              icon: <Users className="w-4 h-4" />,        color: 'text-emerald-600 bg-emerald-50' },
-  contracts:    { label: 'العقود',                      icon: <FileText className="w-4 h-4" />,     color: 'text-amber-600 bg-amber-50' },
-  devices:      { label: 'الأجهزة وقطع الغيار',         icon: <BarChart2 className="w-4 h-4" />,    color: 'text-cyan-600 bg-cyan-50' },
-  tasks:        { label: 'المهام والعمليات',             icon: <ClipboardList className="w-4 h-4" />, color: 'text-orange-600 bg-orange-50' },
-  planning:     { label: 'تخطيط عمل الفرع',             icon: <Calendar className="w-4 h-4" />,     color: 'text-teal-600 bg-teal-50' },
-  routes:       { label: 'خطوط السير وتوزيعها',          icon: <Calendar className="w-4 h-4" />,     color: 'text-teal-600 bg-teal-50' },
-  catalog:      { label: 'كتالوج الأجهزة والأسعار',      icon: <BarChart2 className="w-4 h-4" />,    color: 'text-cyan-600 bg-cyan-50' },
-  sales:        { label: 'المبيعات',                     icon: <FileText className="w-4 h-4" />,     color: 'text-amber-600 bg-amber-50' },
-  telemarketer: { label: 'إدارة المواعيد',              icon: <AlertCircle className="w-4 h-4" />,  color: 'text-pink-600 bg-pink-50' },
-  geo:          { label: 'المناطق الجغرافية',           icon: <BookOpen className="w-4 h-4" />,     color: 'text-lime-600 bg-lime-50' },
-  branches:     { label: 'الفروع',                      icon: <Users className="w-4 h-4" />,        color: 'text-fuchsia-600 bg-fuchsia-50' },
-  settings:     { label: 'إعدادات النظام',              icon: <Settings className="w-4 h-4" />,     color: 'text-slate-600 bg-slate-100' },
-  admin:        { label: 'إدارة النظام والصلاحيات',     icon: <Settings className="w-4 h-4" />,     color: 'text-rose-600 bg-rose-50' },
-  users:        { label: 'المستخدمون',                   icon: <Users className="w-4 h-4" />,        color: 'text-indigo-600 bg-indigo-50' },
-  departments:  { label: 'الأقسام',                      icon: <ListChecks className="w-4 h-4" />,   color: 'text-slate-600 bg-slate-100' },
-  marketing_visits: { label: 'الزيارات التسويقية',       icon: <Calendar className="w-4 h-4" />,     color: 'text-emerald-600 bg-emerald-50' },
-  telemarketing: { label: 'التيلماركتنغ',                icon: <AlertCircle className="w-4 h-4" />,  color: 'text-pink-600 bg-pink-50' },
-  field_visits: { label: 'الزيارات الميدانية',           icon: <Calendar className="w-4 h-4" />,     color: 'text-teal-600 bg-teal-50' },
-  open_tasks:   { label: 'المهام المفتوحة',              icon: <ClipboardList className="w-4 h-4" />, color: 'text-orange-600 bg-orange-50' },
-  service_requests: { label: 'طلبات الخدمة والصيانة',    icon: <FileText className="w-4 h-4" />,     color: 'text-cyan-600 bg-cyan-50' },
-  periodic_maintenance: { label: 'طلبات الصيانة الدورية', icon: <FileText className="w-4 h-4" />, color: 'text-emerald-700 bg-emerald-50' },
-  reference_data: { label: 'القوائم المرجعية', icon: <ListChecks className="w-4 h-4" />, color: 'text-slate-600 bg-slate-100' },
-};
-
-const PERM_LABELS: Record<string, string> = {
-  'jobs.vacancies.view_list':       'عرض قائمة الشواغر',
-  'jobs.vacancies.view_detail':     'عرض تفاصيل الشاغر',
-  'jobs.vacancies.create':          'إنشاء شاغر وظيفي جديد',
-  'jobs.vacancies.edit':            'تعديل بيانات الشاغر',
-  'jobs.vacancies.change_status':   'تغيير حالة الشاغر',
-  'jobs.applications.view_list':    'عرض قائمة طلبات التوظيف',
-  'jobs.applications.view_detail':  'عرض تفاصيل الطلب',
-  'jobs.applications.create':       'إضافة طلب يدوياً',
-  'jobs.applications.change_stage': 'تحريك الطلب بين المراحل',
-  'jobs.applications.record_decision': 'تسجيل قرار على الطلب',
-  'jobs.applications.hire':         'تأكيد التعيين النهائي',
-  'jobs.applications.escalate':     'تصعيد الطلب للإدارة',
-  'jobs.applications.archive':      'أرشفة الطلبات',
-  'jobs.applications.edit_notes':   'تعديل ملاحظات الطلب',
-  'jobs.applications.view_audit_logs': 'عرض سجل التغييرات',
-  'jobs.interviews.view_list':      'عرض قائمة المقابلات',
-  'jobs.interviews.view_detail':    'عرض تفاصيل المقابلة',
-  'jobs.interviews.view_eligible':  'عرض المرشحين للمقابلة',
-  'jobs.interviews.schedule':       'جدولة موعد مقابلة',
-  'jobs.interviews.conduct':        'إجراء المقابلات',
-  'jobs.interviews.edit':           'تعديل بيانات المقابلة',
-  'jobs.interviews.record_result':  'تسجيل نتيجة المقابلة',
-  'jobs.training.view_list':        'عرض قائمة الدورات التدريبية',
-  'jobs.training.view_detail':      'عرض تفاصيل الدورة',
-  'jobs.training.view_eligible':    'عرض المرشحين للتدريب',
-  'jobs.training.create':           'إنشاء دورة تدريبية',
-  'jobs.training.start':            'بدء تنفيذ الدورة',
-  'jobs.training.complete':         'إنهاء الدورة التدريبية',
-  'jobs.training.record_attendance': 'تسجيل حضور المتدربين',
-  'jobs.training.record_result':    'تسجيل نتائج التدريب',
-  'jobs.training.add_trainees':     'إضافة متدربين للدورة',
-  'admin.roles.view':               'عرض الأدوار الوظيفية',
-  'admin.roles.manage':             'إدارة الأدوار والصلاحيات',
-  'admin.roles.users.manage':       'إسناد الأدوار للمستخدمين',
-  'admin.system_lists.view':        'عرض القوائم النظامية',
-  'admin.system_lists.manage':      'إدارة القوائم النظامية',
-  'reference_data.lookup':          'قراءة القيم المرجعية داخل الحقول',
-  'clients.view_list':              'عرض قائمة الزبائن',
-  'clients.view':                   'عرض ملف الزبون',
-  'clients.view_detail':            'عرض ملف الزبون',
-  'clients.create':                 'إضافة زبون جديد',
-  'clients.edit':                   'تعديل بيانات الزبون',
-  'clients.delete':                 'حذف الزبون',
-  'clients.can_be_assigned':        'قابل للتعيين على زبائن',
-  'candidates.view_list':           'عرض الأسماء المقترحة',
-  'candidates.assignment.manage':   'إدارة مسؤولي الأسماء المقترحة',
-  'candidates.create':              'إضافة اسم مقترح',
-  'candidates.edit':                'تعديل الاسم المقترح',
-  'candidates.link_restricted_lead': 'ربط مقيّد ضمن الفرع (لم تعد مستخدمة: يكفي إضافة زبون)',
-  'candidates.name_lists.view_list': 'عرض لوائح الأسماء',
-  'candidates.name_lists.create':   'إنشاء لائحة أسماء',
-  'candidates.name_lists.edit':     'تعديل لائحة أسماء',
-  'candidates.name_lists.delete':   'حذف لائحة أسماء',
-  'employees.nav':                  'إظهار سجلات الموظفين',
-  'employees.lookup':               'قراءة الموظفين داخل الحقول',
-  'employees.manager_lookup':       'قراءة المديرين المباشرين',
-  'employees.direct_manager_eligible': 'مؤهل كمدير مباشر للقسم',
-  'employees.direct_manager_branch_fallback': 'مدير مباشر بديل على مستوى الفرع',
-  'employees.view_list':            'عرض قائمة الموظفين',
-  'employees.create':               'إضافة موظف جديد',
-  'employees.edit':                 'تعديل بيانات الموظف',
-  'employees.delete':               'حذف موظف',
-  'contracts.view_list':            'عرض قائمة العقود',
-  'contracts.create':               'إنشاء عقد جديد',
-  'contracts.edit':                 'تعديل العقد',
-  'devices.nav':                    'إظهار قسم الأجهزة وقطع الغيار',
-  'devices.view':                   'عرض الأجهزة وقطع الغيار',
-  'devices.manage':                 'إدارة الأجهزة وقطع الغيار',
-  'device_models.lookup':           'قراءة تعريفات الأجهزة',
-  'spare_parts.lookup':             'قراءة تعريفات قطع الغيار',
-  'device_models.manage':           'إدارة تعريفات الأجهزة',
-  'spare_parts.manage':             'إدارة تعريفات قطع الغيار',
-  'devices.discounts.view':         'عرض خصومات الأجهزة',
-  'devices.discounts.manage':       'إدارة خصومات الأجهزة',
-  'devices.department_availability.view': 'عرض أجهزة الأقسام',
-  'devices.department_availability.manage': 'إدارة أجهزة الأقسام',
-  'device_models.task_lookup':      'قراءة أجهزة العمليات',
-  'spare_parts.task_lookup':        'قراءة قطع غيار العمليات',
-  'open_tasks.view':                'عرض المهام والعمليات',
-  'open_tasks.edit':                'إدارة المهام وتحديث حالاتها',
-  'emergency_tickets.create':       'فتح بلاغ طوارئ',
-  'planning.view':                  'عرض خطط وجداول الفرع',
-  'planning.manage':                'إدارة الجدولة وتعيين المسارات',
-  'planning.schedule.appear':       'الظهور في جدولة الفرق',
-  'telemarketer.view':              'عرض إدارة المواعيد',
-  'telemarketer.manage':            'إدارة المواعيد والعملاء',
-  'geo.view':                       'عرض المناطق الجغرافية',
-  'geo.manage':                     'إدارة المناطق والمستويات',
-  'routes.view':                    'عرض خطوط السير',
-  'routes.manage':                  'إدارة خطوط السير',
-  'routes.assign.view':             'عرض توزيع المسارات',
-  'routes.assign.manage':           'إدارة توزيع المسارات',
-  'branches.nav':                   'إظهار إدارة الفروع والأقسام',
-  'branches.lookup':                'قراءة الفروع داخل الحقول',
-  'branches.view':                  'عرض الفروع',
-  'branches.edit':                  'تعديل بيانات الفرع',
-  'branches.manage':                'إدارة الفروع',
-  'departments.lookup':             'قراءة الأقسام داخل الحقول',
-  'departments.view_list':          'عرض أقسام الفروع',
-  'departments.manage':             'إدارة الأقسام',
-  'settings.view':                  'عرض إعدادات النظام',
-  'settings.manage':                'تعديل إعدادات النظام',
-};
-
-function getPermLabel(perm: Permission): string {
-  const known = PERM_LABELS[perm.key];
-  if (known) return known;
-  if (perm.displayName && perm.displayName !== perm.key) return perm.displayName;
-  const action = ACTION_LABELS[(perm as any).action ?? ''] ?? 'إجراء مخصص';
-  const sub = getPermissionSubmoduleLabel((perm as any).subModule ?? (perm as any).sub_module ?? '');
-  return `${action} - ${sub}`;
-}
-
-function getPermissionContextLabel(perm: Permission): string {
-  const { module, subModule } = getPermissionGrouping(perm);
-  const moduleLabel = getModuleConfig(module).label;
-  const sub = getPermissionSubmoduleLabel(subModule);
-  return `${moduleLabel} / ${sub}`;
-}
-
-function getPermissionGrouping(perm: Permission): { module: string; subModule: string } {
-  if (perm.key === 'reference_data.lookup') {
-    return { module: 'admin', subModule: 'system_lists' };
-  }
-  return {
-    module: (perm as any).module ?? 'other',
-    subModule: (perm as any).subModule ?? (perm as any).sub_module ?? 'general',
-  };
-}
-
-function getPermissionModule(perm: Permission): string {
-  const { module } = getPermissionGrouping(perm);
-  return module;
-}
-
-function getModuleConfig(module: string) {
-  const configured = MODULE_CONFIG[module];
-  return {
-    label: getPermissionModuleLabel(module),
-    icon: configured?.icon ?? <Calendar className="w-4 h-4" />,
-    color: configured?.color ?? 'text-slate-600 bg-slate-100',
-  };
-}
-
+/** Which scopes may be picked for each permission. What the code does not apply cannot be switched on. */
 export default function PermissionSettings() {
-  const user = useAuthStore(s => s.user);
-  const isSuperAdmin = user?.isSuperAdmin === true;
+  const isSuperAdmin = useAuthStore(s => s.user)?.isSuperAdmin === true;
+  if (!isSuperAdmin) return <Navigate to="/admin/roles" replace />;
+  return <PermissionScopesScreen />;
+}
 
-  const [permissions, setPermissions] = useState<Permission[]>([]);
-  const [scopeMap, setScopeMap] = useState<Map<number, Set<ScopeKey>>>(new Map());
-  const [loading, setLoading] = useState(true);
+function PermissionScopesScreen() {
+  const [permissions, setPermissions] = useState<Permission[] | null>(null);
+  const [usage, setUsage] = useState<PermissionScopeUsage[]>([]);
+  const [draft, setDraft] = useState<Allowed>({});
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [sectionId, setSectionId] = useState<string | null>(null);
+  const [details, setDetails] = useState<{ key: string; scope: ScopeType } | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoadFailed(false);
+    try {
+      const [rows, holders] = await Promise.all([trpc.roles.allPermissions.query(), trpc.roles.permissionScopeUsage.query()]);
+      setPermissions(rows);
+      setUsage(holders);
+      setDraft(readAllowed(rows));
+    } catch {
+      setLoadFailed(true);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const catalog = useMemo(() => buildCatalog(permissions ?? []), [permissions]);
+  const saved = useMemo(() => readAllowed(permissions ?? []), [permissions]);
+  const holdersOf = useMemo(() => {
+    const map = new Map<string, PermissionScopeUsage[]>();
+    for (const u of usage) {
+      const id = `${u.key}|${u.scope}`;
+      map.set(id, [...(map.get(id) ?? []), u]);
+    }
+    return (key: string, scope: ScopeType) => map.get(`${key}|${scope}`) ?? [];
+  }, [usage]);
+  const changed = useMemo(() => Object.keys(draft).filter(k => saved[k] && !sameScopes(draft[k], saved[k])), [draft, saved]);
 
   useEffect(() => {
-    trpc.roles.allPermissions.query()
-      .then(perms => {
-        setPermissions(perms);
-        const map = new Map<number, Set<ScopeKey>>();
-        for (const p of perms) {
-          map.set(p.id, normalizeAllowedScopeSet(p.allowedScopes));
-        }
-        setScopeMap(map);
-      })
-      .catch(() => setError('تعذّر تحميل قائمة الصلاحيات'))
-      .finally(() => setLoading(false));
-  }, []);
+    if (!changed.length) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [changed.length]);
 
-  const grouped = useMemo(() => {
-    const map: Record<string, Permission[]> = {};
-    for (const p of permissions) {
-      if (isLegacyPermission(p)) continue;
-      const mod = getPermissionModule(p);
-      if (!map[mod]) map[mod] = [];
-      map[mod].push(p);
-    }
-    return map;
-  }, [permissions]);
-
-  function toggleScope(permId: number, scope: ScopeKey) {
-    if (scope === 'GLOBAL') return;
-    setScopeMap(prev => {
-      const next = new Map(prev);
-      const set = normalizeAllowedScopeSet(next.get(permId));
-      if (set.has(scope)) set.delete(scope);
-      else set.add(scope);
-      next.set(permId, set);
-      return next;
-    });
+  if (loadFailed) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-4">
+        <p className="text-slate-700">تعذّر تحميل نطاقات الصلاحيات.</p>
+        <Button onClick={() => void load()}>إعادة المحاولة</Button>
+      </div>
+    );
+  }
+  if (!permissions) {
+    return <div className="h-full flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-sky-400" /></div>;
   }
 
-  async function handleSave() {
+  const isIdle = (key: string) => SCOPES.some(s => !isScopeSupported(key, s) && holdersOf(key, s).length > 0);
+  const matchesFilter: Record<Filter, (key: string) => boolean> = {
+    all: () => true,
+    assigned: key => isScopeSupported(key, 'ASSIGNED'),
+    idle: isIdle,
+    changed: key => changed.includes(key),
+  };
+  // A key shared by several pages is set once, on the first of them.
+  const allEntries = [...catalog.entries.values()];
+  const counts = Object.fromEntries(FILTERS.map(f => [f.id, allEntries.filter(e => matchesFilter[f.id](e.key)).length])) as Record<Filter, number>;
+  const q = normalizeArabic(query);
+  const matches = (e: Entry, pageLabel: string) => matchesFilter[filter](e.key) && (!q
+    || [e.officialName, e.label, pageLabel].some(text => normalizeArabic(text).includes(q))
+    || e.key.includes(query.trim().toLowerCase()));
+
+  // Searching or filtering looks through every section; otherwise one section at a time.
+  const wholeSystem = !!q || filter !== 'all';
+  const currentSection = catalog.sections.find(s => s.id === sectionId) ?? catalog.sections[0];
+  const pages = (wholeSystem ? catalog.pages : currentSection?.pages ?? [])
+    .map(page => ({ page, entries: page.entries.filter(e => catalog.entries.get(e.key)?.pageId === page.id && matches(e, page.label)) }))
+    .filter(p => p.entries.length > 0);
+
+  function press(key: string, scope: ScopeType) {
+    const on = draft[key].includes(scope);
+    // Withdrawing a scope a role holds would take the permission away from its users.
+    if (on && saved[key].includes(scope) && holdersOf(key, scope).length > 0) {
+      setDetails(d => (d?.key === key && d.scope === scope ? null : { key, scope }));
+      return;
+    }
+    setDetails(null);
+    setJustSaved(false);
+    setDraft({ ...draft, [key]: SCOPES.filter(s => (s === scope ? !on : draft[key].includes(s))) });
+  }
+
+  async function save() {
     setSaving(true);
     setError('');
-    setSuccess(false);
     try {
-      const updates = Array.from(scopeMap.entries()).map(([id, scopes]) => ({
-        id,
-        allowedScopes: Array.from(normalizeAllowedScopeSet(scopes)),
-      }));
+      const ids = new Map((permissions ?? []).map(p => [p.key, p.id]));
       const res = await authFetch('/api/admin/permissions/scopes', {
         method: 'PUT',
-        body: JSON.stringify({ updates }),
+        body: JSON.stringify({ updates: changed.map(key => ({ id: ids.get(key), allowedScopes: draft[key] })) }),
       });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error ?? 'حدث خطأ أثناء الحفظ');
-      }
-      setSuccess(true);
-      setTimeout(() => setSuccess(false), 3000);
-    } catch (e: any) {
-      setError(e.message ?? 'حدث خطأ أثناء الحفظ');
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || 'تعذّر الحفظ. أعد المحاولة.');
+      await load();
+      setReviewing(false);
+      setJustSaved(true);
+    } catch (e: unknown) {
+      setError((e as Error)?.message || 'تعذّر الحفظ. أعد المحاولة.');
     } finally {
       setSaving(false);
     }
   }
 
-  if (!isSuperAdmin) {
-    return <Navigate to="/admin/roles" replace />;
+  function scopeButton(entry: Entry, scope: ScopeType) {
+    const { key } = entry;
+    const holders = holdersOf(key, scope).length;
+    const supported = isScopeSupported(key, scope);
+    const note = scopeNote(key, scope);
+    const Icon = SCOPE_ICONS[scope];
+    const label = `${SCOPE_LABELS[scope]}: ${entry.officialName}`;
+    const used = holders > 0 ? countRoles(holders) : '';
+    const isOpen = details?.key === key && details.scope === scope;
+
+    if (!supported || scope === 'GLOBAL') {
+      const canList = holders > 0;
+      const tone = supported ? 'border-sky-200 bg-sky-50 text-sky-700' : canList ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-dashed border-slate-200 bg-slate-50 text-slate-400';
+      return (
+        <button
+          key={scope}
+          type="button"
+          disabled={!canList}
+          aria-expanded={canList ? isOpen : undefined}
+          onClick={() => setDetails(isOpen ? null : { key, scope })}
+          title={supported ? SCOPE_MEANING.GLOBAL : note ?? undefined}
+          aria-label={`${label}، ${supported ? 'متاح دائماً' : `غير مدعوم، ${note}`}${used ? `، ${used}` : ''}`}
+          className={`no-pill w-full rounded-xl border px-2.5 py-2 text-right disabled:cursor-default ${tone}`}
+        >
+          <span className="flex items-center gap-1.5 text-sm font-medium">
+            <Icon className="w-4 h-4 shrink-0" aria-hidden />
+            <span className="flex-1 whitespace-nowrap">{SCOPE_LABELS[scope]}</span>
+            {supported ? <Check className="w-4 h-4" aria-hidden /> : <Lock className="w-3.5 h-3.5" aria-hidden />}
+          </span>
+          <span className="block text-xs mt-0.5">{used || (supported ? 'متاح دائماً' : 'غير مدعوم')}</span>
+        </button>
+      );
+    }
+
+    const on = draft[key].includes(scope);
+    return (
+      <button
+        key={scope}
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={label}
+        onClick={() => press(key, scope)}
+        className={`no-pill w-full rounded-xl border px-2.5 py-2 text-right transition-colors ${
+          on ? 'border-sky-400 bg-sky-50 text-sky-700 hover:border-sky-600' : 'border-slate-200 bg-white text-slate-500 hover:border-sky-300'
+        }`}
+      >
+        <span className="flex items-center gap-1.5 text-sm font-medium">
+          <Icon className="w-4 h-4 shrink-0" aria-hidden />
+          <span className="flex-1 whitespace-nowrap">{SCOPE_LABELS[scope]}</span>
+          {on && <Check className="w-4 h-4" aria-hidden />}
+        </span>
+        <span className="block text-xs mt-0.5">{on ? used || 'متاح، غير مستخدم' : 'موقوف'}</span>
+      </button>
+    );
   }
 
-  if (loading) {
+  function row(entry: Entry) {
+    const { key } = entry;
+    const isChanged = changed.includes(key);
+    const notes = [...new Set(SCOPES.filter(s => (isScopeSupported(key, s) ? draft[key].includes(s) : s !== 'ASSIGNED' || holdersOf(key, s).length > 0))
+      .flatMap(s => { const note = scopeNote(key, s); return note ? [`«${SCOPE_LABELS[s]}»: ${note}`] : []; }))];
+    const open = details?.key === key ? details : null;
     return (
-      <div className="h-full flex items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-sky-400" />
-      </div>
+      <li key={key} data-key={key} className={`px-5 py-3.5 ${isChanged ? 'bg-sky-50/60' : ''}`}>
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_27rem] lg:items-center">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-800">
+              {entry.officialName}
+              {isChanged && <span className="mr-2 text-xs font-medium text-sky-700">تغيّرت</span>}
+            </p>
+            {(entry.kind !== 'gate' || catalog.pages.find(p => p.id === entry.pageId)?.variants) && normalizeArabic(entry.label) !== normalizeArabic(entry.officialName) && <p className="text-xs text-slate-500">في صفحة الدور: {entry.label}</p>}
+            {notes.map(note => <p key={note} className="text-xs text-slate-500 mt-0.5">{note}</p>)}
+          </div>
+          <div className="grid grid-cols-3 gap-2">{SCOPES.map(scope => scopeButton(entry, scope))}</div>
+        </div>
+        {open && (
+          <div className="mt-3 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-700">
+            <p>
+              {open.scope === 'GLOBAL' && isScopeSupported(key, 'GLOBAL')
+                ? 'أدوار تحمل هذه الصلاحية على «كل الفروع»:'
+                : isScopeSupported(key, open.scope)
+                  ? `لا يمكن إيقاف «${SCOPE_LABELS[open.scope]}» الآن، لأن مستخدمي هذه الأدوار سيفقدون الصلاحية. غيّر نطاقها في الدور أولاً:`
+                  : `هذه الأدوار تحمل «${SCOPE_LABELS[open.scope]}» دون أن يطبّقه النظام. افتح الدور واضغط «صحّح النطاقات»:`}
+            </p>
+            <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+              {holdersOf(key, open.scope).map(h => (
+                <Link key={h.roleId} to={`/admin/roles/${h.roleId}/permissions`} className="font-medium text-sky-600 underline underline-offset-4 hover:text-sky-700">{h.roleName}</Link>
+              ))}
+            </p>
+          </div>
+        )}
+      </li>
     );
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-slate-50">
-      <div className="max-w-4xl mx-auto px-4 py-8 space-y-5">
+    <div className="h-full flex flex-col bg-slate-50">
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-6xl mx-auto px-4 lg:px-6 py-6 space-y-4">
+          <PageHeader
+            title="نطاقات الصلاحيات"
+            subtitle="ما تتيحه هنا هو ما يظهر عند منح الصلاحية لدور. النطاق الذي لا يطبّقه النظام مقفل ولا يظهر في صفحة الدور."
+            icon={(
+              <div className="w-10 h-10 rounded-xl bg-sky-500 flex items-center justify-center shrink-0">
+                <Shield className="w-5 h-5 text-white" />
+              </div>
+            )}
+          />
 
-        {/* Header */}
-        <PageHeader
-          title="إعدادات نطاقات الصلاحيات"
-          subtitle="تحديد النطاقات المسموحة لكل صلاحية — يؤثر على الخيارات المتاحة عند تعيين الصلاحيات للأدوار"
-          icon={
-            <div className="w-10 h-10 rounded-xl bg-sky-500 flex items-center justify-center shadow-lg shadow-sky-500/30 shrink-0">
-              <Shield className="w-5 h-5 text-white" />
+          <dl className="grid gap-3 sm:grid-cols-3">
+            {SCOPES.map(scope => {
+              const Icon = SCOPE_ICONS[scope];
+              return (
+                <div key={scope} className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+                  <span className="w-9 h-9 shrink-0 grid place-items-center rounded-lg bg-sky-50 text-sky-600"><Icon className="w-5 h-5" aria-hidden /></span>
+                  <div>
+                    <dt className="text-sm font-bold text-slate-800">{SCOPE_LABELS[scope]}</dt>
+                    <dd className="text-xs text-slate-600 mt-0.5">{SCOPE_MEANING[scope]}</dd>
+                  </div>
+                </div>
+              );
+            })}
+          </dl>
+
+          {justSaved && <p role="status" className="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800">حُفظت النطاقات.</p>}
+          {counts.idle > 0 && filter !== 'idle' && (
+            <div className="flex items-center gap-x-3 gap-y-2 flex-wrap rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden />
+              <p className="flex-1 min-w-[14rem]">{countPermissions(counts.idle)} تحملها أدوار بنطاق لا يطبّقه النظام.</p>
+              <Button size="sm" variant="secondary" onClick={() => { setQuery(''); setFilter('idle'); }}>عرضها</Button>
             </div>
-          }
-          actions={
-            <Button
-              icon={Save}
-              onClick={handleSave}
-              loading={saving}
-              className="shrink-0"
-            >
-              حفظ التغييرات
-            </Button>
-          }
-        />
+          )}
 
-        {/* Scope legend */}
-        <Card padding="sm">
-          <p className="text-xs font-semibold text-slate-600 mb-3">شرح النطاقات</p>
-          <div className="flex flex-wrap gap-4 text-xs text-slate-600">
-            <span><strong className="text-sky-600">كل الفروع</strong> — الصلاحية تسري على كل الفروع. مطلوب دائماً ولا يمكن إزالته.</span>
-            <span><strong className="text-violet-600">فرع المستخدم</strong> — الصلاحية تقتصر على الفرع المُعيَّن للمستخدم.</span>
-            <span><strong className="text-amber-600">السجلات المسندة</strong> — الصلاحية تقتصر على السجلات المُسنَدة للمستخدم مباشرة.</span>
-          </div>
-        </Card>
-
-        {/* Feedback */}
-        {error && (
-          <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 rounded-xl p-4">
-            <AlertTriangle className="w-4 h-4 shrink-0" />{error}
-          </div>
-        )}
-        {success && (
-          <div className="flex items-center gap-2 text-sm text-emerald-600 bg-emerald-50 rounded-xl p-4">
-            <ShieldCheck className="w-4 h-4 shrink-0" />تم حفظ نطاقات الصلاحيات بنجاح
-          </div>
-        )}
-
-        {/* Scope column header */}
-        <div className="hidden md:flex items-center gap-2 px-5 py-2">
-          <div className="flex-1 text-xs font-semibold text-slate-400 uppercase tracking-wider">الصلاحية</div>
-          <div className="flex items-center gap-3 shrink-0 ml-2 text-xs font-bold text-slate-500">
-            {(['GLOBAL', 'BRANCH', 'ASSIGNED'] as ScopeKey[]).map(s => (
-              <span key={s} className="w-24 text-center leading-tight">{SCOPE_LABELS[s]}</span>
-            ))}
-          </div>
-        </div>
-
-        {/* Permissions grouped by module */}
-        {Object.entries(grouped).map(([module, perms]) => {
-          const modCfg = getModuleConfig(module);
-
-          return (
-            <Card key={module} padding="none" className="overflow-hidden">
-              {/* Module header */}
-              <div className="flex items-center gap-3 px-5 py-3 bg-gradient-to-l from-sky-50 via-white to-white border-b border-slate-100">
-                <span className={`w-7 h-7 rounded-lg flex items-center justify-center ${modCfg.color}`}>
-                  {modCfg.icon}
-                </span>
-                <h3 className="text-base font-bold text-slate-800">{modCfg.label}</h3>
-                <span className="text-xs text-slate-400 mr-auto">{perms.length} صلاحية</span>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3 pointer-events-none" aria-hidden />
+              <input
+                type="search"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="ابحث باسم الصلاحية أو الصفحة"
+                aria-label="ابحث عن صلاحية"
+                className="w-full border border-slate-200 bg-slate-50 focus:bg-white pr-9 pl-3 py-2 text-sm"
+              />
+            </div>
+            <div role="radiogroup" aria-label="تصفية الصلاحيات" className="flex flex-wrap gap-0.5 rounded-xl bg-slate-100 p-1 w-fit max-w-full">
+              {FILTERS.map(f => (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={filter === f.id}
+                  onClick={() => setFilter(f.id)}
+                  className={`no-pill rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${filter === f.id ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  {f.label} <span className="text-xs tabular-nums opacity-80">{counts[f.id]}</span>
+                </button>
+              ))}
+            </div>
+            {!wholeSystem && (
+              <div role="tablist" aria-label="أقسام النظام" className="flex flex-wrap gap-2">
+                {catalog.sections.map(section => {
+                  const Icon = sectionIcon(section.id);
+                  const active = section.id === currentSection?.id;
+                  return (
+                    <button
+                      key={section.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setSectionId(section.id)}
+                      className={`no-pill inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${active ? 'border-sky-500 bg-sky-500 text-white font-semibold' : 'border-slate-200 text-slate-700 hover:border-sky-300'}`}
+                    >
+                      <Icon className="w-4 h-4" aria-hidden />
+                      {section.label}
+                    </button>
+                  );
+                })}
               </div>
-
-              {/* Permission rows */}
-              <div className="divide-y divide-slate-50">
-                {perms
-                  .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
-                  .map(perm => {
-                    const scopes = normalizeAllowedScopeSet(scopeMap.get(perm.id));
-
-                    return (
-                      <div key={perm.id} className="flex items-center gap-3 px-5 py-3.5 hover:bg-slate-50/60 transition-colors">
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold text-slate-700 truncate">
-                            {getPermLabel(perm)}
-                          </p>
-                          <p className="text-xs text-slate-400">{getPermissionContextLabel(perm)}</p>
-                        </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          {(['GLOBAL', 'BRANCH', 'ASSIGNED'] as ScopeKey[]).map(scope => {
-                            const isChecked = scopes.has(scope);
-                            const isDisabled = scope === 'GLOBAL';
-                            return (
-                              <div key={scope} className="w-24 flex flex-col items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={isDisabled}
-                                  onClick={() => toggleScope(perm.id, scope)}
-                                  className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors ${
-                                    isDisabled
-                                      ? 'bg-sky-100 border-sky-300 cursor-not-allowed'
-                                      : isChecked
-                                        ? 'bg-sky-500 border-sky-500 hover:bg-sky-600 hover:border-sky-600'
-                                        : 'bg-white border-slate-300 hover:border-sky-400'
-                                  }`}
-                                  title={isDisabled ? 'النطاق العام مطلوب دائماً' : `تبديل نطاق ${SCOPE_DESCRIPTIONS[scope]}`}
-                                >
-                                  {isChecked && (
-                                    <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                                    </svg>
-                                  )}
-                                </button>
-                                <span className={`text-xs font-semibold md:hidden ${isChecked ? 'text-sky-600' : 'text-slate-300'}`}>
-                                  {SCOPE_LABELS[scope]}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            </Card>
-          );
-        })}
-
-        {permissions.length === 0 && (
-          <div className="text-center py-16 text-slate-400">
-            <Key className="w-12 h-12 mx-auto mb-3 opacity-30" />
-            <p className="text-sm">لا توجد صلاحيات متاحة</p>
+            )}
           </div>
-        )}
 
-        {/* Sticky Save */}
-        <div className="sticky bottom-4 flex justify-center pb-2">
-          <Button
-            size="lg"
-            icon={Save}
-            onClick={handleSave}
-            loading={saving}
-          >
-            حفظ التغييرات
-          </Button>
+          {pages.map(({ page, entries }) => {
+            const Icon = pageIcon(page);
+            return (
+              <section key={page.id} className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+                <header className="flex items-center gap-3 px-5 py-3 border-b border-slate-100 bg-slate-50">
+                  <Icon className="w-5 h-5 text-sky-600" aria-hidden />
+                  <h2 className="flex-1 text-base font-bold text-slate-800">{page.label}</h2>
+                  <span className="text-xs text-slate-500">{countPermissions(entries.length)}</span>
+                </header>
+                <ul className="divide-y divide-slate-100">{entries.map(row)}</ul>
+              </section>
+            );
+          })}
+          {pages.length === 0 && (
+            <p className="py-12 text-center text-sm text-slate-500">
+              {filter === 'changed' && !q ? 'لم تغيّر شيئاً بعد.' : 'لا صلاحيات مطابقة. جرّب كلمة أخرى أو اختر «الكل».'}
+            </p>
+          )}
         </div>
-
       </div>
+
+      {changed.length > 0 && (
+        <div className="shrink-0 bg-white border-t border-slate-200 px-4 lg:px-6 py-3 flex items-center gap-2 flex-wrap">
+          <p className="flex-1 min-w-[10rem] text-sm font-semibold text-slate-800">تغييرات لم تُحفظ: {changed.length}</p>
+          <Button variant="secondary" onClick={() => { setDraft(saved); setDetails(null); }}>إلغاء التغييرات</Button>
+          <Button onClick={() => { setError(''); setReviewing(true); }}>مراجعة وحفظ</Button>
+        </div>
+      )}
+
+      <Modal
+        isOpen={reviewing}
+        onClose={() => setReviewing(false)}
+        closeOnBackdrop={!saving}
+        size="lg"
+        bodyClassName="px-5 py-4"
+        title={`مراجعة ${countChanges(changed.length)}`}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setReviewing(false)} disabled={saving}>متابعة التعديل</Button>
+            <Button onClick={() => void save()} loading={saving}>حفظ التغييرات</Button>
+          </>
+        )}
+      >
+        <p className="text-sm text-slate-600">يتغيّر ما يُعرض عند منح الصلاحيات للأدوار. صلاحيات المستخدمين الحاليين لا تتأثر.</p>
+        <ul className="mt-3 divide-y divide-slate-100">
+          {changed.map(key => {
+            const added = draft[key].filter(s => !saved[key].includes(s));
+            const removed = saved[key].filter(s => !draft[key].includes(s));
+            const names = (scopes: ScopeType[]) => scopes.map(s => `«${SCOPE_LABELS[s]}»`).join(' و');
+            return (
+              <li key={key} className="py-2 text-sm text-slate-800">
+                {catalog.entries.get(key)?.officialName}
+                {added.length > 0 && <span className="block text-xs text-emerald-700">أُتيح {names(added)}</span>}
+                {removed.length > 0 && <span className="block text-xs text-amber-700">أُوقف {names(removed)}</span>}
+              </li>
+            );
+          })}
+        </ul>
+        {error && <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+      </Modal>
     </div>
   );
 }

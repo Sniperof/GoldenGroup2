@@ -75,20 +75,15 @@ test('permission migration registers both eligibility keys and only the intended
   assert.doesNotMatch(migration, /\('tech',|'supervisior'/);
 });
 
-test('both role administration surfaces explain the eligibility permissions', () => {
-  const permissionSettings = readFileSync(
-    new URL('../../web/src/pages/admin/PermissionSettings.tsx', import.meta.url),
-    'utf8',
-  );
-  const rolePermissions = readFileSync(
-    new URL('../../web/src/pages/admin/RolePermissions.tsx', import.meta.url),
+// The role page and the scopes page are both drawn from this one catalogue.
+test('role administration explains the eligibility permissions', () => {
+  const catalogue = readFileSync(
+    new URL('../../web/src/lib/permissionPages.ts', import.meta.url),
     'utf8',
   );
 
-  for (const source of [permissionSettings, rolePermissions]) {
-    assert.match(source, /employees\.direct_manager_eligible/);
-    assert.match(source, /employees\.direct_manager_branch_fallback/);
-  }
+  assert.match(catalogue, /employees\.direct_manager_eligible/);
+  assert.match(catalogue, /employees\.direct_manager_branch_fallback/);
 });
 
 test('save validation shares the scoped candidate source and describes the fallback accurately', () => {
