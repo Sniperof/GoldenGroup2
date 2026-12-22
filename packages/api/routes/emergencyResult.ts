@@ -1,3 +1,4 @@
+import { maintenanceClosers } from '../services/contractClosers.js';
 import { confirmRestoredOperation } from '../services/maintenanceDevice.js';
 import {getVisitTeamEmployeeIds} from '../policies/fieldVisitPolicy.js';
 /** DEF-045: one atomic approval per active visit attempt. */
@@ -588,6 +589,7 @@ async function getTaskMeta(taskId: number, db: Pick<PoolClient, "query"> = pool)
             ot.team_snapshot AS "teamSnapshot",
             ot.created_at AS "taskDate",
             c.name AS "clientName", c.mobile AS "clientPhone",
+            COALESCE(ot.service_branch_id, ctr.service_branch_id, ot.branch_id) AS "serviceBranchId",
             ctr.contract_number AS "contractRef"
        FROM open_tasks ot
        LEFT JOIN clients c ON c.id = ot.client_id
@@ -738,6 +740,7 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
       WHERE vt.source_open_task_id=$1 AND e.payload->'detail'->>'version'='1'
       ORDER BY r.created_at,r.id`,[taskId]);
     res.json({
+      employeeClosers: await maintenanceClosers(pool, Number(meta.serviceBranchId)),
       attempts:attempts.map(a=>({visitTaskId:a.visitTaskId,visitId:a.visitId,decision:a.decision,
         ...a.detail,preState:a.detail.operational?null:historicalReading(a.pre),postState:a.detail.operational?null:historicalReading(a.post)})),
       taskId,
@@ -852,6 +855,12 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     const meta=await getTaskMeta(taskId,db);
     const isNewPath = (meta?.problemServiceRequestId ?? meta?.sourceServiceRequestId) != null;
     if(!meta) throw new ResultValidationError('المهمة غير موجودة');
+    const selectedCloser = draft?.costs?.closingEmployeeId;
+    if (!Number.isInteger(selectedCloser) || selectedCloser <= 0 || selectedCloser > 2147483647) {
+      throw new ResultValidationError('يجب اختيار موظف التسكير قبل اعتماد النتيجة');
+    }
+    const eligible = await maintenanceClosers(db, Number(meta.serviceBranchId), selectedCloser);
+    if (!eligible.length) throw new ResultValidationError('موظف التسكير غير مؤهل لفرع الخدمة');
     await ensureMaintenanceSnapshot(db,attemptOf(req));
     const {editableParts,entries,installments,pCost,operational}=validateAttempt(draft);
     const links:any[]=[];
@@ -925,6 +934,10 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     const newProblemsCreated: Array<{ id: number; status: string }> = [];
     const problemsUpdated: Array<{ id: number; from: string; to: string }> = [];
 
+    const temporaryProblemIds = new Map<number, number>();
+    if (!isNewPath && (newProblems?.length || problemsStatusUpdates?.length)) {
+      throw new ResultValidationError('لا توجد لائحة أعطال مرتبطة بهذه المهمة');
+    }
     if (isNewPath) {
       // 1. Add field-discovery problems first so their IDs can be referenced
       //    by later status updates if the frontend bundles them.
@@ -933,6 +946,10 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
           if (Number(np?.installedDeviceId) !== Number(meta.installedDeviceId) || !np?.installedDeviceId || !np?.problemTypeId) {
 
             throw new ResultValidationError('newProblems entry missing installedDeviceId or problemTypeId');
+          }
+          const temporaryId = np.temporaryId;
+          if (temporaryId != null && (!Number.isSafeInteger(temporaryId) || temporaryId >= 0 || temporaryProblemIds.has(temporaryId))) {
+            throw new ResultValidationError('معرّف عطل المسودة غير صالح أو مكرر');
           }
           const result = await addProblem(
             {
@@ -951,6 +968,7 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
 
             throw new ResultValidationError(result.code);
           }
+          if (temporaryId != null) temporaryProblemIds.set(temporaryId, Number(result.data.id));
           newProblemsCreated.push({ id: result.data.id, status: result.data.status });
           // Stamp the new problem onto this open_task so it shows up in queries.
           await db.query(
@@ -969,11 +987,14 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
 
             throw new ResultValidationError('problemsStatusUpdates entry missing problemId or status');
           }
+          if (!Number.isSafeInteger(u.problemId)) throw new ResultValidationError('معرّف العطل غير صالح');
+          const problemId = u.problemId < 0 ? temporaryProblemIds.get(u.problemId) : u.problemId;
+          if (!problemId) throw new ResultValidationError('عطل المسودة غير موجود');
           // Sanity-check: the problem must belong to this open_task.
           const { rows: own } = await db.query<{ open_task_id: number | null }>(
             `SELECT open_task_id FROM service_request_problems
               WHERE id = $1 AND deleted_at IS NULL`,
-            [Number(u.problemId)],
+            [problemId],
           );
           if (own.length === 0) {
 
@@ -985,7 +1006,7 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
           }
           const result = await changeProblemStatus(
             {
-              problemId: Number(u.problemId),
+              problemId: problemId,
               toStatus: u.status,
               actorUserId: recordedBy ?? 0,
               actorRole: 'operator',
@@ -1002,7 +1023,7 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
 
             throw new ResultValidationError(result.code);
           }
-          problemsUpdated.push({ id: Number(u.problemId), from: result.data.from, to: result.data.to });
+          problemsUpdated.push({ id: problemId, from: result.data.from, to: result.data.to });
         }
       }
     }
@@ -1103,7 +1124,6 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
       pay1Currency, pay1Amount, pay1ExchangeRate,
       pay2Currency, pay2Amount, pay2ExchangeRate,
       closingNote,
-      closingEmployeeId,
       coveredPeriodicTaskId,
       directWorkshopRetrieval,
     } = draft.costs ?? {};
@@ -1190,7 +1210,7 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
         pay1Currency ?? null, pay1Amount ? Number(pay1Amount) : null, pay1ExchangeRate ? Number(pay1ExchangeRate) : null,
         pay2Currency ?? null, pay2Amount ? Number(pay2Amount) : null, pay2ExchangeRate ? Number(pay2ExchangeRate) : null,
         closingNote ?? null,
-        closingEmployeeId ? Number(closingEmployeeId) : null,
+        selectedCloser,
       ];
 
       let costsId = meta.costsId;

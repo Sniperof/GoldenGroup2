@@ -9,12 +9,8 @@
 //   - Lists the problems linked to this open_task.
 //   - Lets the technician change status (resolved / deferred /
 //     unresolvable_field) with repaired_by + visit_task_id fields.
-//   - "Add discovered problem" → POST /service-requests/:srid/problems
-//     with addedDuringPhase='field_discovery' then stamps open_task_id
-//     via the hybrid /:taskId/actions endpoint (handled server-side).
-//
-// Saves are immediate per-action (matches ProblemsList.tsx UX in the
-// detail page). The wizard's own Save (action meta) stays unchanged.
+//   - Discovered problems and their status updates are kept in the attempt draft.
+//     Approval persists them atomically.
 // ============================================================
 import { labelOf } from '@golden-crm/shared';
 import { DERIVED_LABELS } from './result-phases/CostsForm';
@@ -168,11 +164,6 @@ export default function EmergencyProblemsSection({
     setBusy(true);
     setError(null);
     try {
-      // POST through service_requests (writes to service_request_problems
-      // with phase=field_discovery). The endpoint will stamp open_task_id
-      // automatically since the request is linked.
-      // Pass openTaskId so the backend stamps it immediately
-      // (Phase 6c.1 — added to /service-requests/:id/problems route).
       setShowAdd(false);
       setNewTypeId('');
       setNewDetails('');
@@ -367,7 +358,7 @@ export default function EmergencyProblemsSection({
                       <div className="flex-1 min-w-0">
                         {/* Title row */}
                         <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                          <span className="text-xs font-mono text-slate-400">#{p.id}</span>
+                          <span className="text-xs font-mono text-slate-400">{p.id < 0 ? 'مسودة' : `#${p.id}`}</span>
                           <span className="text-sm font-bold text-slate-800">{typeLabel}</span>
                           <span className={`text-xs font-bold rounded-full border px-2 py-0.5 ${STATUS_COLORS[p.status]}`}>
                             {STATUS_LABELS[p.status]}
@@ -415,7 +406,7 @@ export default function EmergencyProblemsSection({
                         <div className="flex flex-col gap-1 items-stretch shrink-0">
                           {(p.status === 'reported' || p.status === 'confirmed' || p.status === 'deferred') && (
                             <Button size="sm" icon={CheckCircle2} disabled={busy} onClick={() => startResolve(p.id)} className="bg-emerald-600 hover:bg-emerald-700">
-                              حُلَّ
+                              تسجيل الإصلاح
                             </Button>
                           )}
                           {(p.status === 'reported' || p.status === 'confirmed') && (
@@ -575,7 +566,7 @@ function ProblemsTable(props: ProblemsTableProps) {
             return (
               <FragmentRow key={p.id}>
                 <tr className={`text-sm text-slate-700 ${isResolved ? 'bg-emerald-50/30' : ''}`}>
-                  <td className="px-3 py-2 border-b border-slate-100 font-mono text-xs text-slate-400">#{p.id}</td>
+                  <td className="px-3 py-2 border-b border-slate-100 font-mono text-xs text-slate-400">{p.id < 0 ? 'مسودة' : `#${p.id}`}</td>
                   <td className="px-3 py-2 border-b border-slate-100">
                     <div className="font-bold text-slate-800">{typeLabel}</div>
                     {p.details && <div className="text-xs text-slate-500 line-clamp-1">{p.details}</div>}
@@ -598,7 +589,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                       <div className="flex gap-1 justify-center flex-wrap">
                         {(p.status === 'reported' || p.status === 'confirmed' || p.status === 'deferred') && (
                           <Button size="sm" onClick={() => startResolve(p.id)} disabled={busy} className="bg-emerald-600 hover:bg-emerald-700 px-2 text-xs h-7">
-                            حُلَّ
+                            تسجيل الإصلاح
                           </Button>
                         )}
                         {(p.status === 'reported' || p.status === 'confirmed') && (
@@ -619,7 +610,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                 {isEditingResolve && (
                   <tr><td colSpan={6} className="p-3 bg-emerald-50/40 border-b border-emerald-200">
                     <div className="space-y-2">
-                      <div className="text-xs font-bold text-emerald-700">تَسجيل حلّ العطل #{p.id}</div>
+                      <div className="text-xs font-bold text-emerald-700">تَسجيل حلّ العطل {p.id < 0 ? 'مسودة' : `#${p.id}`}</div>
                       <div className="flex gap-2 flex-wrap">
                         <Select
                           value={resolveRepairedBy}
@@ -650,7 +641,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                   <tr><td colSpan={6} className="p-3 bg-amber-50/40 border-b border-amber-200">
                     <div className="space-y-2">
                       <div className="text-xs font-bold text-amber-700">
-                        {deferring!.to === 'deferred' ? 'سَبب التَأجيل' : 'سَبب عَدم القَابلية ميدانياً'} للعطل #{p.id}
+                        {deferring!.to === 'deferred' ? 'سَبب التَأجيل' : 'سَبب عَدم القَابلية ميدانياً'} للعطل {p.id < 0 ? 'مسودة' : `#${p.id}`}
                       </div>
                       <Select
                         value={deferReason}

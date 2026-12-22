@@ -1,3 +1,4 @@
+import { summarizeMaintenanceProblems } from '@golden-crm/shared';
 import { useEffect, useState, useMemo } from 'react';
 import { CheckCircle2, ChevronRight, Loader2 } from '../ui/icons';
 import { api, type EmergencyResultContext, type ResultReasonInput } from '../../lib/api';
@@ -197,10 +198,27 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
               readOnly={readOnly}
               onChanged={(change:any)=>{
                 if(change.problemId) draft.actions.problemsStatusUpdates.push(change);
-                else draft.actions.newProblems.push(change);
-                setResult((r:any)=>({...r, problems:change.problemId
-                  ? r.problems.map((p:any)=>Number(p.id)===Number(change.problemId)?{...p,...change}:p)
-                  : r.problems,derivedOutcome:null}));
+                else {
+                  const temporaryId = -(draft.actions.newProblems.length + 1);
+                  change = { ...change, temporaryId };
+                  draft.actions.newProblems.push(change);
+                }
+                setResult((r:any)=>{
+                  const problems = change.problemId
+                    ? r.problems.map((p:any)=>Number(p.id)===change.problemId
+                      ? {...p,...change,noResolveReason:change.reason ?? null,
+                          repairedByEmployeeName: change.repairedByEmployeeId
+                            ? r.fieldCrew?.members.find((m:any)=>m.id===change.repairedByEmployeeId)?.name
+                            : p.repairedByEmployeeName}
+                      : p)
+                    : [...(r.problems ?? []),{
+                        id:change.temporaryId, installedDeviceId:change.installedDeviceId,
+                        problemTypeId:change.problemTypeId,details:change.details,
+                        status:'reported',addedDuringPhase:'field_discovery',
+                        repairedByEmployeeId:null,resolutionNotes:null,noResolveReason:null
+                      }];
+                  return {...r,problems,derivedOutcome:summarizeMaintenanceProblems(problems)};
+                });
               }}
             />
           )}
@@ -235,6 +253,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
         <CostsForm
           taskId={taskId}
           resultContext={resultContext}
+          employeeClosers={result.employeeClosers ?? []}
           initialData={phases.costs}
           maintenanceKind={maintenanceKind}
           readOnly={readOnly}

@@ -55,6 +55,7 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 // ── Component ─────────────────────────────────────────────────────────────────
 
 interface Props {
+  employeeClosers: { id: number; name: string }[];
   taskId: number;
   resultContext: EmergencyResultContext | null;
   initialData?: any;
@@ -127,6 +128,7 @@ export default function CostsForm({
   taskId,
   resultContext,
   initialData,
+  employeeClosers,
   readOnly = false,
   onSaved,
   onBack,
@@ -178,6 +180,7 @@ export default function CostsForm({
   // ── Installments ──────────────────────────────────────────────────────────
   const [installments, setInstallments]         = useState<Installment[]>([]);
   const [installmentsConfirmed, setInstallmentsConfirmed] = useState(false);
+  const [confirmedDraft, setConfirmedDraft] = useState<string | null>(null);
   // USD link (migr 495): central rate of the day — USD cash is priced at it and
   // the deferred schedule is fixed in USD when confirmed.
   const { rate: usdRate, usdLinkEnabled } = useCurrentUsdRate();
@@ -185,7 +188,6 @@ export default function CostsForm({
 
   // ── Employee ───────────────────────────────────────────────────────────────
   const [closingEmployeeId, setClosingEmployeeId] = useState(initialData?.closingEmployeeId ? String(initialData.closingEmployeeId) : '');
-  const [employees, setEmployees]                 = useState<any[]>([]);
   const [invoiceNotes, setInvoiceNotes]           = useState(initialData?.invoiceNotes ?? '');
 
   const [saving, setSaving] = useState(false);
@@ -212,7 +214,6 @@ export default function CostsForm({
           : s;
       }, 0)))
       .catch(() => {});
-    api.employees.list().then(setEmployees).catch(() => {});
     if (initialData) {
       api.emergencyResult.getPaymentEntries(taskId)
         .then(entries => { if (entries.length) setPaymentEntries(entries.map((e: any) => ({ ...e, _key: String(e.id), amountValue: String(e.amountValue ?? ''), exchangeRate: String(e.exchangeRate ?? ''), transferCompanyId: e.transferCompanyId ? String(e.transferCompanyId) : '' }))); })
@@ -282,14 +283,19 @@ export default function CostsForm({
       : 0;
   const installableAmount = grandTotal - (paymentType === 'installment' ? totalFirstPaymentSyp : 0);
 
-  // ── Shared save logic (quiet = no onSaved trigger) ────────────────────────
+  const confirmationContext = JSON.stringify([paymentType, grandTotal, totalFirstPaymentSyp, usdLinkEnabled, usdLinkEnabled ? usdRate : null]);
+  const needsDraftConfirmation = paymentType === 'installment' && installableAmount > 0 && !installmentsConfirmed;
+  const draftConfirmed = confirmedDraft === confirmationContext;
+  useEffect(() => { setConfirmedDraft(null); }, [confirmationContext]);
+
+  // ── Shared save logic ────────────────────────
   const [refuseRemainder,setRefuse]=useState(false);
   const [laterDate,setLaterDate]=useState('');
   const [singleDue,setSingleDue]=useState(false);
   const remaining=Math.max(0,grandTotal-totalFirstPaymentSyp);
   const defer=paymentType==='cash'&&remaining>0&&singleDue;
   const follows=['needs_followup','unresolved','partially_performed','not_performed'].includes(finalDecision);
-  const saveCostsAndEntries = async (rows:Installment[]=installments) => {
+  const saveCostsAndEntries = async () => {
     if (!resultContext) {
       throw new Error('يجب فتح نتيجة الصيانة من داخل الزيارة المرتبطة');
     }
@@ -321,12 +327,17 @@ export default function CostsForm({
       } : null,
     };
     const entries = paymentType==='installment'&&!hasFirstPayment?[]:paymentEntries.filter(e=>e.method&&Number(e.amountValue)>0);
-    await api.emergencyResult.approve(taskId,{...resultContext.draft,costs,entries,installments:defer?[{amountSyp:remaining,dueDate:laterDate}]:paymentType==='installment'?rows:[]},resultContext);
+    await api.emergencyResult.approve(taskId,{...resultContext.draft,costs,entries,installments:defer?[{amountSyp:remaining,dueDate:laterDate}]:paymentType==='installment'&&(installmentsConfirmed||needsDraftConfirmation)?installments:[]},resultContext);
   };
 
   // ── Save (with onSaved trigger) ───────────────────────────────────────────
   const handleSave = async () => {
+    if (!employeeClosers.some(e => String(e.id) === closingEmployeeId)) {
+      setError('يجب اختيار موظف التسكير قبل اعتماد النتيجة');
+      return;
+    }
     if (!finalDecision) { setError('يجب تحديد القرار النهائي'); return; }
+    if (needsDraftConfirmation && !draftConfirmed) { setError('يجب تأكيد جدول الأقساط قبل اعتماد النتيجة'); return; }
     if (requiresDecisionReason && !decisionReasonId) { setError('يجب تحديد سبب القرار'); return; }
     if (retrieveToWorkshop && !waterDisconnected && !electricityDisconnected && !accessoriesRemoved) {
       setError('يجب توثيق إجراء فك واحد على الأقل قبل سحب الجهاز إلى الورشة'); return;
@@ -343,17 +354,17 @@ export default function CostsForm({
     finally { setSaving(false); }
   };
 
-  const handleSaveInstallments = async (rows: Installment[], count: number) => {
+  const handleSaveInstallments = async (rows: Installment[]) => {
     if (!resultContext) throw new Error('يجب فتح نتيجة الصيانة من داخل الزيارة المرتبطة');
     setInstallments(rows);
+    setConfirmedDraft(null);
   };
 
   const handleConfirmInstallments = async (rows: Installment[]) => {
     if (!resultContext) throw new Error('يجب فتح نتيجة الصيانة من داخل الزيارة المرتبطة');
-    if (!finalDecision) throw new Error('يجب تحديد القرار النهائي أولاً');
-    await saveCostsAndEntries(rows);
-    setSaved(true);
-    onSaved();
+    setInstallments(rows);
+    setConfirmedDraft(confirmationContext);
+    setError('');
   };
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -718,6 +729,8 @@ export default function CostsForm({
                     usdLinkEnabled={usdLinkEnabled}
                     onSave={handleSaveInstallments}
                     onConfirm={handleConfirmInstallments}
+                    draftConfirmed={draftConfirmed}
+                    onDraftChange={() => setConfirmedDraft(null)}
                     disabled={readOnly}
                   />
                 </div>
@@ -730,7 +743,7 @@ export default function CostsForm({
         <div className="space-y-1">
           <label className="block text-xs font-bold text-slate-600">
             موظف التسكير
-            <span className="font-normal text-slate-400 mr-1 text-xs">(الموظف الذي استلم الدفعة وأغلق المهمة)</span>
+            <span className="font-normal text-slate-400 mr-1 text-xs">{!readOnly && '(مطلوب عند الاعتماد)'}</span>
           </label>
           <Select
             value={closingEmployeeId}
@@ -739,7 +752,9 @@ export default function CostsForm({
             placeholder="— اختر الموظف —"
             ariaLabel="موظف التسكير"
             className="w-full"
-            options={employees.map(e => ({ value: String(e.id), label: e.name }))}
+            options={readOnly && initialData?.closingEmployeeId
+              ? [{ value: String(initialData.closingEmployeeId), label: initialData.closingEmployeeName ?? '—' }]
+              : employeeClosers.map(e => ({ value: String(e.id), label: e.name }))}
           />
         </div>
 
@@ -756,6 +771,9 @@ export default function CostsForm({
           </div>
         )}
 
+        {!readOnly && needsDraftConfirmation && !draftConfirmed && (
+          <p className="text-xs text-slate-600">أكّد جدول الأقساط أولاً لتتمكّن من اعتماد النتيجة.</p>
+        )}
         {!readOnly && (
           <div className="flex gap-2 pt-1">
             {onBack && (
@@ -765,7 +783,7 @@ export default function CostsForm({
               </button>
             )}
             <button type="button" onClick={handleSave}
-              disabled={saving || !finalDecision || (requiresDecisionReason && !decisionReasonId) || (follows && !refuseRemainder && !followUpExpectedDate)}
+              disabled={saving || !finalDecision || (needsDraftConfirmation && !draftConfirmed) || (requiresDecisionReason && !decisionReasonId) || (follows && !refuseRemainder && !followUpExpectedDate)}
               className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-500 disabled:opacity-60 shadow-sm">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               {saving ? 'جاري الحفظ...' : follows&&!refuseRemainder ? 'اعتماد ومتابعة' : 'اعتماد النتيجة'}
