@@ -6,6 +6,7 @@ import {
   HrUser,
   Permission,
   RolePermissionGrant,
+  ScopeType,
   RoleJobTask,
   Role,
   SetPrimaryUserBranchInput,
@@ -49,6 +50,13 @@ type MutationProcedure<TInput, TOutput> = {
   mutate(input: TInput): Promise<TOutput>;
 };
 
+export interface PermissionScopeUsage {
+  key: string;
+  scope: ScopeType;
+  roleId: number;
+  roleName: string;
+}
+
 export interface AppRouterContract {
   roles: {
     list: QueryProcedure<void, Role[]>;
@@ -61,6 +69,7 @@ export interface AppRouterContract {
     getRoleJobTasks: QueryProcedure<{ roleId: number }, RoleJobTask[]>;
     setRoleJobTasks: MutationProcedure<SetRoleJobTasksInput, RoleJobTask[]>;
     allPermissions: QueryProcedure<void, Permission[]>;
+    permissionScopeUsage: QueryProcedure<void, PermissionScopeUsage[]>;
     getRoleUsers: QueryProcedure<{ roleId: number }, RoleUser[]>;
     hrUsersList: QueryProcedure<void, HrUser[]>;
     createHrUser: MutationProcedure<CreateHrUserInput, HrUser>;

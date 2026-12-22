@@ -1337,6 +1337,9 @@
 |---|---|
 | صفحة | [web/src/pages/admin/PermissionSettings.tsx](../../../packages/web/src/pages/admin/PermissionSettings.tsx) |
 | صفحة | [web/src/pages/admin/RolePermissions.tsx](../../../packages/web/src/pages/admin/RolePermissions.tsx) |
+| مكوّنات | [web/src/pages/admin/rolePermissions/](../../../packages/web/src/pages/admin/rolePermissions/) |
+| كتالوج الصلاحيات حسب الصفحات | [web/src/lib/permissionPages.ts](../../../packages/web/src/lib/permissionPages.ts) |
+| النطاقات التي يطبّقها الخادم فعلاً لكل صلاحية | [shared/permissionScopeSupport.ts](../../../packages/shared/permissionScopeSupport.ts) |
 | صفحة | [web/src/pages/admin/Roles.tsx](../../../packages/web/src/pages/admin/Roles.tsx) |
 | صفحة | [web/src/pages/admin/Users.tsx](../../../packages/web/src/pages/admin/Users.tsx) |
 | حالة (store/hook) | [web/src/hooks/useRoleStore.ts](../../../packages/web/src/hooks/useRoleStore.ts) |

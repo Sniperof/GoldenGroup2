@@ -9,6 +9,7 @@ import {
   listPermissionCatalog,
   listRolePermissionGrants,
   replaceRolePermissionGrants,
+  listPermissionScopeUsage,
   RolePermissionServiceError,
 } from '../../services/rolePermissionService.js';
 import {
@@ -358,6 +359,9 @@ export const rolesRouter = router({
       const permissions = await listPermissionCatalog();
       return permissions.map(permission => toPermission(permission as unknown as Record<string, unknown>));
     }),
+
+  permissionScopeUsage: withPermission('admin.roles.view')
+    .query(() => listPermissionScopeUsage()),
 
   // ── HR Users ──────────────────────────────────────────────────────────────
 
