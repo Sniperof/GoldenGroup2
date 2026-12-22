@@ -78,21 +78,32 @@ export async function upsertUserBranchAssignment(input: {
     await client.query('BEGIN');
 
     await ensureUserExists(client, input.userId);
-    await assertAccountBranchIsManual(client, input.userId);
     await ensureBranchExists(client, input.branchId);
 
     const status = normalizeStatus(input.status);
+    const home = await getEmployeeHomeBranch(client, input.userId);
+    if (home.linked) {
+      assertLinkedChangeAllowed(home.branchId, input.branchId, {
+        removes: status === 'inactive',
+        makesPrimary: input.isPrimary === true,
+      });
+      // The employee's branch is active and primary before any extra is added,
+      // so an extra branch can never end up primary.
+      await applyHomeBranchAssignmentTx(client, input.userId, home.branchId!);
+    }
     const hasActivePrimary = await userHasActivePrimary(client, input.userId);
     const shouldBecomePrimary = status === 'active' && (input.isPrimary === true || !hasActivePrimary);
 
+    // Never written as primary here: two primaries at once break the unique
+    // index, so reconcilePrimaryBranch moves the flag.
     await client.query(
       `INSERT INTO user_branch_assignments (user_id, branch_id, is_primary, status)
-       VALUES ($1, $2, $3, $4)
+       VALUES ($1, $2, FALSE, $3)
        ON CONFLICT (user_id, branch_id) DO UPDATE
-         SET is_primary = EXCLUDED.is_primary,
+         SET is_primary = user_branch_assignments.is_primary AND EXCLUDED.status = 'active',
              status = EXCLUDED.status,
              updated_at = NOW()`,
-      [input.userId, input.branchId, shouldBecomePrimary, status],
+      [input.userId, input.branchId, status],
     );
 
     await reconcilePrimaryBranch(client, input.userId, shouldBecomePrimary ? input.branchId : null);
@@ -116,7 +127,8 @@ export async function deactivateUserBranchAssignment(input: {
     await client.query('BEGIN');
 
     await ensureUserExists(client, input.userId);
-    await assertAccountBranchIsManual(client, input.userId);
+    const home = await getEmployeeHomeBranch(client, input.userId);
+    if (home.linked) assertLinkedChangeAllowed(home.branchId, input.branchId, { removes: true });
     const existing = await getAssignmentForUpdate(client, input.userId, input.branchId);
     if (!existing) {
       throw new UserBranchAssignmentError('ASSIGNMENT_NOT_FOUND', 'إسناد الفرع غير موجود لهذا المستخدم');
@@ -153,7 +165,8 @@ export async function setPrimaryUserBranchAssignment(input: {
     await client.query('BEGIN');
 
     await ensureUserExists(client, input.userId);
-    await assertAccountBranchIsManual(client, input.userId);
+    const home = await getEmployeeHomeBranch(client, input.userId);
+    if (home.linked) assertLinkedChangeAllowed(home.branchId, input.branchId, { makesPrimary: true });
     const assignment = await getAssignmentForUpdate(client, input.userId, input.branchId);
     if (!assignment) {
       throw new UserBranchAssignmentError('ASSIGNMENT_NOT_FOUND', 'إسناد الفرع غير موجود لهذا المستخدم');
@@ -183,13 +196,11 @@ type Queryable = {
 
 /**
  * Force the user's active branch assignments to be EXACTLY `branchId` (deactivate
- * every other active branch, then activate this one as primary). This is the
- * system path used when the employee record is the single source of truth for the
- * account's branch (account link + branch transfer). It deliberately does NOT go
- * through `assertAccountBranchIsManual`, unlike the manual admin mutations.
+ * every other active branch, then activate this one as primary). Used by the
+ * employee transfer: moving someone also ends their extra branches.
  *
- * `applyExclusiveBranchAssignmentTx` runs inside a caller-supplied transaction so
- * an employee transfer can move the record and reset the account atomically.
+ * Runs inside a caller-supplied transaction so the transfer can move the record
+ * and reset the account atomically.
  */
 export async function applyExclusiveBranchAssignmentTx(
   client: Queryable,
@@ -222,7 +233,43 @@ export async function applyExclusiveBranchAssignmentTx(
   await reconcilePrimaryBranch(client, userId, branchId);
 }
 
-export async function setExclusiveBranchAssignment(input: {
+/**
+ * Make the employee record's branch the account's active primary one, keeping
+ * the extra branches. A different primary is a leftover of the record's former
+ * branch, not an extra someone granted, so it is deactivated.
+ */
+export async function applyHomeBranchAssignmentTx(
+  client: Queryable,
+  userId: number,
+  branchId: number,
+): Promise<void> {
+  await ensureBranchExists(client, branchId);
+
+  await client.query(
+    `UPDATE user_branch_assignments
+        SET status = 'inactive',
+            is_primary = FALSE,
+            updated_at = NOW()
+      WHERE user_id = $1
+        AND branch_id <> $2
+        AND is_primary = TRUE`,
+    [userId, branchId],
+  );
+
+  await client.query(
+    `INSERT INTO user_branch_assignments (user_id, branch_id, is_primary, status)
+     VALUES ($1, $2, TRUE, 'active')
+     ON CONFLICT (user_id, branch_id) DO UPDATE
+       SET is_primary = TRUE,
+           status = 'active',
+           updated_at = NOW()`,
+    [userId, branchId],
+  );
+
+  await reconcilePrimaryBranch(client, userId, branchId);
+}
+
+export async function setHomeBranchAssignment(input: {
   userId: number;
   branchId: number;
 }): Promise<UserBranchAssignmentRecord[]> {
@@ -230,7 +277,7 @@ export async function setExclusiveBranchAssignment(input: {
   try {
     await client.query('BEGIN');
     await ensureUserExists(client, input.userId);
-    await applyExclusiveBranchAssignmentTx(client, input.userId, input.branchId);
+    await applyHomeBranchAssignmentTx(client, input.userId, input.branchId);
     await client.query('COMMIT');
     return listUserBranchAssignments(input.userId);
   } catch (error) {
@@ -255,18 +302,59 @@ async function ensureBranchExists(client: Queryable, branchId: number): Promise<
   }
 }
 
+/** Active branches of the accounts besides the ones named, by name. */
+export async function listExtraBranchNames(
+  client: Queryable,
+  userIds: number[],
+  exceptBranchIds: Array<number | null>,
+): Promise<string[]> {
+  const { rows } = await client.query(
+    `SELECT DISTINCT b.name
+       FROM user_branch_assignments uba
+       JOIN branches b ON b.id = uba.branch_id
+      WHERE uba.user_id = ANY($1::int[])
+        AND uba.status = 'active'
+        AND uba.branch_id <> ALL($2::int[])
+      ORDER BY b.name`,
+    [userIds, exceptBranchIds.filter(id => id != null)],
+  );
+  return rows.map(row => String(row.name));
+}
+
+async function getEmployeeHomeBranch(
+  client: Queryable,
+  userId: number,
+): Promise<{ linked: boolean; branchId: number | null }> {
+  const { rows } = await client.query(
+    `SELECT u.employee_id AS "employeeId", e.branch_id AS "branchId"
+       FROM hr_users u
+       LEFT JOIN employees e ON e.id = u.employee_id
+      WHERE u.id = $1`,
+    [userId],
+  );
+  return {
+    linked: rows[0]?.employeeId != null,
+    branchId: rows[0]?.branchId == null ? null : Number(rows[0].branchId),
+  };
+}
+
 /**
- * Manual branch-assignment mutations are forbidden for accounts linked to an
- * employee record: those accounts derive their (single) branch from the employee
- * record, which is the source of truth. Branch changes for them go through the
- * employee transfer flow instead.
+ * An account linked to an employee takes its primary branch from the employee
+ * record: only the transfer moves it. Extra branches are added and removed by
+ * hand around it.
  */
-async function assertAccountBranchIsManual(client: Queryable, userId: number): Promise<void> {
-  const { rows } = await client.query('SELECT employee_id FROM hr_users WHERE id = $1', [userId]);
-  if (rows[0]?.employee_id != null) {
+export function assertLinkedChangeAllowed(
+  homeBranchId: number | null,
+  branchId: number,
+  change: { removes?: boolean; makesPrimary?: boolean },
+): void {
+  if (homeBranchId == null) {
+    throw new UserBranchAssignmentError('MANAGED_BY_EMPLOYEE', 'حدّد فرع الموظف في سجله قبل إضافة فروع أخرى');
+  }
+  if ((change.removes && branchId === homeBranchId) || (change.makesPrimary && branchId !== homeBranchId)) {
     throw new UserBranchAssignmentError(
       'MANAGED_BY_EMPLOYEE',
-      'فروع هذا الحساب تُدار من سجل الموظف ولا يمكن تعديلها يدويًا',
+      'الفرع الأساسي يتبع سجل الموظف، ويتغيّر بإجراء «نقل إلى فرع آخر» فقط',
     );
   }
 }

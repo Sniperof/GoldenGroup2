@@ -1,3 +1,4 @@
+import { branchMembership, worksInBranch } from '../lib/worksInBranch';
 import { alertDialog } from '../lib/dialogs';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -48,6 +49,7 @@ interface HrUserOption {
     id: number;
     name: string;
     branchId?: number | null;
+    branchIds?: number[];
     role_display_name?: string | null;
 }
 
@@ -243,7 +245,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                 setHrUsers((rows ?? []).map((u: any) => ({
                     id: u.id,
                     name: u.name,
-                    branchId: u.branch_id ?? u.branchId ?? null,
+                    ...branchMembership(u),
                     role_display_name: u.role_display_name ?? null,
                 }))));
         } else {
@@ -695,7 +697,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
     const assignableHrUsers = useMemo(() => {
         if (!canChooseAssignedOwner) return [];
         if (effectiveBranchId == null) return hrUsers;
-        return hrUsers.filter(user => user.branchId == null || user.branchId === Number(effectiveBranchId));
+        return hrUsers.filter(user => worksInBranch(user, Number(effectiveBranchId)));
     }, [canChooseAssignedOwner, effectiveBranchId, hrUsers]);
 
     // -- fromCandidate locking helpers --

@@ -1,3 +1,4 @@
+import { branchMembership, worksInBranch } from '../../lib/worksInBranch';
 import React, { useState, useEffect, useRef } from 'react';
 import { Save, PlusCircle, Building2, User, Handshake, Search, CheckCircle, AlertCircle } from '../ui/icons';
 import { ReferralType, ReferralOriginChannel, Client } from '../../lib/types';
@@ -26,6 +27,7 @@ interface HrUserOption {
     id: number;
     name: string;
     branchId?: number | null;
+    branchIds?: number[];
     roleDisplayName?: string | null;
 }
 
@@ -111,7 +113,7 @@ export default function CreateReferralSheetModal({ isOpen, onClose, onSheetCreat
                 setHrUsers((rows as any[]).map(u => ({
                     id: u.id,
                     name: u.name,
-                    branchId: u.branch_id ?? u.branchId ?? null,
+                    ...branchMembership(u),
                     roleDisplayName: u.role_display_name ?? u.roleDisplayName ?? null,
                 })));
             })
@@ -173,7 +175,7 @@ export default function CreateReferralSheetModal({ isOpen, onClose, onSheetCreat
     const assignableHrUsers = React.useMemo(() => {
         if (!canChooseAssignedOwner) return [];
         if (selectedBranchId === '') return hrUsers;
-        return hrUsers.filter(user => user.branchId == null || user.branchId === Number(selectedBranchId));
+        return hrUsers.filter(user => worksInBranch(user, Number(selectedBranchId)));
     }, [canChooseAssignedOwner, hrUsers, selectedBranchId]);
 
     useEffect(() => {

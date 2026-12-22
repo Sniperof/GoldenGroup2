@@ -18,7 +18,7 @@ import {
   RoleManagementError,
 } from '../services/roleManagementService.js';
 import { authorize, defaultWriteBranchId } from '../services/authorizationService.js';
-import { eligibleHrUserWithPermissionCondition } from '../services/assigneeEligibility.js';
+import { branchIdsColumn, eligibleHrUserWithPermissionCondition, worksInBranchCondition } from '../services/assigneeEligibility.js';
 import { eligiblePersonalOwnerCondition } from '../services/customerOwnership.js';
 
 const router = Router();
@@ -853,12 +853,12 @@ router.get('/hr-users/assignable', requirePermission('clients.assignment.manage'
     }
     if (view.branchIds != null) {
       params.push(view.branchIds);
-      conditions.push(`u.branch_id = ANY($${params.length}::int[])`);
+      conditions.push(worksInBranchCondition('u', `= ANY($${params.length}::int[])`));
     }
 
     const where = `WHERE ${conditions.join(' AND ')}`;
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.branch_id,
+      `SELECT u.id, u.name, u.branch_id, ${branchIdsColumn('u')},
               r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id
@@ -889,12 +889,12 @@ router.get('/hr-users/name-list-assignable', requirePermission('candidates.name_
     if (branchFilter === 'DENY') return res.json([]);
     if (branchFilter != null) {
       params.push(branchFilter);
-      conditions.push(`u.branch_id = $${params.length}`);
+      conditions.push(worksInBranchCondition('u', `= $${params.length}`));
     }
 
     const where = `WHERE ${conditions.join(' AND ')}`;
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.branch_id,
+      `SELECT u.id, u.name, u.branch_id, ${branchIdsColumn('u')},
               r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id
@@ -928,12 +928,12 @@ router.get('/hr-users/candidate-assignable', requirePermission('candidates.assig
     if (branchFilter === 'DENY') return res.json([]);
     if (branchFilter != null) {
       params.push(branchFilter);
-      conditions.push(`u.branch_id = $${params.length}`);
+      conditions.push(worksInBranchCondition('u', `= $${params.length}`));
     }
 
     const where = `WHERE ${conditions.join(' AND ')}`;
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.branch_id,
+      `SELECT u.id, u.name, u.branch_id, ${branchIdsColumn('u')},
               r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id
@@ -1005,7 +1005,7 @@ router.get('/hr-users', requirePermission('admin.users.view_list'), async (req, 
     }
     if (view.branchIds != null) {
       params.push(view.branchIds);
-      conditions.push(`u.branch_id = ANY($${params.length}::int[])`);
+      conditions.push(worksInBranchCondition('u', `= ANY($${params.length}::int[])`));
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 

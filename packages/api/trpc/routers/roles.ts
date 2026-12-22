@@ -25,6 +25,7 @@ import {
   deactivateUserBranchAssignment,
   setPrimaryUserBranchAssignment,
 } from '../../services/userBranchAssignmentService.js';
+import { worksInBranchCondition } from '../../services/assigneeEligibility.js';
 import { authorize, resolveListAccessScope } from '../../services/authorizationService.js';
 import {
   BranchCatalogItemSchema,
@@ -104,6 +105,7 @@ function toHrUser(u: Record<string, unknown>): z.infer<typeof HrUserSchema> {
     branchId: (u.branch_id as number) ?? null,
     branchName: (u.branch_name as string) ?? null,
     employeeId: (u.employee_id as number) ?? null,
+    extraBranchNames: (u.extra_branch_names as string[]) ?? [],
   };
 }
 
@@ -421,7 +423,7 @@ export const rolesRouter = router({
       if (plan.scope === 'GLOBAL') {
         if (ctx.xBranchId != null) {
           params.push(ctx.xBranchId);
-          conditions.push(`u.branch_id = $${params.length}`);
+          conditions.push(worksInBranchCondition('u', `= $${params.length}`));
         }
       } else {
         if (plan.allowedBranchIds.length === 0) {
@@ -431,12 +433,19 @@ export const rolesRouter = router({
           return [];
         }
         params.push(ctx.xBranchId != null ? [ctx.xBranchId] : plan.allowedBranchIds);
-        conditions.push(`u.branch_id = ANY($${params.length}::int[])`);
+        conditions.push(worksInBranchCondition('u', `= ANY($${params.length}::int[])`));
       }
       const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
       const { rows } = await pool.query(
         `SELECT u.id, u.name, u.username, u.is_active, u.created_at, u.role_id,
           u.branch_id, b.name AS branch_name, u.employee_id,
+          ARRAY(
+            SELECT xb.name
+              FROM user_branch_assignments xa
+              JOIN branches xb ON xb.id = xa.branch_id
+             WHERE xa.user_id = u.id AND xa.status = 'active' AND NOT xa.is_primary
+             ORDER BY xb.name
+          ) AS extra_branch_names,
           r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id

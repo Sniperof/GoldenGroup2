@@ -102,7 +102,9 @@ export const useRoleStore = create<RoleStore>((set) => ({
   },
 
   async updateHrUser(id, data) {
-    const updated = await trpc.roles.updateHrUser.mutate({ id, ...data });
+    // The update answers without the branch and employee fields; keep the row's.
+    const { branchId: _b, branchName: _n, employeeId: _e, extraBranchNames: _x, ...updated } =
+      await trpc.roles.updateHrUser.mutate({ id, ...data });
     set(s => ({ hrUsers: s.hrUsers.map(u => u.id === id ? { ...u, ...updated } : u) }));
   },
 }));

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { assertLinkedChangeAllowed } from './userBranchAssignmentService.js';
 
 const employeeService = readFileSync(new URL('./employeeService.ts', import.meta.url), 'utf8');
 const branchAssignmentService = readFileSync(new URL('./userBranchAssignmentService.ts', import.meta.url), 'utf8');
@@ -14,7 +15,6 @@ const migration = readFileSync(
 
 test('branch assignment service exposes an exclusive setter that deactivates other branches', () => {
   assert.match(branchAssignmentService, /export async function applyExclusiveBranchAssignmentTx/);
-  assert.match(branchAssignmentService, /export async function setExclusiveBranchAssignment/);
   // Deactivates every OTHER active branch before activating the target as primary.
   assert.match(
     branchAssignmentService,
@@ -22,18 +22,23 @@ test('branch assignment service exposes an exclusive setter that deactivates oth
   );
 });
 
-test('manual branch mutations are locked for employee-linked accounts', () => {
-  assert.match(branchAssignmentService, /'MANAGED_BY_EMPLOYEE'/);
-  assert.match(branchAssignmentService, /async function assertAccountBranchIsManual/);
-  assert.match(branchAssignmentService, /SELECT employee_id FROM hr_users WHERE id = \$1/);
-  // Guard is invoked by all three manual mutations.
-  assert.equal((branchAssignmentService.match(/assertAccountBranchIsManual\(client, /g) ?? []).length, 3);
+test('an employee account takes extra branches; its primary one follows the record', () => {
+  // Extras come and go by hand.
+  assert.doesNotThrow(() => assertLinkedChangeAllowed(1, 3, {}));
+  assert.doesNotThrow(() => assertLinkedChangeAllowed(1, 3, { removes: true }));
+  assert.doesNotThrow(() => assertLinkedChangeAllowed(1, 1, { makesPrimary: true }));
+  // The employee's own branch cannot be removed, nor another made primary.
+  assert.throws(() => assertLinkedChangeAllowed(1, 1, { removes: true }), /نقل إلى فرع آخر/);
+  assert.throws(() => assertLinkedChangeAllowed(1, 3, { makesPrimary: true }), /نقل إلى فرع آخر/);
+  assert.throws(() => assertLinkedChangeAllowed(null, 3, {}), /حدّد فرع الموظف/);
+  // Asked by all three manual mutations.
+  assert.equal((branchAssignmentService.match(/if \(home\.linked\)/g) ?? []).length, 3);
 });
 
 // ── saveEmployeeSystemAccount: replace-not-add, fatal on failure ───────────────
 
-test('account link forces the employee branch exclusively and fails hard, not silently', () => {
-  assert.match(employeeService, /setExclusiveBranchAssignment\(\{\s*userId: savedRow\.id,\s*branchId: employee\.branchId,\s*\}\)/);
+test('saving the account sets the employee branch as primary, keeps the extras and fails hard', () => {
+  assert.match(employeeService, /setHomeBranchAssignment\(\{\s*userId: savedRow\.id,\s*branchId: employee\.branchId,\s*\}\)/);
   // The old best-effort swallow must be gone.
   assert.doesNotMatch(employeeService, /Non-fatal.*branch assignment failure/);
   assert.doesNotMatch(employeeService, /upsertUserBranchAssignment/);
@@ -83,6 +88,13 @@ test('transfer moves record + account together and nulls both manager sides', ()
   assert.match(employeeService, /INSERT INTO employee_branch_transfers/);
   // Ownership is deliberately left as a footprint — no rewrite of contracts/clients.
   assert.doesNotMatch(employeeService, /UPDATE contracts SET sale_owner_id/);
+});
+
+test('transfer ends the extra branches only after they were shown', () => {
+  assert.match(
+    employeeService,
+    /FOR UPDATE`[\s\S]*listExtraBranchNames\([\s\S]*confirmDropExtraBranches !== true[\s\S]*code: 'EXTRA_BRANCHES'[\s\S]*UPDATE employees SET branch_id/,
+  );
 });
 
 // ── Route wiring ──────────────────────────────────────────────────────────────

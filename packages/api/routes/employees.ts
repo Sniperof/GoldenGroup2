@@ -4,6 +4,7 @@ import { runWithChangeContext } from '../auditContext.js';
 import { authorize, defaultWriteBranchId, resolveActingBranch } from '../services/authorizationService.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { requirePermission } from '../middleware/permission.js';
+import { worksInBranchCondition } from '../services/assigneeEligibility.js';
 import { assertRoleWithinActorScope, ROLE_ESCALATION_ERROR } from '../services/roleAssignmentGuard.js';
 import { getEmployeeBranchId } from '../repositories/employeeRepository.js';
 import {
@@ -283,7 +284,7 @@ router.get('/closers', requirePermission('employees.lookup', 'employees.view_lis
     // employees.id; target=employee returns the latter explicitly.
     const target = String(req.query?.target ?? '').trim();
     const branchFilter = branchId != null
-      ? `AND (u.branch_id = ${Number(branchId)} OR rpg.scope_type = 'GLOBAL')`
+      ? `AND (${worksInBranchCondition('u', `= ${Number(branchId)}`)} OR rpg.scope_type = 'GLOBAL')`
       : '';
 
     const { rows } = await (await import('../db.js')).default.query(`
@@ -666,6 +667,7 @@ router.post('/:id/transfer-branch', requirePermission('employees.edit'), async (
       toBranchId,
       actorUserId: authContext.userId,
       note: typeof req.body?.note === 'string' ? req.body.note : null,
+      confirmDropExtraBranches: req.body?.confirmDropExtraBranches === true,
     });
     res.json(result);
   } catch (err: any) {

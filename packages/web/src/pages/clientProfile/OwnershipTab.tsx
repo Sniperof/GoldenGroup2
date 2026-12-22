@@ -5,6 +5,7 @@
 // the branch) — each with a mandatory reason — and the append-only history
 // that the database trigger writes for every change, whatever path made it.
 
+import { branchMembership, worksInBranch } from '../../lib/worksInBranch';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     ArrowLeftRight,
@@ -33,7 +34,7 @@ interface Props {
     client: { id: number };
 }
 
-type AssignableUser = { id: number; name: string; branchId: number | null; roleName: string | null };
+type AssignableUser = { id: number; name: string; branchId: number | null; branchIds: number[]; roleName: string | null };
 type ReasonOption = { id: number; value: string; label: string };
 
 type Dialog =
@@ -372,7 +373,7 @@ function OwnershipOperationModal({
                 setUsers((rows ?? []).map((u: any) => ({
                     id: Number(u.id),
                     name: u.name,
-                    branchId: u.branch_id ?? u.branchId ?? null,
+                    ...branchMembership(u),
                     roleName: u.role_display_name ?? null,
                 })));
             })
@@ -385,7 +386,7 @@ function OwnershipOperationModal({
         const currentOwners = new Set(view.owners.map(owner => owner.userId));
         return users.filter(user =>
             !currentOwners.has(user.id) &&
-            (view.branchId == null || user.branchId == null || user.branchId === view.branchId));
+            (view.branchId == null || worksInBranch(user, view.branchId)));
     }, [users, view.owners, view.branchId]);
 
     const title =
