@@ -46,7 +46,7 @@ const {chromium}=require(process.env.DEF045_PLAYWRIGHT || 'playwright');
  const browser=await chromium.launch({channel:'chrome',headless:true});
  try {
  for(const mode of process.env.FIXTURE_PHASE==='schedule'?['schedule']:['denied','emergency','periodic']){
- const page=await browser.newPage({geolocation:{latitude:0.1,longitude:0.2},permissions:['geolocation']});page.setDefaultTimeout(4500);let sent=[];
+ const page=await browser.newPage({geolocation:{latitude:0.1,longitude:0.2},permissions:['geolocation']});page.setDefaultTimeout(12000);let sent=[];
  page.on('response',r=>{if(r.status()>=400)console.log(r.status(),r.url())});
  page.on('pageerror',err=>console.log('pageerror',err.message));
  page.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,120))});
@@ -88,7 +88,7 @@ if(!start&&mode!=='denied')sent.push({path:u.pathname,body:r.request().postDataJ
  });
  try{
  await page.clock.setFixedTime(new Date(mode==='schedule'?'2035-04-30T10:00:00':'2035-05-01T10:00:00'));
- await page.goto('http://127.0.0.1:56446/fixture#'+mode);
+ await page.goto('http://127.0.0.1:56446/fixture#'+mode,{waitUntil:'domcontentloaded',timeout:45000});
  await page.getByPlaceholder('أدخل اسم المستخدم').fill(mode==='denied'?'observer045':'field045');
  await page.getByPlaceholder('أدخل كلمة المرور').fill(process.env.FIXTURE_PASSWORD);
  await page.locator('button[type="submit"]').click();

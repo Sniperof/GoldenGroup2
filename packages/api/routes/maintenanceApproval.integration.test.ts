@@ -50,7 +50,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    CREATE TABLE system_lists(id int,value text,category text,is_active bool);
    CREATE TABLE hr_users(id int,employee_id int,is_active bool);
    CREATE TABLE installed_devices(id int,customer_id int,device_model_id int,status text);
-   CREATE TABLE spare_parts(id int,compatible_device_ids jsonb);
+   CREATE TABLE spare_parts(id int,compatible_device_ids jsonb,name text,code text,is_active bool DEFAULT true,deleted_at timestamptz);
    CREATE TABLE service_requests(id int,linked_open_task_id int,status text,closed_at timestamptz);
    CREATE TABLE service_request_problems(id serial,open_task_id int);
    CREATE TABLE service_agreements(id int,installed_device_id int,agreement_number text,status text,start_date date,end_date date,agreement_date date);
@@ -90,7 +90,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    CREATE TABLE user_branch_assignments(id int,user_id int,branch_id int,is_primary bool,status text,created_at timestamp);
    INSERT INTO user_branch_assignments VALUES(180,180,1,true,'active',now()),
       (182,182,1,false,'inactive',now()),(185,185,2,true,'active',now()),(186,185,1,false,'active',now());
-   INSERT INTO spare_parts VALUES(20,'[1]');
+   INSERT INTO spare_parts(id,compatible_device_ids,name,code) VALUES(20,'[1]','Fixture part','F20');
    INSERT INTO installed_devices VALUES(2,1,1,'active'),(3,1,1,'active');
    INSERT INTO field_visits VALUES(10,1,1,'in_progress'),(11,1,1,'scheduled');
    INSERT INTO visit_tasks VALUES(100,5,10,'emergency_maintenance','pending'),(101,6,11,'emergency_maintenance','pending');
