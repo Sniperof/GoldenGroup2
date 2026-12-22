@@ -3,7 +3,7 @@ import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { defaultWriteBranchId, resolveActingBranch } from '../services/authorizationService.js';
-import { eligibleHrUserWithPermissionCondition } from '../services/assigneeEligibility.js';
+import { eligibleHrUserWithPermissionCondition, worksInBranchCondition } from '../services/assigneeEligibility.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import {
   canCreateReferralSheet,
@@ -191,7 +191,7 @@ async function assertAssignedHrUserExists(
   let branchClause = '';
   if (mustBeInBranchId != null) {
     params.push(mustBeInBranchId);
-    branchClause = `AND u.branch_id = $${params.length}`;
+    branchClause = `AND ${worksInBranchCondition('u', `= $${params.length}`)}`;
   }
 
   const { rows } = await pool.query(

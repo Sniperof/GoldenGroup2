@@ -3,7 +3,7 @@ import type { ContactEntry } from '@golden-crm/shared';
 import pool from '../db.js';
 import { clearPermissionCache } from '../middleware/permission.js';
 import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment } from './roleAssignmentGuard.js';
-import { setExclusiveBranchAssignment, applyExclusiveBranchAssignmentTx } from './userBranchAssignmentService.js';
+import { applyExclusiveBranchAssignmentTx, listExtraBranchNames, setHomeBranchAssignment } from './userBranchAssignmentService.js';
 import { personalOwnershipPredicate } from './customerOwnership.js';
 import { findUpcomingSchedulePlacements, scheduledTransferMessage } from './employeeScheduleGuard.js';
 import { todayInDamascus } from './planningPastDayLock.js';
@@ -852,15 +852,14 @@ export async function saveEmployeeSystemAccount(
     throw error;
   }
 
-  // The employee record is the single source of truth for the account's branch:
-  // force the account's allowed branches to be EXACTLY the employee's branch
-  // (deactivating any others). This is authoritative, not best-effort — if it
-  // fails the whole account save fails, so an account is never left with a wrong
-  // or missing branch.
+  // The employee record is the source of truth for the account's PRIMARY branch;
+  // extra branches granted by hand are kept. This is authoritative, not
+  // best-effort — if it fails the whole account save fails, so an account is
+  // never left with a wrong or missing branch.
   if (employee.branchId == null) {
     throw createServiceError(400, { error: 'لا يمكن ربط حساب بموظف بلا فرع' });
   }
-  await setExclusiveBranchAssignment({
+  await setHomeBranchAssignment({
     userId: savedRow.id,
     branchId: employee.branchId,
   });
@@ -941,7 +940,9 @@ export async function transferEmployeeBranch(input: {
   toBranchId: number;
   actorUserId: number;
   note?: string | null;
-}): Promise<{ employeeId: number; fromBranchId: number | null; toBranchId: number; movedAccounts: number }> {
+  /** The transfer ends the account's extra branches; refused until the user has seen which. */
+  confirmDropExtraBranches?: boolean;
+}): Promise<{ employeeId: number; fromBranchId: number | null; toBranchId: number; movedAccounts: number; droppedBranches: string[] }> {
   const employee = await findEmployeeBasic(input.employeeId);
   if (!employee) {
     throw createServiceError(404, { error: 'الموظف غير موجود' });
@@ -959,6 +960,7 @@ export async function transferEmployeeBranch(input: {
 
   const client = await pool.connect();
   const movedAccountIds: number[] = [];
+  let droppedBranches: string[] = [];
   try {
     await client.query('BEGIN');
 
@@ -977,6 +979,22 @@ export async function transferEmployeeBranch(input: {
       });
     }
 
+    // Locked before the check: a branch added meanwhile is either seen here or
+    // refused against the new branch.
+    const { rows: accounts } = await client.query(
+      `SELECT id FROM hr_users WHERE employee_id = $1 ORDER BY id FOR UPDATE`,
+      [input.employeeId],
+    );
+    const accountIds = accounts.map((row: any) => Number(row.id));
+    droppedBranches = await listExtraBranchNames(client, accountIds, [fromBranchId, input.toBranchId]);
+    if (droppedBranches.length > 0 && input.confirmDropExtraBranches !== true) {
+      throw createServiceError(409, {
+        error: `النقل يُلغي الفروع الإضافية لهذا الموظف: ${droppedBranches.join('، ')}.`,
+        code: 'EXTRA_BRANCHES',
+        extraBranches: droppedBranches,
+      });
+    }
+
     await client.query(
       'UPDATE employees SET branch_id = $1, branch = $2 WHERE id = $3',
       [input.toBranchId, targetBranch.name, input.employeeId],
@@ -987,12 +1005,7 @@ export async function transferEmployeeBranch(input: {
     await client.query('UPDATE employees SET direct_manager_id = NULL WHERE id = $1', [input.employeeId]);
     await client.query('UPDATE employees SET direct_manager_id = NULL WHERE direct_manager_id = $1', [input.employeeId]);
 
-    const { rows: accounts } = await client.query(
-      `SELECT id FROM hr_users WHERE employee_id = $1 AND is_active = TRUE`,
-      [input.employeeId],
-    );
-    for (const row of accounts) {
-      const accountId = Number(row.id);
+    for (const accountId of accountIds) {
       await applyExclusiveBranchAssignmentTx(client, accountId, input.toBranchId);
       movedAccountIds.push(accountId);
     }
@@ -1020,6 +1033,7 @@ export async function transferEmployeeBranch(input: {
     fromBranchId,
     toBranchId: input.toBranchId,
     movedAccounts: movedAccountIds.length,
+    droppedBranches,
   };
 }
 

@@ -283,6 +283,8 @@ export default function EmployeeDetail() {
   const [transferNote, setTransferNote]           = useState('');
   const [transferring, setTransferring]           = useState(false);
   const [transferError, setTransferError]         = useState('');
+  // Extra branches the transfer would end; confirming with them shown accepts it.
+  const [transferDrops, setTransferDrops]         = useState<string[]>([]);
   const [savingProfile, setSavingProfile]   = useState(false);
   const [savingAccount, setSavingAccount]   = useState(false);
   const [activeTab, setActiveTab]           = useState<TabKey>('profile');
@@ -376,6 +378,7 @@ export default function EmployeeDetail() {
     setTransferBranchId('');
     setTransferNote('');
     setTransferError('');
+    setTransferDrops([]);
     setShowTransferModal(true);
   }
 
@@ -387,6 +390,7 @@ export default function EmployeeDetail() {
       await api.employees.transferBranch(detail.id, {
         toBranchId: Number(transferBranchId),
         note: transferNote.trim() || null,
+        confirmDropExtraBranches: transferDrops.length > 0,
       });
       const refreshed = await api.employees.get(detail.id) as EmployeeDetailType;
       setDetail(refreshed);
@@ -394,7 +398,8 @@ export default function EmployeeDetail() {
       setActivityToken((t) => t + 1);
       setProfileMessage('تم نقل الموظف إلى الفرع الجديد.');
     } catch (err: any) {
-      setTransferError(err?.message ?? 'تعذر نقل الموظف');
+      if (err?.payload?.code === 'EXTRA_BRANCHES') setTransferDrops(err.payload.extraBranches);
+      else setTransferError(err?.message ?? 'تعذر نقل الموظف');
     } finally {
       setTransferring(false);
     }
@@ -1220,7 +1225,7 @@ export default function EmployeeDetail() {
                 <label className="mb-1 block text-xs font-semibold text-slate-600">الفرع الهدف</label>
                 <Select
                   value={transferBranchId}
-                  onChange={(v) => setTransferBranchId(v)}
+                  onChange={(v) => { setTransferBranchId(v); setTransferDrops([]); }}
                   placeholder="اختر الفرع"
                   options={branches
                     .filter((b) => b.id !== detail.branchId)
@@ -1237,6 +1242,11 @@ export default function EmployeeDetail() {
                   placeholder="سبب النقل"
                 />
               </div>
+              {transferDrops.length > 0 && (
+                <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold leading-relaxed text-amber-800">
+                  {`يعمل هذا الموظف أيضاً في: ${transferDrops.join('، ')}. النقل يُلغي وصوله إلى هذه الفروع، ويمكن إضافتها من جديد بعده.`}
+                </p>
+              )}
               {transferError && (
                 <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{transferError}</p>
               )}
@@ -1247,7 +1257,7 @@ export default function EmployeeDetail() {
               </Button>
               <Button variant="primary" size="sm" onClick={() => void handleTransferBranch()} disabled={transferring || transferBranchId === ''}>
                 {transferring ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowRight className="h-3.5 w-3.5" />}
-                تأكيد النقل
+                {transferDrops.length > 0 ? 'انقل وألغِ الفروع الإضافية' : 'تأكيد النقل'}
               </Button>
             </div>
           </div>

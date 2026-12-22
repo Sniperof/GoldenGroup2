@@ -1,6 +1,6 @@
 import type { AuthContext, CandidateOwnershipType } from '@golden-crm/shared';
 import { authorize } from './authorizationService.js';
-import { eligibleHrUserWithPermissionCondition } from './assigneeEligibility.js';
+import { eligibleHrUserWithPermissionCondition, worksInBranchCondition } from './assigneeEligibility.js';
 
 export type Queryable = {
   query: (text: string, params?: any[]) => Promise<{ rows: any[] }>;
@@ -110,7 +110,7 @@ export async function assertEligibleCandidateResponsible(
        LEFT JOIN roles r ON r.id = u.role_id
        LEFT JOIN employees e ON e.id = u.employee_id
       WHERE u.id = $1
-        AND u.branch_id = $2
+        AND ${worksInBranchCondition('u', '= $2')}
         AND ${eligibleHrUserWithPermissionCondition('u', 'r', 'e', 'candidates.can_be_assigned')}`,
     [userId, branchId],
   );

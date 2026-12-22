@@ -1,3 +1,4 @@
+import { branchMembership, worksInBranch } from '../../lib/worksInBranch';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useCandidateStore } from '../../hooks/useCandidateStore';
@@ -39,6 +40,7 @@ interface HrUserOption {
     id: number;
     name: string;
     branchId?: number | null;
+    branchIds?: number[];
     roleDisplayName?: string | null;
 }
 function simpleUUID() {
@@ -168,7 +170,7 @@ export default function AddCandidateModal({ isOpen, onClose, initialDirectMode, 
                 setHrUsers((rows as any[]).map(u => ({
                     id: u.id,
                     name: u.name,
-                    branchId: u.branch_id ?? u.branchId ?? null,
+                    ...branchMembership(u),
                     roleDisplayName: u.role_display_name ?? u.roleDisplayName ?? null,
                 })));
             })
@@ -467,7 +469,7 @@ export default function AddCandidateModal({ isOpen, onClose, initialDirectMode, 
     const assignableHrUsers = useMemo(() => {
         if (!canChooseAssignedOwner) return [];
         if (selectedBranchId === '') return hrUsers;
-        return hrUsers.filter(user => user.branchId == null || user.branchId === Number(selectedBranchId));
+        return hrUsers.filter(user => worksInBranch(user, Number(selectedBranchId)));
     }, [canChooseAssignedOwner, hrUsers, selectedBranchId]);
 
 

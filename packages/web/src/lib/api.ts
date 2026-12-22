@@ -1512,8 +1512,8 @@ export const api = {
       return request<any[]>(`/employees/manager-candidates?${query.toString()}`);
     },
     upsertSystemAccount: (id: number, data: any) => request<any>(`/employees/${id}/system-account`, { method: 'PUT', body: JSON.stringify(data) }),
-    transferBranch: (id: number, data: { toBranchId: number; note?: string | null }) =>
-      request<{ employeeId: number; fromBranchId: number | null; toBranchId: number; movedAccounts: number }>(
+    transferBranch: (id: number, data: { toBranchId: number; note?: string | null; confirmDropExtraBranches?: boolean }) =>
+      request<{ employeeId: number; fromBranchId: number | null; toBranchId: number; movedAccounts: number; droppedBranches: string[] }>(
         `/employees/${id}/transfer-branch`,
         { method: 'POST', body: JSON.stringify(data) },
       ),

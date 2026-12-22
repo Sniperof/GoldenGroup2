@@ -74,9 +74,10 @@ export const HrUserSchema = z.object({
   // Owning branch (for the standalone Users records page — branch column / scope).
   branchId: z.number().nullable().optional(),
   branchName: z.string().nullable().optional(),
-  // Linked employee record (when set, the account's branch is derived from the
-  // employee record and its manual branch assignments are locked / read-only).
+  // Linked employee record (when set, the account's primary branch follows the
+  // employee record; only the extra branches are managed by hand).
   employeeId: z.number().nullable().optional(),
+  extraBranchNames: z.array(z.string()).optional(),
 });
 
 export const UserBranchAssignmentStatusSchema = z.enum(['active', 'inactive']);

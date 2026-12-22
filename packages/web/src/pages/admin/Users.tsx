@@ -101,7 +101,14 @@ export default function Users() {
       key: 'branchName', label: 'الفرع', sortable: true,
       getValue: (user) => user.branchName || '',
       render: (user) => user.branchName
-        ? <span className="inline-flex items-center gap-1 text-xs bg-slate-50 text-slate-600 border border-slate-200 rounded-full px-2.5 py-1 font-medium"><Building2 className="w-3 h-3" />{user.branchName}</span>
+        ? (
+          <span className="inline-flex flex-wrap items-center gap-1">
+            <span className="inline-flex items-center gap-1 text-xs bg-slate-50 text-slate-600 border border-slate-200 rounded-full px-2.5 py-1 font-medium"><Building2 className="w-3 h-3" />{user.branchName}</span>
+            {(user.extraBranchNames ?? []).map(name => (
+              <span key={name} title="فرع إضافي" className="text-xs bg-white text-slate-500 border border-dashed border-slate-300 rounded-full px-2.5 py-1">{name}</span>
+            ))}
+          </span>
+        )
         : <span className="text-xs text-slate-400 italic">—</span>,
     },
     {
@@ -182,7 +189,7 @@ export default function Users() {
           <UserModal user={editUser} roles={roles} onClose={() => { setShowModal(false); setEditUser(null); }} />
         )}
         {branchUser && (
-          <UserBranchAssignmentsModal user={branchUser} readOnly={!canManageBranchAssignments || branchUser.employeeId != null} onClose={() => setBranchUser(null)} />
+          <UserBranchAssignmentsModal user={branchUser} readOnly={!canManageBranchAssignments} onClose={() => { setBranchUser(null); void fetchHrUsers(); }} />
         )}
       </div>
     </div>

@@ -649,6 +649,8 @@ export function UserBranchAssignmentsModal({
     }
   }
 
+  // The primary branch of an employee's account follows the employee record.
+  const linkedToEmployee = user.employeeId != null;
   const availableBranches = branches.filter(branch => {
     if (branch.status !== 'active') return false;
     return !assignments.some(assignment => assignment.branchId === branch.id && assignment.status === 'active');
@@ -695,11 +697,11 @@ export function UserBranchAssignmentsModal({
                 إضافة فرع
               </button>
             </div>
-            {readOnly && (
+            {(readOnly || linkedToEmployee) && (
               <p className="text-xs text-slate-500 mt-3">
-                {user.employeeId != null
-                  ? 'تُدار فروع هذا الحساب من سجل الموظف المرتبط. لنقل الموظف لفرع آخر استخدم إجراء «نقل إلى فرع آخر» في صفحة الموظف.'
-                  : 'تملك صلاحية العرض فقط. إدارة الفروع المسموحة تتطلب permission مستقلة عن إدارة الأدوار.'}
+                {readOnly
+                  ? 'لديك صلاحية العرض فقط. إضافة الفروع وإزالتها تحتاج صلاحية إدارة الفروع المسموحة.'
+                  : 'يعمل الموظف بدوره نفسه في كل فرع تضيفه. الفرع الأساسي يتبع سجل الموظف، والفرق الميدانية تبقى عليه، ونقل الموظف يُلغي الفروع الإضافية.'}
               </p>
             )}
           </div>
@@ -734,12 +736,14 @@ export function UserBranchAssignmentsModal({
                           {assignment.status === 'active' ? 'فعال' : 'معطل'}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-500 mt-1">
-                        الفرع منفصل عن الدور. تغيير هذه القائمة لا يغير role المستخدم ولا ينشئ clones.
-                      </p>
+                      {linkedToEmployee && assignment.isPrimary && (
+                        <p className="text-xs text-slate-500 mt-1">
+                          من سجل الموظف. لتغييره استخدم «نقل إلى فرع آخر» في صفحة الموظف، تبويب «الوظيفة».
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 justify-end flex-wrap">
-                      {assignment.status === 'active' && !assignment.isPrimary && (
+                      {assignment.status === 'active' && !assignment.isPrimary && !linkedToEmployee && (
                         <button
                           onClick={() => void handleSetPrimary(assignment)}
                           disabled={readOnly || savingKey === `primary-${assignment.branchId}`}
@@ -749,7 +753,7 @@ export function UserBranchAssignmentsModal({
                           تعيين كأساسي
                         </button>
                       )}
-                      {assignment.status === 'active' ? (
+                      {assignment.status === 'active' ? !(linkedToEmployee && assignment.isPrimary) && (
                         <button
                           onClick={() => void handleDeactivate(assignment)}
                           disabled={readOnly || savingKey === `deactivate-${assignment.branchId}`}
