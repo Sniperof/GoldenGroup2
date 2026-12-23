@@ -190,7 +190,7 @@
 
 | القرار | التاريخ | الموضوع | الحالة (من الملف) |
 |---|---|---|---|
-| [DEC-001](decisions/DEC-001-multi-branch-client-service.md) | 2026-05-27 | تعدد الفروع في خدمة الزبائن | ⏳ قيد المراجعة |
+| [DEC-001](decisions/DEC-001-multi-branch-client-service.md) | 2026-05-27 | تعدد الفروع في خدمة الزبائن | فصل الوصول معتمد، الباقي قيد المراجعة |
 | [DEC-002](decisions/DEC-002-contract-ownership-from-task.md) | 2026-05-27 | ملكية البيعة وربط العقد بالمهمة | مقرر — ينتظر التنفيذ |
 | [DEC-003](decisions/DEC-003-visit-task-unification.md) | 2026-05-31 | توحيد الزيارة والموعد، وفصل الوعد عن التنفيذ | ✅ معتمد |
 | [DEC-004](decisions/DEC-004-visit-task-lifecycle-refinement.md) | 2026-05-31 | تنقيح دورة حياة الزيارة والمهام | ✅ معتمد |
