@@ -1432,8 +1432,10 @@ export function withStatementFxReference(row: any): string {
   return ref ? `${stored} — ${ref.label}` : stored;
 }
 
-// Office-only receipts on the account statement; the original finance/customer
-// permissions still apply and no contact-only scope grants access to documents.
+// Every office collection receipt of the client: direct payments and money taken
+// by an office task result. Same reach as the statement beside it, which is not
+// split by branch, so a transferred client keeps the older receipts. A
+// contact-only scope still grants no access to documents.
 router.get('/:id/account-receipts', requirePermission('clients.account_statement.view'), async (req,res)=>{
   const context=getRequiredAuthContext(req);
   const clientId=Array.isArray(req.params.id)?req.params.id[0]:req.params.id;
@@ -1443,10 +1445,14 @@ router.get('/:id/account-receipts', requirePermission('clients.account_statement
   if(!access.allowed)return forbidClientAccess(res,access.reason);
   const {rows}=await pool.query(`
     SELECT rr.id,rr.receipt_number AS "receiptNumber",rr.issued_at AS "issuedAt",rr.voided_at AS "voidedAt",
-      rr.replaces_receipt_id AS "replacesReceiptId",rr.snapshot,rr.branch_id
-      FROM result_receipts rr WHERE rr.client_id=$1 AND rr.office_movement_id IS NOT NULL ORDER BY rr.id DESC`,[clientId]);
-  return res.set('Cache-Control','no-store').json(rows.filter(r=>authorize(context,{permission:'clients.account_statement.view',branchId:r.branch_id}).allowed)
-    .map(({branch_id,...document})=>document));
+      rr.replaces_receipt_id AS "replacesReceiptId",prev.receipt_number AS "replacesReceiptNumber",rr.snapshot
+      FROM result_receipts rr
+      LEFT JOIN visit_task_results r ON r.id=rr.visit_task_result_id
+      LEFT JOIN result_receipts prev ON prev.id=rr.replaces_receipt_id
+     WHERE rr.client_id=$1 AND (rr.office_movement_id IS NOT NULL
+       OR (r.execution_channel='office' AND (rr.snapshot->'financial'->>'paid')::numeric>0))
+     ORDER BY rr.id DESC`,[clientId]);
+  return res.set('Cache-Control','no-store').json(rows);
 });
 
 router.get('/:id/account-statement', requirePermission('clients.account_statement.view'), async (req, res) => {

@@ -6,13 +6,14 @@ export interface ReceiptDocument {
     closingEmployee:string|null; date:string; originReceiptNumber?:string|null; deviceSerialNumbers?:string[]; parts:Array<{name:string;quantity:number;action:string;amount:number|null;code?:string|null}>;
     payments:Array<{amount:number;method:string|null;currency:string|null;originalAmount:number|null;exchangeRate:number|null}>;
     installments:Array<{number:number|null;dueDate:string|null;amount:number}>;
-    financial:{parts:number|null;transport:number|null;assembly:number|null;discount:number|null;due:number|null;paid:number;remaining:number|null;remainingBefore?:number|null;installmentRef?:string|null}|null;
+    financial:{parts:number|null;transport:number|null;assembly:number|null;discount:number|null;due:number|null;paid:number;remaining:number|null;remainingBefore?:number|null;installmentRef?:string|null;
+      usd?:{before:number;settled:number;remaining:number;dayRate:number;dueTodaySyp:number|null}|null}|null;
   }
 }
 const esc=(x:unknown)=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const amt=(x:number|null|undefined)=>x==null?'—':Number(x).toLocaleString('en-US',{maximumFractionDigits:2});
 const fmtDate=(x:string|null|undefined)=>!x?'—':(Number.isFinite(Date.parse(x))?new Intl.DateTimeFormat('ar-SY',{dateStyle:'short',timeZone:'Asia/Damascus',numberingSystem:'latn'}).format(new Date(x)):'—');
-const methods:Record<string,string>={hand:'نقداً',cash:'نقداً',transfer:'حوالة',barter:'مقايضة',bank_transfer:'حوالة بنكية',sham_cash:'شام كاش',syriatel_cash:'سيرياتيل كاش',mtn_cash:'إم تي إن كاش',alharam:'الهرم',mixed:'طرق متعددة'};
+const methods:Record<string,string>={hand:'نقداً',cash:'نقداً',usd_cash:'نقداً',transfer:'حوالة',barter:'مقايضة',bank_transfer:'حوالة بنكية',sham_cash:'شام كاش',syriatel_cash:'سيرياتيل كاش',mtn_cash:'إم تي إن كاش',alharam:'الهرم',mixed:'طرق متعددة'};
 const method=(value:string|null)=>value?methods[value]??'طريقة دفع أخرى':'غير محددة';
 
 /** Render only the issued snapshot; escape every data-derived value. */
@@ -24,8 +25,11 @@ export function receiptHtml(document:ReceiptDocument):string{
  const serials=(s.deviceSerialNumbers??[]).filter(value=>typeof value==='string'&&value.trim());
  const serialField=serials.length?field(serials.length===1?'الرقم التسلسلي للجهاز':'الأرقام التسلسلية للأجهزة',serials.join(' / ')):'';
  const f=s.financial;
- const totals=f?`<h2>الملخص المالي لهذه العملية - ل.س</h2><div class="summary"><div>${line('قيمة القطع',f.parts)}${line('أجور النقل',f.transport)}${line('أجور الصيانة والتركيب',f.assembly)}${line('الحسم',f.discount)}${line(f.remainingBefore!=null?'المستحق قبل القبض':'صافي المستحق',f.due,'total')}</div><div>${line('المقبوض بهذه العملية',f.paid,'paid')}${line('المتبقي',f.remaining,'total')}${f.installmentRef?field('الاستحقاق المرتبط',f.installmentRef):''}</div></div>`:'';
- const pay=s.payments?.length?`<h2>تفاصيل المقبوض فعلياً</h2><table><thead><tr><th>طريقة الدفع</th><th>العملة الأصلية</th><th class="amount">المقبوض (ل.س)</th></tr></thead><tbody>${s.payments.map(x=>`<tr><td>${esc(method(x.method))}</td><td><bdi>${esc(amt(x.originalAmount))} ${esc((x.currency??'').toUpperCase())}</bdi></td><td class="amount">${esc(amt(x.amount))}</td></tr>`).join('')}</tbody></table>`:'';
+ // Owed in USD: show the balance in USD, as the contract's legal copy does, with the day rate.
+ const usd=f?.usd;
+ const usdTotals=f&&usd?`<h2>الملخص المالي لهذه العملية</h2><div class="summary"><div>${line('المتبقي من القسط قبل القبض ($)',usd.before)}${line('سعر صرف يوم القبض (ل.س)',usd.dayRate)}${line('المستحق يوم القبض (ل.س)',usd.dueTodaySyp,'total')}</div><div>${line('المقبوض بهذه العملية (ل.س)',f.paid,'paid')}${line('المسدَّد من القسط ($)',usd.settled)}${line('المتبقي من القسط ($)',usd.remaining,'total')}${f.installmentRef?field('الاستحقاق المرتبط',f.installmentRef):''}</div></div>`:'';
+ const totals=usdTotals?usdTotals:f?`<h2>الملخص المالي لهذه العملية - ل.س</h2><div class="summary"><div>${line('قيمة القطع',f.parts)}${line('أجور النقل',f.transport)}${line('أجور الصيانة والتركيب',f.assembly)}${line('الحسم',f.discount)}${line(f.remainingBefore!=null?'المستحق قبل القبض':'صافي المستحق',f.due,'total')}</div><div>${line('المقبوض بهذه العملية',f.paid,'paid')}${line('المتبقي',f.remaining,'total')}${f.installmentRef?field('الاستحقاق المرتبط',f.installmentRef):''}</div></div>`:'';
+ const pay=s.payments?.length?`<h2>تفاصيل المقبوض فعلياً</h2><table><thead><tr><th>طريقة الدفع</th><th>العملة الأصلية</th><th class="amount">المقبوض (ل.س)</th></tr></thead><tbody>${s.payments.map(x=>`<tr><td>${esc(method(x.method))}</td><td><bdi>${esc(amt(x.originalAmount))} ${esc((x.currency??'').toUpperCase())}</bdi>${(x.currency??'').toUpperCase()==='USD'&&x.exchangeRate?`<small>بسعر ${esc(amt(x.exchangeRate))} ل.س</small>`:''}</td><td class="amount">${esc(amt(x.amount))}</td></tr>`).join('')}</tbody></table>`:'';
  const inst=s.installments?.length?`<h2>الأقساط الناتجة عن هذه المحاولة</h2><table><thead><tr><th>القسط</th><th>تاريخ الاستحقاق</th><th class="amount">المبلغ (ل.س)</th></tr></thead><tbody>${s.installments.map(x=>`<tr><td>${esc(x.number)}</td><td>${esc(fmtDate(x.dueDate))}</td><td class="amount">${esc(amt(x.amount))}</td></tr>`).join('')}</tbody></table><p class="note">الأقساط التزامات مستقبلية، وليست مبالغ مقبوضة.</p>`:'';
  const title=s.title||'وصل نتيجة مهمة';
  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>

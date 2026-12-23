@@ -1,4 +1,4 @@
-import { issueOfficeMovementReceipt } from '../services/resultReceipts.js';
+import { issueActivationPaymentReceipts, issueOfficeMovementReceipt } from '../services/resultReceipts.js';
 import express from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -348,6 +348,7 @@ router.post('/golden/offer-result', requirePermission('contracts.edit'), async (
 
     // Sale charge + payments taken at activation → unified ledger.
     await syncGoldenWarrantyMovements(client, warranty.id, actorId);
+    await issueActivationPaymentReceipts(client, 'golden_warranty_payment', Number(warranty.id));
 
     await recomputeGoldenWarrantyEndDate(client, deviceId);
     await client.query(`UPDATE open_tasks SET status = 'completed' WHERE id = $1`, [taskId]);

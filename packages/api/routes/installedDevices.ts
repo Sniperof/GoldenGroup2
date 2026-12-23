@@ -17,6 +17,7 @@ import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { createManualPeriodicMaintenanceTask } from '../services/periodicMaintenanceTasks.js';
 import { loadPeriodicCommitmentLabels } from '../services/periodicCommitmentLabels.js';
 import { syncServiceAgreementMovements } from '../services/financialMovements.js';
+import { issueActivationPaymentReceipts } from '../services/resultReceipts.js';
 import { insertServiceAgreementPayment, normalizeServiceAgreementPayment } from '../services/serviceAgreementPayments.js';
 import {
   assertDeviceSerialAvailable,
@@ -573,6 +574,7 @@ router.post('/external', requirePermission('installed_devices.create_external'),
           }
         }
         await syncServiceAgreementMovements(db, Number(agreementRows[0].id), authContext.userId ?? null);
+        await issueActivationPaymentReceipts(db, 'service_agreement_payment', Number(agreementRows[0].id));
       }
 
       await finishRegistration(db, authContext, deviceId, requestId, key, attempt.hash);

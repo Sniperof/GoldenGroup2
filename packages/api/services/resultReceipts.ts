@@ -7,7 +7,9 @@ type Row = Record<string, any>;
 type ReceiptLine = {name:string; quantity:number; action:'تسليم'|'تركيب'|'تركيب من مخزون الزبون'; amount:number|null; code?:string|null};
 type ReceiptPayment = {amount:number; method:string|null; currency:string|null; originalAmount:number|null; exchangeRate:number|null};
 type ReceiptInstallment = {number:number|null; dueDate:string|null; amount:number; sourceKind?:string; sourceId?:number|null};
-type ReceiptFinancial = {parts:number|null; transport:number|null; assembly:number|null; discount:number|null; due:number|null; paid:number; remaining:number|null; remainingBefore?:number|null; installmentRef?:string|null};
+/** A USD-linked installment is owed in USD: SYP cash and the SYP balance do not subtract. */
+type ReceiptUsd = {before:number; settled:number; remaining:number; dayRate:number; dueTodaySyp:number|null};
+type ReceiptFinancial = {usd?:ReceiptUsd|null; parts:number|null; transport:number|null; assembly:number|null; discount:number|null; due:number|null; paid:number; remaining:number|null; remainingBefore?:number|null; installmentRef?:string|null};
 type ReceiptBody = {parts:ReceiptLine[];payments:ReceiptPayment[];installments:ReceiptInstallment[];financial:ReceiptFinancial|null};
 export interface ReceiptContent extends ReceiptBody {
   title:string; customer:string|null; contract:string|null; device:string|null; branch:string|null; taskLabel:string|null;
@@ -58,12 +60,19 @@ export function projectInstallation(side:Row):ReceiptBody{
  const due=money(source.total_parts_amount),paid=money(source.total_paid_syp);
  return {parts,payments,installments:[],financial:due||paid?{parts:due,transport:null,assembly:null,discount:null,due,paid,remaining:remaining(due,paid)}:null};
 }
-export function projectCollection(side:Row,paymentRows:Row[]):ReceiptBody{
+export const installmentLabel=(number:unknown)=>{const n=positiveId(number);return n?'القسط رقم '+n:null};
+function usdSettlement(side:Row,paymentRows:Row[]):ReceiptUsd|null{
+ const before=money(side.remaining_usd_before),dayRate=money(side.day_rate);
+ if(!before||!dayRate)return null;
+ const settled=sum(paymentRows.map(p=>money(p.usd_settled)));
+ return {before,settled,remaining:money(side.remaining_after_syp)===0?0:remaining(before,settled),dayRate,
+ dueTodaySyp:side.due_today_syp==null?null:money(side.due_today_syp)};
+}
+export function projectCollection(side:Row,paymentRows:Row[],installmentNo:unknown=null):ReceiptBody{
  // USD-linked: amount_syp may be credited value; collected_syp is actual cash.
  const payments=paymentRows.map(payment).filter(p=>p.amount>0),paid=sum(payments.map(p=>p.amount));
- const target=positiveId(side.installment_id??side.maintenance_installment_id??side.warranty_installment_id);
  return {parts:[],payments,installments:[],financial:paid>0?{parts:null,transport:null,assembly:null,discount:null,
- due:money(side.amount_before_syp),paid,remaining:money(side.remaining_after_syp),remainingBefore:money(side.amount_before_syp),installmentRef:target?'قسط #'+target:null}:null};
+ due:money(side.amount_before_syp),paid,remaining:money(side.remaining_after_syp),remainingBefore:money(side.amount_before_syp),installmentRef:installmentLabel(installmentNo),usd:usdSettlement(side,paymentRows)}:null};
 }
 export function shouldIssue(content:Pick<ReceiptContent,'parts'|'financial'>):boolean{
  return content.parts.some(p=>p.quantity>0)||!!content.financial&&(content.financial.paid>0||(content.financial.due??0)>0);
@@ -96,6 +105,11 @@ async function effect(db:Db,id:number){
  return (await db.query(`SELECT effect_type,payload FROM task_result_effects WHERE visit_task_result_id=$1 AND effect_type IN
  ('emergency_maintenance','periodic_maintenance','device_delivery','device_installation','device_return','gift_delivery','golden_warranty_offer','golden_warranty_card_delivery','installment_collection')
  ORDER BY id DESC LIMIT 1`,[id])).rows[0] as Row|undefined;
+}
+const INSTALLMENT_TABLES:Record<string,string>={contract:'contract_installments',maintenance:'emergency_installments',warranty:'device_warranty_installments'};
+async function installmentNumber(db:Db,kind:unknown,id:unknown):Promise<number|null>{
+ const key=positiveId(id),table=INSTALLMENT_TABLES[String(kind)];if(!key||!table)return null;
+ return positiveId((await db.query('SELECT installment_number FROM '+table+' WHERE id=$1',[key])).rows[0]?.installment_number);
 }
 async function sourceReceiptNumber(db:Db,kind:unknown,id:unknown,branch:number):Promise<string|null>{
  const key=positiveId(id);if(!key||!['maintenance','warranty'].includes(String(kind)))return null;
@@ -162,7 +176,7 @@ async function buildResultContent(db:Db,m:Row,j:Row):Promise<ReceiptContent>{
   const table=p.installment?.kind==='maintenance'?'emergency_payment_entries':p.installment?.kind==='warranty'?'device_warranty_payments':p.installment?.kind==='contract'?'contract_payment_entries':null;
   const paymentRows=table&&keys.length?(await db.query('SELECT * FROM '+table+' WHERE id=ANY($1::int[]) ORDER BY id',[keys])).rows:[];
     if(side){
-    body=projectCollection(side,paymentRows);if(!deviceSerialNumbers.length&&shouldIssue(body))deviceSerialNumbers=await collectionSerialNumbers(db,p.installment?.kind,p.installment?.id);
+    body=projectCollection(side,paymentRows,await installmentNumber(db,p.installment?.kind,p.installment?.id));if(!deviceSerialNumbers.length&&shouldIssue(body))deviceSerialNumbers=await collectionSerialNumbers(db,p.installment?.kind,p.installment?.id);
     originReceiptNumber=await sourceReceiptNumber(db, p.installment?.kind, p.installment?.id, Number(m.branch_id));
   }break;
  }
@@ -210,18 +224,18 @@ export async function issueOfficeMovementReceipt(db:Db,movementId:number|null,pa
    if(pay?.installment_id!=null){
      officeAfter=money(pay.remaining_balance);
      officeBefore=remaining(money(pay.amount_syp),Math.max(0,money(pay.paid_amount)-money(m.amount_syp)));
-     installmentRef='قسط #'+String(pay.installment_number??pay.installment_id);
+     installmentRef=installmentLabel(pay.installment_number);
      originReceiptNumber=await sourceReceiptNumber(db,'warranty',pay.installment_id,Number(m.occurred_branch_id));
    }else{
      const {rows:[w]}=await db.query(`SELECT w.total_value,COALESCE(sum(CASE WHEN p.entry_type='refund' THEN -p.amount_syp ELSE p.amount_syp END),0) paid
-       FROM device_warranties w LEFT JOIN device_warranty_payments p ON p.warranty_id=w.id WHERE w.id=$1 GROUP BY w.id`, [m.source_id]);
+       FROM device_warranties w LEFT JOIN device_warranty_payments p ON p.warranty_id=w.id AND p.id<=$2 WHERE w.id=$1 GROUP BY w.id`, [m.source_id,m.source_ref_id]);
      if(w&&w.total_value!=null){officeAfter=remaining(money(w.total_value),money(w.paid));officeBefore=remaining(money(w.total_value),Math.max(0,money(w.paid)-money(m.amount_syp)));}
    }
  }else if(m.source_type==='service_agreement_payment'){
    const {rows:[device]}=await db.query(`SELECT COALESCE(NULLIF(BTRIM(d.serial_number), ''), a.external_device_serial) serial_number FROM service_agreements a LEFT JOIN installed_devices d ON d.id=a.installed_device_id WHERE a.id=$1`,[m.source_id]);
    deviceSerialNumbers=serialNumbers([device?.serial_number]);
    const {rows:[a]}=await db.query(`SELECT a.fee_syp,COALESCE(sum(CASE WHEN p.entry_type='refund' THEN -p.amount_syp ELSE p.amount_syp END),0) paid
-     FROM service_agreements a LEFT JOIN service_agreement_payments p ON p.agreement_id=a.id WHERE a.id=$1 GROUP BY a.id`, [m.source_id]);
+     FROM service_agreements a LEFT JOIN service_agreement_payments p ON p.agreement_id=a.id AND p.id<=$2 WHERE a.id=$1 GROUP BY a.id`, [m.source_id,m.source_ref_id]);
    if(a&&a.fee_syp!=null){officeAfter=remaining(money(a.fee_syp),money(a.paid));officeBefore=remaining(money(a.fee_syp),Math.max(0,money(a.paid)-money(m.amount_syp)));}
  }
 
@@ -234,4 +248,14 @@ export async function issueOfficeMovementReceipt(db:Db,movementId:number|null,pa
  VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(office_movement_id) WHERE office_movement_id IS NOT NULL DO NOTHING RETURNING id`,
  [movementId,m.occurred_branch_id,m.client_id,JSON.stringify(content)]);
  return inserted[0]?Number(inserted[0].id):null;
+}
+/** Payments taken at signing or while the agreement was a draft reach the ledger
+ * only on activation: each one gets its own receipt then. */
+const OFFICE_PAYMENT_TABLES={service_agreement_payment:'service_agreement_payments',golden_warranty_payment:'device_warranty_payments'} as const;
+export async function issueActivationPaymentReceipts(db:Db,sourceType:keyof typeof OFFICE_PAYMENT_TABLES,sourceId:number):Promise<number[]>{
+ const {rows:movements}=await db.query(`SELECT f.id,p.method FROM financial_movements f JOIN ${OFFICE_PAYMENT_TABLES[sourceType]} p ON p.id=f.source_ref_id
+ WHERE f.source_type=$1 AND f.source_id=$2 AND f.kind='payment' AND f.reverses_id IS NULL ORDER BY p.id`,[sourceType,sourceId]);
+ const issued:number[]=[];
+ for(const m of movements){const id=await issueOfficeMovementReceipt(db,Number(m.id),m.method);if(id)issued.push(id);}
+ return issued;
 }

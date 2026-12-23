@@ -23,3 +23,12 @@ test('device serial numbers are shown from the immutable snapshot and absent for
  assert.ok(multiple.includes('GG-1 / GG-2&lt;&amp;'));
  assert.ok(!receiptHtml(base).includes('GG-2026-0123'));
 });
+
+test('a USD-linked collection prints its balance in USD and never a SYP balance that does not subtract',()=>{
+ const html=receiptHtml({...base,snapshot:{...base.snapshot,installments:[],
+  payments:[{amount:32000,method:'usd_cash',currency:'USD',originalAmount:2,exchangeRate:16000}],
+  financial:{parts:null,transport:null,assembly:null,discount:null,due:58896,paid:32000,remaining:30896,remainingBefore:58896,installmentRef:'القسط رقم 9',
+   usd:{before:4.21,settled:2,remaining:2.21,dayRate:16000,dueTodaySyp:67000}}}});
+ for(const text of ['4.21','2.21','16,000','67,000','32,000','القسط رقم 9','نقداً'])assert.ok(html.includes(text),text);
+ assert.ok(!html.includes('30,896'));assert.ok(!html.includes('58,896'));assert.ok(!html.includes('طريقة دفع أخرى'));
+});

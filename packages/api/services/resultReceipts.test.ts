@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {projectMaintenance,projectInstallation,projectCollection,shouldIssue,issueTaskResultReceipt} from './resultReceipts.js';
+import {projectMaintenance,projectInstallation,projectCollection,shouldIssue,issueTaskResultReceipt,issueActivationPaymentReceipts} from './resultReceipts.js';
 
 test('a later maintenance attempt never repeats delivery, actual collection or prior installment',()=>{
  const p={detail:{total:150000,paid:50000,parts:50000,transport:20000,assembly:80000,discount:0,links:[{id:2,source:1}],installmentIds:[12]},after:{
@@ -47,4 +47,21 @@ test('prospective gate and reprint do not perform a second write',async()=>{
  const active={query:async(sql:string)=>{calls.push(sql);return {rows:sql.includes('FOR UPDATE OF r')?[{id:2}]:[{id:123}]}}} as any;
  assert.equal(await issueTaskResultReceipt(active,2),123);
  assert.equal(calls.some(s=>s.includes('INSERT INTO result_receipts')),false);
+});
+test('a USD-linked installment is settled in USD, with its schedule number and the day rate',()=>{
+ const side={amount_before_syp:58896,remaining_after_syp:30896,remaining_usd_before:4.21,day_rate:16000,due_today_syp:67000,installment_id:73580};
+ const f=projectCollection(side,[{amount_syp:28000,collected_syp:32000,usd_settled:2,currency:'SYP',amount_value:32000}],9).financial;
+ assert.deepEqual(f?.usd,{before:4.21,settled:2,remaining:2.21,dayRate:16000,dueTodaySyp:67000});
+ assert.equal(f?.paid,32000);assert.equal(f?.installmentRef,'القسط رقم 9');
+ assert.equal(projectCollection({...side,remaining_after_syp:0},[{collected_syp:67000,usd_settled:4.21}],9).financial?.usd?.remaining,0);
+ const plain=projectCollection({amount_before_syp:100,remaining_after_syp:60,installment_id:73580},[{amount_syp:40}]).financial;
+ assert.equal(plain?.usd,null);assert.equal(plain?.installmentRef,null,'a database id is never printed as an installment number');
+});
+test('payments booked by an activation each get their receipt',async()=>{
+ const seen:any[]=[];
+ const db={query:async(sql:string,args:any[])=>{seen.push([sql,args]);
+  if(sql.includes('JOIN service_agreement_payments p ON p.id=f.source_ref_id'))return {rows:[{id:5,method:'usd_cash'},{id:6,method:'cash'}]};
+  return {rows:[{id:args[0]*10}]};}} as any;
+ assert.deepEqual(await issueActivationPaymentReceipts(db,'service_agreement_payment',3),[50,60]);
+ assert.deepEqual(seen[0][1],['service_agreement_payment',3]);
 });

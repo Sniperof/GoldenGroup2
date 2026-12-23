@@ -1,4 +1,4 @@
-import { issueOfficeMovementReceipt } from '../services/resultReceipts.js';
+import { issueActivationPaymentReceipts, issueOfficeMovementReceipt } from '../services/resultReceipts.js';
 // DEC-CT-02: service_agreements — independent from contracts.
 //
 // Covers third-party devices we service (no sale on our books). The schema
@@ -170,8 +170,8 @@ router.post('/', requirePermission('contracts.edit'), async (req, res) => {
        maintenance_plan, visits_count, fee_syp,
        status, start_date, end_date,
        closing_employee_id, created_by, notes, activated_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-               CASE WHEN $13 IN ('active', 'completed') THEN NOW() END)
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text,$14,$15,$16,$17,$18,
+               CASE WHEN $13::text IN ('active', 'completed') THEN NOW() END)
      RETURNING *`,
     [
       b.agreementNumber ?? null,
@@ -197,6 +197,7 @@ router.post('/', requirePermission('contracts.edit'), async (req, res) => {
     for (const v of initialPayments) await insertPayment(client, Number(rows[0].id), v, actorId);
     // Fee charge + payments → unified ledger (only once the agreement is active).
     await syncServiceAgreementMovements(client, Number(rows[0].id), actorId);
+    await issueActivationPaymentReceipts(client, 'service_agreement_payment', Number(rows[0].id));
     await client.query('COMMIT');
     res.status(201).json(mapRow(rows[0]));
   } catch (err) {
@@ -281,7 +282,10 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
     const { rows } = await client.query(sql, vals);
     // Activation books the fee (and any payments taken while draft); cancellation
     // waives what is still unpaid.
-    if (activating) await syncServiceAgreementMovements(client, id, actorId);
+    if (activating) {
+      await syncServiceAgreementMovements(client, id, actorId);
+      await issueActivationPaymentReceipts(client, 'service_agreement_payment', id);
+    }
     if (cancelling && wasFinancial) await recordServiceAgreementCancellation(client, id, actorId);
     await client.query('COMMIT');
     res.json(mapRow(rows[0]));
