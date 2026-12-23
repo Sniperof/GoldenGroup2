@@ -3,14 +3,11 @@ import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
-    ArrowRight, MapPin, Clock, AlertTriangle, CheckCircle2, AlertCircle,
-    User, Users, Play, Square, Flag, Loader2,
-    ClipboardList, Navigation, Ruler, Calendar, CalendarClock,
-    Headphones, MessageSquare, Droplets, UserCheck,
-    ShoppingCart, Smartphone, Wrench, Zap, Puzzle, Map as MapIcon,
-    ClipboardCheck, ListPlus, Lock, Unlock, RefreshCw, FileText,
-    Repeat, XCircle, ChevronLeft, RotateCcw, PencilLine,
+    ArrowRight, AlertTriangle, CalendarClock, ClipboardCheck, ClipboardList, Droplets, FileText, Flag,
+    ListPlus, Loader2, Lock, MapPin, MessageSquare, PencilLine, Phone, Play, RotateCcw, Square,
+    Unlock, User, Users, Wrench, X,
 } from '../../components/ui/icons';
+import Button from '../../components/ui/Button';
 import { api } from '../../lib/api';
 import type { VisitContractCreationContext } from '../../lib/api';
 import VisitSurveyModal from '../../components/fieldVisits/VisitSurveyModal';
@@ -22,29 +19,29 @@ import VisitTaskResultModalHost, {
     hasVisitTaskResultModal,
 } from '../../components/fieldVisits/VisitTaskResultModalHost';
 import ContextClientCard from '../../components/ContextClientCard';
+import type { ClientSnapshotData } from '../../components/ClientSnapshot';
 import MaintenanceFinanceBlock from '../../components/fieldVisits/MaintenanceFinanceBlock';
 import CorrectResultButton from '../../components/tasks/CorrectResultButton';
 import ResultReasonModal from '../../components/tasks/ResultReasonModal';
 import type { ResultReasonInput } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { taskDecisionLabel } from '../../lib/taskDecisionLabels';
-import { TeamSlotsCard, teamSlotsLabel, typedTeam } from '../../components/teams/TeamView';
+import {
+    ExecutionPanel, Facts, Fold, LinkButton, NextStep, NoteRow, OfferRows, Panel, ResultBadge, StageTrack, Tag,
+    TaskCard, TeamPanel, cleanAddress, counted, dayDiff, longDate, moment, money, slotTime, taskIcon, teamLeadName,
+    type NextStepView, type Stage, type Tone,
+} from './visitDetailParts';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 // DEC-004 D18: 7 canonical states + `closed`.
-const STATUS_LABELS: Record<string, { label: string; color: string; bg: string }> = {
-    scheduled:             { label: FIELD_VISIT_STATUS_LABELS.scheduled,         color: 'text-slate-700',   bg: 'bg-slate-100'  },
-    in_progress:           { label: FIELD_VISIT_STATUS_LABELS.in_progress,          color: 'text-blue-700',    bg: 'bg-blue-50'    },
-    ended:                 { label: FIELD_VISIT_STATUS_LABELS.ended, color: 'text-amber-700',   bg: 'bg-amber-50'   },
-    completed:             { label: FIELD_VISIT_STATUS_LABELS.completed,         color: 'text-emerald-700', bg: 'bg-emerald-50' },
-    not_completed:         { label: FIELD_VISIT_STATUS_LABELS.not_completed,         color: 'text-rose-700',    bg: 'bg-rose-50'    },
-    cancelled:             { label: FIELD_VISIT_STATUS_LABELS.cancelled,          color: 'text-slate-500',   bg: 'bg-slate-100'  },
-    closed:                { label: FIELD_VISIT_STATUS_LABELS.closed, color: 'text-slate-700',   bg: 'bg-slate-200'  },
-    postponed_by_company:  { label: FIELD_VISIT_STATUS_LABELS.postponed_by_company, color: 'text-amber-700',   bg: 'bg-amber-50'   },
-    postponed_by_customer: { label: FIELD_VISIT_STATUS_LABELS.postponed_by_customer, color: 'text-orange-700',  bg: 'bg-orange-50'  },
-    needs_reschedule:      { label: FIELD_VISIT_STATUS_LABELS.needs_reschedule, color: 'text-yellow-700', bg: 'bg-yellow-50' },
+const STATUS_TONES: Record<string, Tone> = {
+    scheduled: 'blue', in_progress: 'blue', ended: 'amber', completed: 'green', closed: 'gray',
+    cancelled: 'red', not_completed: 'red',
+    postponed_by_company: 'amber', postponed_by_customer: 'amber', needs_reschedule: 'amber',
 };
+/** The normal path; any other status stops the visit outside it. */
+const STAGES = ['scheduled', 'in_progress', 'ended', 'completed', 'closed'];
 
 // VDP §1: who answered the booking call
 const ANSWERED_BY_LABELS: Record<string, string> = {
@@ -62,202 +59,86 @@ const ORIGIN_LABELS: Record<string, string> = {
     system:             'النظام',
 };
 
-// VDP §6: visit task status
-const TASK_STATUS_LABELS: Record<string, { label: string; color: string; bg: string }> = {
-    pending:       { label: 'بانتظار التنفيذ', color: 'text-slate-500',   bg: 'bg-slate-100'  },
-    in_progress:   { label: 'قيد التنفيذ',     color: 'text-blue-700',    bg: 'bg-blue-50'    },
-    completed:     { label: 'مكتملة',          color: 'text-emerald-700', bg: 'bg-emerald-50' },
-    not_completed: { label: 'لم تكتمل',        color: 'text-rose-700',    bg: 'bg-rose-50'    },
-    cancelled:     { label: 'ملغاة',           color: 'text-slate-400',   bg: 'bg-slate-100'  },
-    closed:        { label: 'مغلقة',           color: 'text-slate-700',   bg: 'bg-slate-200'  },
+// VDP §6: a visit task without a result, by its own status.
+const TASK_STATUS_LABELS: Record<string, string> = {
+    pending: 'بانتظار التنفيذ', in_progress: 'قيد التنفيذ', completed: 'مكتملة',
+    not_completed: 'لم تكتمل', cancelled: 'ملغاة', closed: 'مغلقة',
 };
 
-const FINAL_DECISION_STYLES: Record<string, string> = {
-    offer_presented: 'bg-sky-50 text-sky-700 border-sky-200',
-    device_sold: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    rescheduled: 'bg-amber-50 text-amber-700 border-amber-200',
-    cancelled: 'bg-rose-50 text-rose-700 border-rose-200',
-    accepted: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    rejected: 'bg-rose-50 text-rose-700 border-rose-200',
-    needs_followup: 'bg-amber-50 text-amber-700 border-amber-200',
-    delivered_successfully: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    customer_not_available: 'bg-amber-50 text-amber-700 border-amber-200',
-    wrong_address: 'bg-orange-50 text-orange-700 border-orange-200',
-    refused_delivery: 'bg-rose-50 text-rose-700 border-rose-200',
-    installed_successfully: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    installation_incomplete: 'bg-amber-50 text-amber-700 border-amber-200',
-    refused_installation: 'bg-rose-50 text-rose-700 border-rose-200',
-    resolved: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    unresolved: 'bg-rose-50 text-rose-700 border-rose-200',
-    needs_follow_up: 'bg-amber-50 text-amber-700 border-amber-200',
+// Reasons stored as fixed codes; the list-driven ones arrive as text (reason_label).
+const REASON_LABELS: Record<string, string> = {
+    customer_cash_shortage: 'لا يملك المبلغ كاملاً',
+    salary_or_income_delay: 'تأخّر الراتب أو الدخل',
+    financial_dispute: 'خلاف مالي',
+    missing_part_or_accessory: 'قطعة أو ملحق ناقص',
+    device_return_after_maintenance: 'إرجاع بعد الصيانة',
+    maintenance: 'للصيانة',
+    replacement: 'للاستبدال',
+    another_customer: 'إلى زبون آخر',
+    same_customer_new_address: 'عنوان جديد للزبون نفسه',
 };
 
-function getFinalDecisionMeta(value?: string | null, taskType?: string | null) {
-    if (!value) {
-        return { label: 'غير مسجلة بعد', cls: 'bg-slate-50 text-slate-600 border-slate-200' };
-    }
-    return {
-        label: taskDecisionLabel(value, taskType),
-        cls: FINAL_DECISION_STYLES[value] ?? 'bg-slate-50 text-slate-700 border-slate-200',
-    };
+function decisionTone(decision: string): Tone {
+    if (/^(rescheduled?|needs_follow_?up|paid_partial|partially_performed|installation_incomplete|customer_not_available|wrong_address|requires_retrieval)$/.test(decision)) return 'amber';
+    if (/refused|failed|cancelled|rejected|unresolved|^not_|device_issue|unsafe/.test(decision)) return 'red';
+    if (/_successfully$/.test(decision) || ['device_sold', 'accepted', 'paid_full', 'activated', 'delivered', 'resolved', 'performed'].includes(decision)) return 'green';
+    return 'blue';
 }
 
-function getDerivedOutcomeMeta(task: any) {
-    const finalDecision = task.final_decision ?? null;
-    const offers = Array.isArray(task.offers) && task.offers.length > 0
-        ? task.offers
-        : (Array.isArray(task.preOffers) ? task.preOffers : task.pre_offers ?? []);
-    const count = (response: string) =>
-        offers.filter((offer: any) => offer?.customerResponse === response).length;
-    const accepted = count('accepted');
-    const rejected = count('rejected');
-    const extension = count('extension_requested');
-    const total = offers.length;
+const taskOffers = (task: any): any[] => Array.isArray(task.offers) && task.offers.length > 0
+    ? task.offers
+    : (Array.isArray(task.preOffers) ? task.preOffers : task.pre_offers ?? []);
 
-    if (finalDecision === 'offer_presented') {
-        if (accepted > 0) {
-            return {
-                label: accepted === 1 ? 'بيع من عرض مقبول' : `بيع من ${accepted} عروض مقبولة`,
-                detail: total > 0 ? `${accepted}/${total} عروض مقبولة` : null,
-                cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-                counts: { total, accepted, rejected, extension },
-            };
-        }
-        if (extension > 0) {
-            return {
-                label: extension === 1 ? 'مهلة على عرض' : `مهلة على ${extension} عروض`,
-                detail: 'تحتاج متابعة لاحقة',
-                cls: 'bg-amber-50 text-amber-700 border-amber-200',
-                counts: { total, accepted, rejected, extension },
-            };
-        }
-        if (total > 0 && rejected === total) {
-            return {
-                label: 'لم يتم البيع',
-                detail: 'كل العروض مرفوضة',
-                cls: 'bg-rose-50 text-rose-700 border-rose-200',
-                counts: { total, accepted, rejected, extension },
-            };
-        }
-        return {
-            label: total > 0 ? 'عرض بانتظار رد مكتمل' : 'تقديم عرض دون عروض مرتبطة',
-            detail: total > 0 ? `${total} عروض مسجلة` : null,
-            cls: 'bg-sky-50 text-sky-700 border-sky-200',
-            counts: { total, accepted, rejected, extension },
-        };
-    }
+type ResultLine = { label: string; tone: Tone };
 
-    if (finalDecision === 'device_sold') {
-        return {
-            label: 'بيع مباشر',
-            detail: 'سجل قديم أو مسار بيع مباشر',
-            cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-            counts: { total, accepted, rejected, extension },
-        };
-    }
-
-    if (finalDecision === 'rescheduled' || finalDecision === 'needs_followup') {
-        return {
-            label: 'تحتاج متابعة',
-            detail: task.reason_code ? `السبب: ${task.reason_code}` : null,
-            cls: 'bg-amber-50 text-amber-700 border-amber-200',
-            counts: { total, accepted, rejected, extension },
-        };
-    }
-
-    if (finalDecision === 'cancelled') {
-        return {
-            label: 'لم تنجز',
-            detail: task.reason_code ? `السبب: ${task.reason_code}` : null,
-            cls: 'bg-rose-50 text-rose-700 border-rose-200',
-            counts: { total, accepted, rejected, extension },
-        };
-    }
-
-    return {
-        label: taskDecisionLabel(finalDecision, task.task_type),
-        detail: null,
-        cls: 'bg-slate-50 text-slate-600 border-slate-200',
-        counts: { total, accepted, rejected, extension },
-    };
+/** The recorded decision («النتيجة»). */
+function resultView(task: any): ResultLine {
+    const decision: string | null = task.final_decision ?? null;
+    if (!decision) return { label: 'نتيجة بلا قرار نهائي', tone: 'amber' };
+    return { label: taskDecisionLabel(decision, task.task_type), tone: decisionTone(decision) };
 }
 
-type ContractDemoTasks = { taskIds: number[]; note: string | null };
+/** What the decision came to («المحصلة»); null when it says the same as the decision. */
+function outcomeView(task: any): ResultLine | null {
+    const outcome = derivedOutcome(task);
+    return outcome && outcome.label !== resultView(task).label ? outcome : null;
+}
 
-function readContractDemoTasks(context: VisitContractCreationContext): ContractDemoTasks {
+function derivedOutcome(task: any): ResultLine | null {
+    const offers = taskOffers(task);
+    const count = (response: string) => offers.filter((offer: any) => offer?.customerResponse === response).length;
+    switch (task.final_decision) {
+        case 'offer_presented': {
+            const accepted = count('accepted');
+            const extension = count('extension_requested');
+            if (accepted > 0) return { label: accepted === 1 ? 'بيع من عرض مقبول' : `بيع من ${counted(accepted, '', 'عرضين مقبولين', 'عروض مقبولة', 'عرضاً مقبولاً')}`, tone: 'green' };
+            if (extension > 0) return { label: extension === 1 ? 'مهلة على عرض' : `مهلة على ${counted(extension, '', 'عرضين', 'عروض', 'عرضاً')}`, tone: 'amber' };
+            if (offers.length > 0 && count('rejected') === offers.length) return { label: 'لم يتم البيع', tone: 'red' };
+            return { label: offers.length > 0 ? 'عرض بانتظار رد مكتمل' : 'تقديم عرض دون عروض مرتبطة', tone: 'blue' };
+        }
+        case 'rescheduled':
+        case 'reschedule':
+        case 'needs_followup':
+        case 'needs_follow_up': return { label: 'تحتاج متابعة', tone: 'amber' };
+        // Every other decision is its own outcome (sold, cancelled, paid, delivered…).
+        default: return null;
+    }
+}
+
+/** The device-demo tasks of this visit that can become a contract. */
+function readContractDemoTasks(context: VisitContractCreationContext): number[] {
     const ids = Array.isArray(context.contractDemoTaskIds) && context.contractDemoTaskIds.length > 0
         ? context.contractDemoTaskIds
         : [context.deviceDemoTask.visitTaskId];
-    return { taskIds: ids.map(Number), note: null };
+    return ids.map(Number);
 }
 
-/**
- * Refusals that only mean «no contract from this visit yet» stay silent; a
- * visit holding several eligible demos lists them; anything else is shown
- * (DEF-050: the page used to hide every refusal).
- */
-const SILENT_CONTRACT_CONTEXT_CODES = new Set([
-    'DEVICE_DEMO_TASK_CARDINALITY_INVALID',
-    'DEVICE_DEMO_RESULT_NOT_ELIGIBLE',
-    'ACCEPTED_OFFER_REQUIRED',
-    'ASSIGNMENT_FORBIDDEN',
-]);
-
-function readContractContextRefusal(err: any): ContractDemoTasks {
+/** A visit holding several eligible demos lists them; any other refusal means no contract button. */
+function readContractContextRefusal(err: any): number[] {
     const payload = err?.payload ?? {};
-    if (payload.code === 'DEVICE_DEMO_TASK_SELECTION_REQUIRED' && Array.isArray(payload.visitTaskIds)) {
-        return { taskIds: payload.visitTaskIds.map(Number), note: null };
-    }
-    if (err?.status === 403 || SILENT_CONTRACT_CONTEXT_CODES.has(payload.code)) {
-        return { taskIds: [], note: null };
-    }
-    return { taskIds: [], note: err?.message ?? 'تعذّر تجهيز بيانات العقد' };
-}
-
-function formatTime(ts: string | null | undefined) {
-    if (!ts) return null;
-    try { return new Date(ts).toLocaleTimeString('ar-SY', { hour: '2-digit', minute: '2-digit', numberingSystem: 'latn' }); }
-    catch { return ts; }
-}
-
-function formatDate(ts: string | null | undefined) {
-    if (!ts) return null;
-    try { return new Date(ts).toLocaleDateString('ar-SY', { numberingSystem: 'latn' }); }
-    catch { return ts; }
-}
-
-const dash = (v: any) => (v === null || v === undefined || v === '' ? '—' : v);
-
-// ── small presentational primitives ─────────────────────────────────────────
-
-function Section({ icon: Icon, title, accent = 'text-sky-600', children, action }: {
-    icon: any; title: string; accent?: string; children: React.ReactNode; action?: React.ReactNode;
-}) {
-    return (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-            <div className="px-5 py-3 border-b border-slate-100 flex items-center gap-2">
-                <Icon className={`w-4 h-4 ${accent}`} />
-                <h2 className="text-lg font-bold text-slate-800">{title}</h2>
-                {action && <div className="mr-auto">{action}</div>}
-            </div>
-            <div className="p-5">{children}</div>
-        </div>
-    );
-}
-
-function Field({ icon: Icon, label, value, mono = false, full = false, dir }: {
-    icon?: any; label: string; value: any; mono?: boolean; full?: boolean; dir?: 'ltr' | 'rtl';
-}) {
-    return (
-        <div className={full ? 'col-span-2 md:col-span-3' : ''}>
-            <p className="text-xs text-slate-400 font-medium flex items-center gap-1">
-                {Icon && <Icon className="w-3 h-3" />} {label}
-            </p>
-            <p className={`text-sm font-semibold text-slate-800 mt-1 ${mono ? 'font-mono' : ''}`} dir={dir}>
-                {dash(value)}
-            </p>
-        </div>
-    );
+    return payload.code === 'DEVICE_DEMO_TASK_SELECTION_REQUIRED' && Array.isArray(payload.visitTaskIds)
+        ? payload.visitTaskIds.map(Number)
+        : [];
 }
 
 // ── component ─────────────────────────────────────────────────────────────────
@@ -270,10 +151,8 @@ export default function VisitDetailPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
-    // DEF-050: the device-demo tasks that can become a contract (a visit may hold
-    // several), and why none can when the refusal is not an expected one.
+    // DEF-050: the device-demo tasks that can become a contract (a visit may hold several).
     const [contractDemoTaskIds, setContractDemoTaskIds] = useState<number[]>([]);
-    const [contractContextNote, setContractContextNote] = useState<string | null>(null);
 
     const [surveyOpen, setSurveyOpen] = useState(false);
     const [referralOpen, setReferralOpen] = useState(false);
@@ -284,6 +163,8 @@ export default function VisitDetailPage() {
     const [gpsReasonAction, setGpsReasonAction] = useState<'start' | 'end' | null>(null);
     const [cancelOpen, setCancelOpen] = useState(false);
     const [reassignOpen, setReassignOpen] = useState(false);
+    // The phone in the header comes from the client card, so it follows the card's own access rule.
+    const [clientCard, setClientCard] = useState<ClientSnapshotData | null>(null);
     const hasPermission = useAuthStore((s) => s.hasPermission);
     const canCreateComplaint = hasPermission('complaints.create_internal')
         && hasPermission('clients.view_list')
@@ -297,20 +178,18 @@ export default function VisitDetailPage() {
         setLoading(true);
         setError(null);
         try {
-            const [data, creationContext] = await Promise.all([
+            const [data, demoTaskIds] = await Promise.all([
                 api.fieldVisits.get(visitId),
                 hasPermission('contracts.create')
                     ? api.contracts.getCreationContextForVisit(visitId)
                         .then(readContractDemoTasks, readContractContextRefusal)
-                    : Promise.resolve({ taskIds: [], note: null }),
+                    : Promise.resolve([] as number[]),
             ]);
             setVisit(data);
-            setContractDemoTaskIds(creationContext.taskIds);
-            setContractContextNote(creationContext.note);
+            setContractDemoTaskIds(demoTaskIds);
         } catch (err: any) {
             setError(err?.message ?? 'تعذّر تحميل الزيارة');
             setContractDemoTaskIds([]);
-            setContractContextNote(null);
         } finally {
             setLoading(false);
         }
@@ -430,6 +309,15 @@ export default function VisitDetailPage() {
         } finally { setRemovingTaskId(null); }
     };
 
+    const handleReopen = async () => {
+        const reason = await promptDialog({ message: 'سبب فتح الزيارة المُقفلة:' });
+        if (!reason || !reason.trim()) return;
+        setReopening(true);
+        try { await api.fieldVisits.reopen(visitId, reason.trim()); await load(); }
+        catch (e: any) { void alertDialog(e?.message ?? 'فشل الفتح'); }
+        finally { setReopening(false); }
+    };
+
     if (loading) {
         return (
             <div className="h-full flex items-center justify-center">
@@ -448,13 +336,14 @@ export default function VisitDetailPage() {
         );
     }
 
-    const status = STATUS_LABELS[visit.status] ?? { label: labelOf({}, visit.status), color: 'text-slate-700', bg: 'bg-slate-100' };
+    const statusLabel = labelOf(FIELD_VISIT_STATUS_LABELS, visit.status);
     const geo = visit.geo;
     const tasks: any[] = visit.tasks ?? [];
     const station: any[] = visit.station ?? [];
     const team = visit.team ?? {};
     const sheet = visit.referralSheet;
     const survey = visit.survey;
+    const surveyDone = Boolean(survey && (survey.is_skipped || survey.filled_at));
     const gps = visit.client_gps;
 
     const canExecute = hasPermission('field_visits.edit');
@@ -485,578 +374,421 @@ export default function VisitDetailPage() {
     const replacedTeam = reassigned ? team.original : null;
     const teamChanges: any[] = Array.isArray(team.changes) ? team.changes : [];
     const canReassignTeam = hasPermission('field_visits.reassign_team') && visit.status === 'scheduled';
-    // DEC-026: a team is shown by its own slots; the fixed roles are for older snapshots.
-    const teamMembersLabel = (t: any) => typedTeam(t) ? teamSlotsLabel(typedTeam(t)!) : [
-        t?.supervisor?.name ? `مشرف: ${t.supervisor.name}` : null,
-        t?.technician?.name ? `فني: ${t.technician.name}` : null,
-        t?.trainee?.name ? `متدرّب: ${t.trainee.name}` : null,
-    ].filter(Boolean).join(' · ') || '—';
 
-    const answeredByLabel = visit.answered_by
-        ? (labelOf(ANSWERED_BY_LABELS, visit.answered_by))
-        : null;
-
+    const recordable = visit.status === 'in_progress' || visit.status === 'ended';
+    const canRecord = recordable && canRecordResults;
+    const canRedoResults = canCompleteSession && inEditSession;
+    const canPull = visit.status === 'in_progress' || canRedoResults;
     const gpsHref = gps?.lat && gps?.lng ? `https://www.google.com/maps?q=${gps.lat},${gps.lng}` : null;
+    const address = cleanAddress(visit.visit_address_text ?? visit.client_detailed_address);
+    const leadName = teamLeadName(currentTeam);
+    const phone = clientCard?.primaryMobile || clientCard?.contacts?.find(contact => contact.isPrimary)?.number || null;
 
-    function TeamCard({ data, label, muted }: { data: any; label: string; muted?: boolean }) {
-        const typed = typedTeam(data);
-        if (typed) return <TeamSlotsCard team={typed} label={label} muted={muted} />;
-        const roles = [
-            { key: 'supervisor', title: 'المشرف', icon: UserCheck },
-            { key: 'technician', title: 'الفني', icon: Wrench },
-            { key: 'trainee', title: 'المتدرّب', icon: User },
+    const isDocumented = (t: any) => t.result_id != null && t.final_decision != null;
+    const pendingTasks = documentedTasks.filter((t: any) => !isDocumented(t));
+    const taskTitle = (task: any) => `${task.arabic_label ?? task.task_type}${task.sequence_no > 1 && tasks.filter((t: any) => t.task_type === task.task_type).length > 1 ? ` #${task.sequence_no}` : ''}`;
+    /** This user can enter the task's result now. */
+    const awaitsEntry = (t: any) => t.result_id == null && t.status !== 'cancelled'
+        && hasVisitTaskResultModal(t.task_type) && (canRecord || canRedoResults);
+    // The page's main button opens the first of them.
+    const nextTask = pendingTasks.find(awaitsEntry) ?? null;
+
+    const stageHints: Record<string, string | null> = {
+        scheduled: visit.appointment_booked_at ? `حُجزت ${moment(visit.appointment_booked_at)}` : null,
+        in_progress: moment(geo?.actual_start_time),
+        ended: moment(geo?.actual_end_time),
+        completed: moment(visit.completed_at),
+        closed: moment(visit.closed_at),
+    };
+    const stageIndex = STAGES.indexOf(visit.status);
+    const stages: Stage[] = stageIndex >= 0
+        ? STAGES.map((key, index) => ({
+            key, label: labelOf(FIELD_VISIT_STATUS_LABELS, key), hint: index <= stageIndex ? stageHints[key] : null,
+            state: index < stageIndex || visit.status === 'closed' ? 'done' : index === stageIndex ? 'current' : 'next',
+        }))
+        : [
+            { key: 'scheduled', label: labelOf(FIELD_VISIT_STATUS_LABELS, 'scheduled'), hint: stageHints.scheduled, state: 'done' },
+            { key: visit.status, label: statusLabel, state: 'stopped' },
         ];
-        return (
-            <div className={`rounded-xl border p-4 ${muted ? 'bg-slate-50 border-slate-200' : 'bg-indigo-50/40 border-indigo-200'}`}>
-                <p className={`text-xs font-bold mb-3 ${muted ? 'text-slate-500' : 'text-indigo-700'}`}>{label}</p>
-                <div className="grid grid-cols-3 gap-3">
-                    {roles.map(({ key, title, icon: Icon }) => (
-                        <div key={key} className="flex items-center gap-2">
-                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${muted ? 'bg-slate-200' : 'bg-white'}`}>
-                                <Icon className={`w-4 h-4 ${muted ? 'text-slate-400' : 'text-indigo-500'}`} />
-                            </div>
-                            <div className="min-w-0">
-                                <p className="text-xs text-slate-400">{title}</p>
-                                <p className="text-xs font-semibold text-slate-700 truncate">{dash(data?.[key]?.name)}</p>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            </div>
-        );
+
+    const resultCount = (n: number) => counted(n, 'نتيجة مهمة واحدة', 'نتيجتا مهمتين', 'نتائج مهام', 'نتيجة مهمة');
+    const recordButton = nextTask && (
+        <Button icon={PencilLine} onClick={() => setResultTask(nextTask)}>سجّل نتيجة: {taskTitle(nextTask)}</Button>
+    );
+    const surveyButton = (primary: boolean) => (
+        <Button variant={primary ? 'primary' : 'secondary'} icon={ClipboardCheck} onClick={() => setSurveyOpen(true)}>الاستبيان</Button>
+    );
+
+    function nextStep(): NextStepView | null {
+        const checks = [
+            ...(documentedTasks.length > 0 ? [{
+                label: `نتائج المهام ${documentedTasks.length - pendingTasks.length} من ${documentedTasks.length}`,
+                done: pendingTasks.length === 0,
+            }] : []),
+            { label: survey?.is_skipped ? 'الاستبيان (تم تخطّيه)' : 'الاستبيان', done: surveyDone },
+        ];
+
+        // DEC-023 D6: edit mode comes before the visit's own status.
+        if (inEditSession) {
+            return {
+                tone: 'amber', kicker: 'الزيارة في وضع التعديل',
+                title: pendingTasks.length > 0 ? `بقي إعادة إدخال ${counted(pendingTasks.length, 'نتيجة مهمة واحدة', 'نتيجتي مهمتين', 'نتائج مهام', 'نتيجة مهمة')}` : 'كل النتائج مسجّلة، أنهِ التعديل',
+                text: windowOver
+                    ? 'انتهت المهلة: أكمل هذه الجلسة فقط، ولا يمكن تراجع جديد.'
+                    : resultEdit?.windowEndsAt ? `تنتهي المهلة ${moment(resultEdit.windowEndsAt)}.` : undefined,
+                checks: checks.slice(0, documentedTasks.length > 0 ? 1 : 0),
+                actions: <>
+                    {recordButton}
+                    {canCompleteSession && (
+                        <Button variant={pendingTasks.length > 0 ? 'secondary' : 'primary'} onClick={handleFinishEdit}
+                            loading={actionLoading === 'finish-edit'}>إنهاء التعديل</Button>
+                    )}
+                </>,
+            };
+        }
+
+        switch (visit.status) {
+            case 'scheduled': {
+                const late = visit.scheduled_date ? dayDiff(new Date(), visit.scheduled_date) : null;
+                const distance = late == null ? '' : counted(Math.abs(late), 'يوم واحد', 'يومين', 'أيام', 'يوماً');
+                return {
+                    tone: late != null && late > 0 ? 'amber' : 'blue', kicker: 'الخطوة التالية',
+                    title: late == null ? 'لم تبدأ الزيارة بعد'
+                        : late > 0 ? `مضى موعدها قبل ${distance} ولم تبدأ`
+                            : late === 0 ? 'موعدها اليوم' : `موعدها بعد ${distance}`,
+                    text: late != null && late > 0
+                        ? 'ابدأها إن كان الفريق عند الزبون، أو ألغِها لتعود مهامها إلى قائمة الانتظار.'
+                        : 'يبدؤها الفريق عند وصوله إلى الزبون.',
+                    actions: <>
+                        {canStart && <Button icon={Play} onClick={handleStart} loading={actionLoading === 'start'}>بدء الزيارة</Button>}
+                        {canCancel && <Button variant="secondary" icon={X} className="!text-rose-700" onClick={() => setCancelOpen(true)}
+                            loading={actionLoading === 'cancel'}>إلغاء الزيارة</Button>}
+                    </>,
+                };
+            }
+            case 'in_progress':
+                return {
+                    tone: 'blue', kicker: 'الخطوة التالية',
+                    title: pendingTasks.length > 0 ? `بقيت ${resultCount(pendingTasks.length)}` : documentedTasks.length > 0 ? 'كل النتائج مسجّلة، أنهِ الزيارة' : 'أنهِ الزيارة عند المغادرة',
+                    text: pendingTasks.length > 0 ? 'سجّل النتائج أثناء الزيارة، ثم أنهِها عند المغادرة.'
+                        : surveyDone ? 'تكتمل الزيارة تلقائياً بعد إنهائها.' : 'وبعدها يبقى الاستبيان لتكتمل.',
+                    checks: [...checks, { label: 'إنهاء الزيارة', done: false }],
+                    actions: <>
+                        {recordButton}
+                        {canEnd && <Button variant={recordButton ? 'secondary' : 'primary'} icon={Square} onClick={handleEnd}
+                            loading={actionLoading === 'end'}>إنهاء الزيارة</Button>}
+                    </>,
+                };
+            case 'ended': {
+                const missing = [
+                    pendingTasks.length > 0 ? resultCount(pendingTasks.length) : null,
+                    surveyDone ? null : 'الاستبيان',
+                ].filter(Boolean);
+                return {
+                    tone: 'amber', kicker: 'بقي لتكتمل الزيارة',
+                    title: missing.join(' و') || 'كل المطلوب مسجّل',
+                    text: missing.length > 0 ? 'تكتمل الزيارة تلقائياً عند تسجيل ما بقي.' : undefined,
+                    checks,
+                    actions: <>{recordButton}{!surveyDone && surveyButton(!recordButton)}</>,
+                };
+            }
+            case 'completed':
+                return {
+                    tone: canCloseVisit ? 'blue' : 'quiet', kicker: canCloseVisit ? 'الخطوة التالية' : 'لا شيء مطلوب منك',
+                    title: canCloseVisit ? 'الزيارة مكتملة وجاهزة للإقفال' : 'الزيارة مكتملة',
+                    text: !allTasksHaveFinalDecision ? 'لا يمكن إقفالها قبل أن يكون لكل مهمة نتيجة نهائية.'
+                        : canEditVisitResults && resultEdit?.windowEndsAt ? `يمكن تعديل النتائج حتى ${moment(resultEdit.windowEndsAt)}.`
+                            : canCloseVisit ? 'بعد الإقفال لا تُعدَّل إلا بصلاحية فتح الزيارة.' : undefined,
+                    checks,
+                    actions: canCloseVisit
+                        ? <Button icon={Lock} onClick={handleClose} loading={actionLoading === 'close'}>إقفال الزيارة</Button> : undefined,
+                };
+            case 'closed':
+                return {
+                    tone: 'quiet', kicker: 'لا شيء مطلوب', title: 'الزيارة مغلقة',
+                    text: visit.closed_at ? `أُقفلت ${moment(visit.closed_at)}.` : undefined,
+                    checks,
+                    actions: canReopen
+                        ? <Button variant="secondary" icon={Unlock} onClick={handleReopen} loading={reopening}>فتح الزيارة</Button> : undefined,
+                };
+            case 'cancelled':
+                return {
+                    tone: 'red', kicker: 'سبب الإلغاء', title: visit.cancellation_reason_label || 'غير مسجّل',
+                    text: visit.cancellation_notes || undefined,
+                };
+            default:
+                return null;
+        }
     }
 
-    function PurchaseRecordCard({ record: r }: { record: any }) {
-        const isDevice = r.itemType === 'device';
-        const isEmergency = r.itemType === 'emergency_part';
-        const typeConfig: Record<string, { label: string; icon: any; iconClass: string; badgeClass: string }> = {
-            device:         { label: 'جهاز',              icon: Smartphone, iconClass: 'text-blue-500',    badgeClass: 'bg-blue-50 text-blue-600'    },
-            periodic_part:  { label: 'قطعة صيانة دورية', icon: Wrench,      iconClass: 'text-emerald-500', badgeClass: 'bg-emerald-50 text-emerald-600' },
-            emergency_part: { label: 'قطعة صيانة طوارئ', icon: Zap,         iconClass: 'text-orange-500',  badgeClass: 'bg-orange-50 text-orange-600' },
-            accessory:      { label: 'اكسسوار',           icon: Puzzle,      iconClass: 'text-purple-500',  badgeClass: 'bg-purple-50 text-purple-600' },
-        };
-        const tc = typeConfig[r.itemType] ?? typeConfig.accessory;
-        const TypeIcon = tc.icon;
+    function renderTask(task: any) {
+        const hasResult = task.result_id != null;
+        const cancelled = task.status === 'cancelled' && !hasResult;
+        // DEC-004 D15: results may be recorded while the visit is `in_progress` and stay
+        // editable after it is `ended`; the visit completes once the last one + survey are in.
+        // The server records a result only with tasks.results.record (2026-11-04).
+        const canOpenResultModal = hasVisitTaskResultModal(task.task_type);
+        const awaitsResult = recordable && !hasResult && !cancelled;
+        const canRecordTask = canRecord && awaitsResult && canOpenResultModal;
+        const revertible = revertibleTypes.includes(task.task_type);
+        // A revertible result is corrected only by reverting it (DEC-023 §3).
+        // Not revertible yet: the editor saves it again, inside the window.
+        const canEditResult = canEditVisitResults && visit.status === 'completed' && hasResult && canOpenResultModal && !revertible;
+        const canRevert = canEditVisitResults && hasResult && revertible;
+        // DEC-023 D4: a reverted task waits for its new result in the same visit.
+        const canRedo = canRedoResults && !hasResult && !cancelled && canOpenResultModal;
+        const canUnpull = canPull && task.added_via === 'pull' && !hasResult && !cancelled;
+        const actionable = canRecordTask || canRedo;
+        const result = hasResult ? resultView(task) : null;
+        const outcome = hasResult ? outcomeView(task) : null;
+        const reason = hasResult ? labelOf(REASON_LABELS, REASON_LABELS[task.reason_label] ?? task.reason_label ?? task.reason_code) : null;
+        const finance = task.maintenanceFinance;
+        const unpaid = finance ? Math.max(finance.attempt.charge - finance.attempt.paid, 0) : 0;
+        const offers = taskOffers(task);
+        const due = task.usdDue ? task.usdDue.dueTodaySyp : task.expectedAmountSyp;
+        const meta = [
+            task.contract_number && `عقد ${task.contract_number}`,
+            task.device_model_name,
+            task.device_serial_number && `جهاز ${task.device_serial_number}`,
+            due != null && !hasResult && `المطلوب ${money(Number(due))}`,
+        ].filter(Boolean).join('، ') || (task.task_family === 'marketing' ? 'تسويق' : 'خدمة');
+
+        const side = result ? (
+            <ResultBadge tone={result.tone} label={result.label} outcome={outcome}
+                detail={[reason && `السبب: ${reason}`, moment(task.closed_at)].filter(Boolean).join('، ')} />
+        ) : canRecordTask ? (
+            <Button size="sm" variant="secondary" icon={PencilLine} onClick={() => setResultTask(task)}>تسجيل النتيجة</Button>
+        ) : canRedo ? (
+            <Button size="sm" variant="secondary" icon={PencilLine} onClick={() => setResultTask(task)}>إعادة إدخال النتيجة</Button>
+        ) : cancelled ? (
+            <Tag tone="red">{visit.status === 'cancelled' ? 'أُلغيت مع الزيارة' : 'ملغاة'}</Tag>
+        ) : awaitsResult ? (
+            <span className="text-xs text-slate-500">{canRecordResults ? 'تسجيل نتيجة هذا النوع غير متاح بعد' : 'لا تملك صلاحية تسجيل النتيجة'}</span>
+        ) : visit.status === 'scheduled' ? <Tag>تنتظر بدء الزيارة</Tag>
+            : visit.status === 'completed' ? <Tag tone="amber">بانتظار إعادة إدخال النتيجة</Tag>
+                : <Tag>{labelOf(TASK_STATUS_LABELS, task.status)}</Tag>;
+
+        const canCreateContract = contractDemoTaskIds.includes(Number(task.id));
+        const hasActions = canCreateContract || canEditResult || canRevert || canUnpull;
+
         return (
-            <div className={`rounded-2xl border p-4 ${isDevice ? 'bg-blue-50/50 border-blue-200' : isEmergency ? 'bg-orange-50/50 border-orange-200' : 'bg-slate-50 border-slate-200'}`}>
-                <div className="flex items-center gap-2 mb-2">
-                    <TypeIcon className={`w-3.5 h-3.5 ${tc.iconClass}`} />
-                    <span className="text-xs font-bold text-slate-700">{r.sourceLabel}</span>
-                    <span className="text-xs text-slate-400">{r.purchaseDate}</span>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-black text-slate-800">{r.itemName}</span>
-                    {r.itemCode && <span className="text-xs font-mono text-slate-400 bg-white px-1.5 py-0.5 rounded border border-slate-200">{r.itemCode}</span>}
-                    <span className={`text-xs px-1.5 py-0.5 rounded ${tc.badgeClass}`}>{tc.label}</span>
-                </div>
-                <div className="flex items-center gap-2 mt-2 flex-wrap">
-                    <span className="text-xs font-black text-slate-700">
-                        {Number(r.totalPrice).toLocaleString('ar-SY', { numberingSystem: 'latn' })} ل.س
-                    </span>
-                    {r.quantity > 1 && <span className="text-xs text-slate-500">كمية: {r.quantity}</span>}
-                </div>
-            </div>
-        );
-    }
-
-    return (
-        <div className="h-full overflow-y-auto custom-scroll bg-slate-50/40">
-            {/* ── Header ── */}
-            <div className="bg-white border-b border-slate-200 px-6 py-4 flex items-center gap-4 sticky top-0 z-10">
-                <button onClick={() => navigate(-1)}
-                    className="w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center hover:bg-slate-50 text-slate-500">
-                    <ArrowRight className="w-4 h-4" />
-                </button>
-                <div className="flex-1">
-                    <h1 className="text-2xl font-bold text-slate-800">
-                        {visit.client_name ?? `زيارة #${visit.id}`}
-                        <span className="text-slate-300 font-mono text-sm mr-2">#{visit.id}</span>
-                    </h1>
-                    <div className="flex items-center gap-2 mt-0.5">
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${status.bg} ${status.color}`}>{status.label}</span>
-                        {visit.scheduled_date && <span className="text-xs text-slate-400">{formatDate(visit.scheduled_date)}</span>}
-                        {visit.origin_type && (
-                            <span className="text-xs text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                {labelOf(ORIGIN_LABELS, visit.origin_type)}
-                            </span>
-                        )}
-                    </div>
-                </div>
-
-                {/* Action buttons */}
-                <div className="flex items-center gap-2">
-                    {canCreateComplaint && (
-                        <button onClick={() => navigate(`/complaints/new?visitId=${visit.id}`)}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 text-sm font-bold hover:bg-amber-100 transition-colors">
-                            <AlertTriangle className="w-4 h-4" /><span>تسجيل شكوى</span>
-                        </button>
-                    )}
-                    {canStart && (
-                        <button onClick={handleStart} disabled={actionLoading === 'start'}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 text-white text-sm font-bold hover:bg-blue-500 disabled:opacity-60 transition-colors">
-                            {actionLoading === 'start' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-                            <span>بدء الزيارة</span>
-                        </button>
-                    )}
-                    {canCancel && (
-                        <button onClick={() => setCancelOpen(true)} disabled={actionLoading === 'cancel'}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 text-white text-sm font-bold hover:bg-rose-500 disabled:opacity-60 transition-colors">
-                            {actionLoading === 'cancel' ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />}
-                            <span>إلغاء الزيارة</span>
-                        </button>
-                    )}
-                    {canEnd && (
-                        <button onClick={handleEnd} disabled={actionLoading === 'end'}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 text-white text-sm font-bold hover:bg-amber-500 disabled:opacity-60 transition-colors">
-                            {actionLoading === 'end' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Square className="w-4 h-4" />}
-                            <span>إنهاء الزيارة</span>
-                        </button>
-                    )}
-                    {canCloseVisit && (
-                        <button onClick={handleClose} disabled={actionLoading === 'close'}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 text-white text-sm font-bold hover:bg-slate-700 disabled:opacity-60 transition-colors">
-                            {actionLoading === 'close' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-                            <span>إقفال المهام</span>
-                        </button>
-                    )}
-                    {canManageReferral && (
-                        <button onClick={() => setReferralOpen(true)}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 text-white text-sm font-bold hover:bg-sky-500 transition-colors">
-                            <ListPlus className="w-4 h-4" /><span>اللائحة</span>
-                        </button>
-                    )}
-                    {canManageReferral && (
-                        <button onClick={() => setSurveyOpen(true)}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-600 transition-colors">
-                            <ClipboardCheck className="w-4 h-4" /><span>الاستبيان</span>
-                        </button>
-                    )}
-                    {visit.status === 'closed' && canReopen && (
-                        <button
-                            onClick={async () => {
-                                const reason = await promptDialog({ message: 'سبب فتح الزيارة المُقفلة:' });
-                                if (!reason || !reason.trim()) return;
-                                setReopening(true);
-                                try { await api.fieldVisits.reopen(visit.id, reason.trim()); await load(); }
-                                catch (e: any) { void alertDialog(e?.message ?? 'فشل الفتح'); }
-                                finally { setReopening(false); }
-                            }}
-                            disabled={reopening}
-                            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-violet-600 text-white text-sm font-bold hover:bg-violet-500 disabled:opacity-60 transition-colors">
-                            {reopening ? <Loader2 className="w-4 h-4 animate-spin" /> : <Unlock className="w-4 h-4" />}
-                            <span>فتح المُقفل</span>
-                        </button>
-                    )}
-                    {visit.status === 'closed' && !canReopen && (
-                        <span className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 text-slate-500 text-xs">
-                            <Lock className="w-3.5 h-3.5" /> مُقفلة
-                        </span>
-                    )}
-                </div>
-            </div>
-
-            <div className="p-6 space-y-5 max-w-4xl mx-auto">
-
-                {/* ── ١) معلومات الموعد ── */}
-                <Section icon={CalendarClock} title="معلومات الموعد" accent="text-sky-600">
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-y-4 gap-x-4">
-                        <Field icon={Calendar} label="تاريخ التنفيذ" value={formatDate(visit.scheduled_date)} />
-                        <Field icon={Clock} label="الموعد المتوقع للوصول" value={visit.scheduled_time} mono />
-                        <Field icon={Headphones} label="من رد على الاتصال" value={answeredByLabel} />
-                        <Field icon={Calendar} label="تاريخ حجز الموعد" value={formatDate(visit.appointment_booked_at)} />
-                        <Field icon={Clock} label="وقت حجز الموعد" value={formatTime(visit.appointment_booked_at)} mono />
-                        <Field icon={User} label="التيليماركتر" value={visit.telemarketer_name} />
-                        <Field icon={Droplets} label="مصدر المياه" value={visit.client_water_source} />
-                        <Field icon={MessageSquare} label="ملاحظات التيليماركتر" value={visit.telemarketer_notes} full />
-                        <Field icon={ClipboardList} label="تعليمات للفريق الميداني" value={visit.field_instructions} full />
-                    </div>
-                </Section>
-
-                {/* ── ٣) محطة نطاق العمل والموقع ── */}
-                <Section icon={MapIcon} title="محطة نطاق العمل والموقع" accent="text-rose-600">
-                    {station.length > 0 ? (
-                        <div className="flex items-center gap-1.5 flex-wrap mb-4">
-                            {station.map((s: any, i: number) => (
-                                <span key={s.id} className="flex items-center gap-1.5">
-                                    {i > 0 && <ChevronLeft className="w-3.5 h-3.5 text-slate-300" />}
-                                    <span className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
-                                        i === station.length - 1 ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-slate-100 text-slate-600'
-                                    }`}>{s.name}</span>
-                                </span>
+            <TaskCard key={task.id} icon={taskIcon(task.task_type)} title={taskTitle(task)} meta={meta} side={side}
+                tone={outcome?.tone ?? result?.tone ?? (cancelled ? 'red' : actionable ? 'blue' : 'gray')} highlighted={actionable}
+                badge={task.added_via === 'pull' ? <Tag>أُضيفت أثناء الزيارة</Tag> : undefined}>
+                {task.closing_notes && (
+                    <p className="whitespace-pre-wrap rounded-xl bg-slate-50 px-3.5 py-2 text-sm text-slate-600 [overflow-wrap:anywhere]">{task.closing_notes}</p>
+                )}
+                {offers.length > 0 && <OfferRows offers={offers} />}
+                {finance && (
+                    <Fold icon={Wrench} defaultOpen
+                        title={`القطع والمبالغ، مدفوع ${money(finance.attempt.paid)}${unpaid > 0 ? ` و${finance.paymentType === 'installment' ? 'مقسّط' : 'باقٍ'} ${money(unpaid)}` : ''}`}>
+                        <MaintenanceFinanceBlock finance={finance} />
+                    </Fold>
+                )}
+                {/* DEC-023 D5: reverted results stay visible, never deleted. */}
+                {task.revertedResults?.length > 0 && (
+                    <Fold icon={RotateCcw} title={`نتائج متراجَع عنها (${task.revertedResults.length})`}>
+                        <ul className="space-y-1.5 text-xs text-slate-500">
+                            {task.revertedResults.map((old: any) => (
+                                <li key={old.id}>
+                                    <span className="font-semibold line-through">{taskDecisionLabel(old.finalDecision, task.task_type)}</span>
+                                    {'، '}تراجع {old.revertedBy ?? 'مستخدم غير معروف'} {moment(old.revertedAt)}
+                                    {old.operationId != null && `، عملية #${old.operationId}`}
+                                    {old.reason && `، السبب: ${old.reason}`}
+                                </li>
                             ))}
-                        </div>
-                    ) : (
-                        <p className="text-sm text-slate-400 mb-4">لم تُحدَّد المحطة بعد</p>
-                    )}
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-y-4 gap-x-4">
-                        {/* Client-address decision 5: a finished visit shows the address saved at booking. */}
-                        <Field
-                            icon={MapPin}
-                            label={visit.visit_address_saved ? 'العنوان وقت الحجز' : 'العنوان التفصيلي'}
-                            value={visit.visit_address_text ?? visit.client_detailed_address}
-                            full
-                        />
-                        {gpsHref ? (
-                            <div>
-                                <p className="text-xs text-slate-400 font-medium flex items-center gap-1"><Navigation className="w-3 h-3" /> الموقع على الخريطة</p>
-                                <a href={gpsHref} target="_blank" rel="noreferrer"
-                                    className="text-sm font-semibold text-sky-600 hover:underline mt-1 inline-flex items-center gap-1">
-                                    <MapPin className="w-3.5 h-3.5" /><span dir="ltr">{Number(gps.lat).toFixed(5)}, {Number(gps.lng).toFixed(5)}</span>
-                                </a>
-                            </div>
-                        ) : (
-                            <Field icon={Navigation} label="الموقع على الخريطة" value={null} />
+                        </ul>
+                    </Fold>
+                )}
+                {hasActions && (
+                    <div className="flex flex-wrap items-center gap-2">
+                        {canCreateContract && (
+                            <Button size="sm" icon={FileText}
+                                onClick={() => navigate(`/contracts/new?visitId=${visit.id}&visitTaskId=${task.id}`)}>إنشاء عقد للزبون</Button>
                         )}
-                    </div>
-                </Section>
-
-                {/* ── ٢) بيانات الزبون — ClientSnapshot المستوى الثاني ── */}
-                <Section icon={User} title="بيانات الزبون" accent="text-indigo-600">
-                    {visit.clientSnapshot
-                        ? <ContextClientCard path={`/field-visits/${visit.id}`} />
-                        : <p className="text-sm text-slate-400 text-center py-3">لا تتوفر بيانات الزبون</p>}
-                </Section>
-
-                {/* ── ٤) الفريق المسؤول ── */}
-                <Section icon={Users} title="الفريق المسؤول عن الزيارة" accent="text-indigo-600"
-                    action={canReassignTeam ? (
-                        <button
-                            onClick={() => setReassignOpen(true)}
-                            className="flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-500">
-                            <RefreshCw className="w-3.5 h-3.5" /> تغيير الفريق
-                        </button>
-                    ) : undefined}>
-                    <div className="space-y-3">
-                        <TeamCard data={currentTeam} label={replacedTeam ? 'الفريق الرديف (المسؤول حالياً)' : 'الفريق المكلّف'} />
-                        {replacedTeam && (
-                            <div>
-                                <TeamCard data={replacedTeam} label="الفريق الأصلي (المُستبدَل)" muted />
-                                {team.reassigned_at && (
-                                    <p className="text-xs text-slate-400 mt-1.5 flex items-center gap-1">
-                                        <Repeat className="w-3 h-3" /> تاريخ التغيير: {formatDate(team.reassigned_at)} {formatTime(team.reassigned_at)}
-                                    </p>
-                                )}
-                            </div>
+                        {canEditResult && (
+                            <Button size="sm" variant="secondary" icon={PencilLine} onClick={() => setEditReasonTask(task)}>تعديل النتيجة</Button>
                         )}
-                        {teamChanges.length > 0 && (
-                            <div className="rounded-xl border border-slate-200 p-3">
-                                <p className="text-xs font-bold text-slate-500 mb-2">سجل تغيير الفريق</p>
-                                <div className="space-y-2">
-                                    {teamChanges.map((c: any) => (
-                                        <div key={c.id} className="text-xs text-slate-600 border-t border-slate-100 pt-2 first:border-t-0 first:pt-0">
-                                            <p className="text-slate-400">
-                                                {formatDate(c.changedAt)} {formatTime(c.changedAt)}
-                                                {c.changedByName ? ` · ${c.changedByName}` : ''}
-                                            </p>
-                                            <p>
-                                                <span className="line-through text-slate-400">{teamMembersLabel(c.from)}</span>
-                                                {' ← '}
-                                                <span className="font-semibold text-slate-700">{teamMembersLabel(c.to)}</span>
-                                            </p>
-                                            <p className="text-slate-500">السبب: {c.reasonLabel ?? '—'}{c.note ? ` — ${c.note}` : ''}</p>
-                                        </div>
-                                    ))}
-                                </div>
-                            </div>
+                        {/* D17: same permission and window as the revert, no edit mode. */}
+                        {canRevert && task.source_open_task_id != null && (
+                            <CorrectResultButton openTaskId={Number(task.source_open_task_id)} className="!rounded-full"
+                                resultId={Number(task.result_id)} onDone={() => void load()} />
                         )}
-                    </div>
-                </Section>
-
-                {/* ── ٥) لائحة الأسماء ── */}
-                <Section icon={ListPlus} title="لائحة الأسماء المقترحة" accent="text-sky-600"
-                    action={canManageReferral ? (
-                        <button onClick={() => setReferralOpen(true)}
-                            className="flex items-center gap-1 text-xs font-bold text-sky-600 hover:text-sky-500">
-                            <ListPlus className="w-3.5 h-3.5" /> {sheet ? 'تعديل اللائحة' : 'إضافة لائحة'}
-                        </button>
-                    ) : undefined}>
-                    {sheet ? (
-                        <div className="flex items-center gap-4 flex-wrap">
-                            <div className="flex items-center gap-2">
-                                <div className="w-9 h-9 rounded-lg bg-sky-50 flex items-center justify-center">
-                                    <ListPlus className="w-5 h-5 text-sky-600" />
-                                </div>
-                                <div>
-                                    <p className="text-sm font-bold text-slate-800">لائحة باسم {visit.client_name}</p>
-                                    <p className="text-xs text-slate-400">رقم اللائحة #{sheet.id}</p>
-                                </div>
-                            </div>
-                            <div className="flex items-center gap-2 mr-auto">
-                                <div className="text-center px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200">
-                                    <p className="text-base font-black text-sky-700">{sheet.target_candidates ?? 0}</p>
-                                    <p className="text-xs text-sky-600">أسماء مقترحة</p>
-                                </div>
-                            </div>
-                        </div>
-                    ) : (
-                        <p className="text-sm text-slate-400 text-center py-3">
-                            {canManageReferral ? 'لا توجد لائحة بعد — أضف عدد الأسماء التي اقترحها الزبون.' : 'لم تُنشأ لائحة أسماء لهذه الزيارة.'}
-                        </p>
-                    )}
-                </Section>
-
-                {/* DEC-023 D6: edit mode banner */}
-                {inEditSession && (
-                    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
-                        <PencilLine className="h-5 w-5 shrink-0 text-amber-600" />
-                        <div className="flex-1 min-w-[12rem]">
-                            <p className="text-sm font-bold text-amber-800">الزيارة في وضع التعديل</p>
-                            <p className="text-xs text-amber-700">
-                                أعد إدخال نتيجة كل مهمة تراجعت عنها، ثم أنهِ التعديل.
-                                {windowOver
-                                    ? <> انتهت المهلة: أكمل هذه الجلسة فقط، ولا يمكن تراجع جديد.</>
-                                    : resultEdit?.windowEndsAt && <> المهلة تنتهي {new Date(resultEdit.windowEndsAt).toLocaleString('ar-SY-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' })}.</>}
-                            </p>
-                        </div>
-                        {canCompleteSession && (
-                            <button onClick={handleFinishEdit} disabled={actionLoading === 'finish-edit'}
-                                className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-sm font-bold text-white hover:bg-amber-500 disabled:opacity-60">
-                                {actionLoading === 'finish-edit' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                                إنهاء التعديل
-                            </button>
+                        {canRevert && (
+                            <Button size="sm" variant="secondary" icon={RotateCcw} className="!text-amber-800" onClick={() => handleRevert(task)}
+                                loading={actionLoading === `revert-${task.id}`}>تراجع من هنا</Button>
+                        )}
+                        {/* DEC-010 D-PB8: undo a pulled, still-pending task */}
+                        {canUnpull && (
+                            <Button size="sm" variant="secondary" icon={X} className="!text-rose-700" onClick={() => handleRemovePulled(task.id)}
+                                loading={removingTaskId === task.id}>إلغاء السحب</Button>
                         )}
                     </div>
                 )}
+            </TaskCard>
+        );
+    }
 
-                {/* ── ٦) مهام الزيارة ── */}
-                <Section icon={ClipboardList} title={`مهام الزيارة (${tasks.length})`} accent="text-indigo-600"
-                    // DEC-023 D4/D6: in edit mode the editor pulls the task a re-entered result created.
-                    action={visit.status === 'in_progress' || (canCompleteSession && inEditSession) ? (
-                        <button onClick={() => setPullOpen(true)}
-                            className="flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-500">
-                            <ListPlus className="w-3.5 h-3.5" /> سحب مهمة
+    const step = nextStep();
+    const executed = Boolean(geo?.actual_start_time);
+    const executionPanel = executed && (
+        <Panel icon={Flag} title="التنفيذ الفعلي"><ExecutionPanel geo={geo} scheduledDate={visit.scheduled_date} /></Panel>
+    );
+    const showDocuments = canManageReferral || Boolean(survey) || Boolean(sheet);
+
+    return (
+        <div className="custom-scroll h-full overflow-y-auto bg-slate-50/40">
+            <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
+
+                {/* ── Who, when, where, and how far the visit got ── */}
+                <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                    <div className="flex flex-wrap items-center gap-4 bg-gradient-to-l from-sky-50 to-white px-5 py-4">
+                        <button type="button" onClick={() => navigate(-1)} aria-label="رجوع"
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50">
+                            <ArrowRight className="h-4 w-4" />
                         </button>
-                    ) : undefined}>
-                    {tasks.length === 0 && <p className="text-sm text-slate-400 text-center py-4">لا توجد مهام مرتبطة بهذه الزيارة</p>}
-                    <div className="space-y-3">
-                        {tasks.map((task: any) => {
-                            const ts = TASK_STATUS_LABELS[task.status] ?? { label: labelOf({}, task.status), color: 'text-slate-500', bg: 'bg-slate-100' };
-                            const hasResult = task.result_id != null;
-                            // DEC-004 D15: task results may be recorded while the visit is
-                            // `in_progress` (during the field work) and remain editable
-                            // after it transitions to `ended`. The visit auto-completes
-                            // once the last task result + the survey are in place.
-                            // The server records a result only with tasks.results.record: without
-                            // it the wizard opened and every save failed (2026-11-04).
-                            const recordable = (visit.status === 'in_progress' || visit.status === 'ended') && !hasResult;
-                            const canRecord = recordable && canRecordResults;
-                            const canOpenResultModal = hasVisitTaskResultModal(task.task_type);
-                            const revertible = revertibleTypes.includes(task.task_type);
-                            // A revertible result is corrected only by reverting it (DEC-023 §3).
-                            // Not revertible yet (maintenance): the editor saves it again, inside the window.
-                            const canEditResult = canEditVisitResults && visit.status === 'completed' && hasResult && canOpenResultModal && !revertible;
-                            const canRevert = canEditVisitResults && hasResult && revertible;
-                            // DEC-023 D4: a reverted task waits for its new result in the same visit.
-                            const canRedo = canCompleteSession && inEditSession && !hasResult
-                                && task.status !== 'cancelled' && canOpenResultModal;
-                            const decisionMeta = getFinalDecisionMeta(task.final_decision, task.task_type);
-                            const outcomeMeta = getDerivedOutcomeMeta(task);
-                            return (
-                                <div key={task.id} className="rounded-xl border border-slate-200 p-4">
-                                    <div className="flex items-start justify-between gap-3">
-                                        <div>
-                                            <p className="text-sm font-bold text-slate-800">
-                                                {task.arabic_label ?? task.task_type}
-                                                {task.sequence_no > 1 && <span className="text-slate-400 font-normal"> #{task.sequence_no}</span>}
-                                            </p>
-                                            <p className="text-xs text-slate-500 mt-0.5">
-                                                {task.task_family === 'marketing' ? 'تسويق' : 'خدمة'}
-                                                {task.contract_number && (
-                                                    <span className="text-slate-400"> · عقد {task.contract_number}{task.device_model_name ? ` — ${task.device_model_name}` : ''}</span>
-                                                )}
-                                                {task.device_serial_number && (
-                                                    <span className="text-blue-600 font-bold"> · جهاز {task.device_serial_number}</span>
-                                                )}
-                                            </p>
-                                        </div>
-                                        <span className={`text-xs font-bold px-2 py-1 rounded-full shrink-0 ${ts.bg} ${ts.color}`}>{ts.label}</span>
-                                    </div>
-
-                                    {hasResult && task.final_decision && (
-                                        <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3">
-                                            <div className="grid gap-2 md:grid-cols-2">
-                                                <div className="rounded-xl border border-white bg-white px-3 py-2 shadow-sm">
-                                                    <div className="mb-1 text-xs font-bold text-slate-400">النتيجة</div>
-                                                    <span className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-black ${decisionMeta.cls}`}>
-                                                        {decisionMeta.label}
-                                                    </span>
-                                                </div>
-                                                <div className="rounded-xl border border-white bg-white px-3 py-2 shadow-sm">
-                                                    <div className="mb-1 text-xs font-bold text-slate-400">المحصلة</div>
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <span className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-black ${outcomeMeta.cls}`}>
-                                                            {outcomeMeta.label}
-                                                        </span>
-                                                        {outcomeMeta.detail && (
-                                                            <span className="text-xs font-semibold text-slate-500">{outcomeMeta.detail}</span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            {outcomeMeta.counts.total > 0 && (
-                                                <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-bold">
-                                                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">العروض: {outcomeMeta.counts.total}</span>
-                                                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700">مقبول: {outcomeMeta.counts.accepted}</span>
-                                                    <span className="rounded-full bg-rose-50 px-2 py-0.5 text-rose-700">رفض: {outcomeMeta.counts.rejected}</span>
-                                                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-700">مهلة: {outcomeMeta.counts.extension}</span>
-                                                </div>
-                                            )}
-                                            {task.closing_notes && (
-                                                <div className="mt-2 rounded-xl bg-white px-3 py-2 text-xs text-slate-600">
-                                                    <span className="font-bold text-slate-500">ملاحظات النتيجة: </span>{task.closing_notes}
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    {/* DEC-023 D5: النتائج المتراجَع عنها تبقى ظاهرة ولا تُحذف */}
-                                    {Array.isArray(task.revertedResults) && task.revertedResults.length > 0 && (
-                                        <div className="mt-3 space-y-1.5 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-2.5">
-                                            <p className="flex items-center gap-1 text-xs font-bold text-slate-500">
-                                                <RotateCcw className="h-3.5 w-3.5" /> نتائج متراجَع عنها ({task.revertedResults.length})
-                                            </p>
-                                            {task.revertedResults.map((old: any) => (
-                                                <div key={old.id} className="text-xs text-slate-500">
-                                                    <span className="font-semibold line-through">{taskDecisionLabel(old.finalDecision, task.task_type)}</span>
-                                                    {' · '}تراجع {old.revertedBy ?? '—'} في {new Date(old.revertedAt).toLocaleString('ar-SY-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' })}
-                                                    {old.operationId != null && <span className="text-slate-400"> · عملية #{old.operationId}</span>}
-                                                    {old.reason && <span> · السبب: {old.reason}</span>}
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-
-                                    {/* القطع والمبالغ لمهام الصيانة بهذه الزيارة */}
-                                    {task.maintenanceFinance && <MaintenanceFinanceBlock finance={task.maintenanceFinance} />}
-
-                                    {/* الإجراء حسب حالة الزيارة */}
-                                    <div className="mt-3 flex items-center gap-2 flex-wrap">
-                                        {visit.status === 'scheduled' && <span className="text-xs text-slate-400">عرض فقط — لم تبدأ الزيارة</span>}
-                                        {visit.status === 'cancelled' && <span className="text-xs text-slate-400">الزيارة ملغاة</span>}
-                                        {canRecord && canOpenResultModal && (
-                                            <button onClick={() => setResultTask(task)}
-                                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-500 transition-colors">
-                                                <ClipboardCheck className="w-3.5 h-3.5" /> تسجيل النتيجة
-                                            </button>
-                                        )}
-                                        {recordable && !canRecordResults && (
-                                            <span className="text-xs text-slate-400">لا تملك صلاحية تسجيل النتيجة</span>
-                                        )}
-                                        {canRecord && !canOpenResultModal && (
-                                            <span className="text-xs text-amber-600 bg-amber-50 px-2 py-1 rounded inline-flex items-center gap-1">
-                                                <AlertCircle className="w-3 h-3" /> تسجيل نتيجة هذا النوع قيد التطوير
-                                            </span>
-                                        )}
-                                        {canEditResult && (
-                                            <button onClick={() => setEditReasonTask(task)}
-                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100 transition-colors">
-                                                <ClipboardCheck className="w-3.5 h-3.5" /> تعديل النتيجة
-                                            </button>
-                                        )}
-                                        {task.task_type === 'device_demo' && contractContextNote && contractDemoTaskIds.length === 0 && (
-                                            <span className="text-xs text-amber-700 bg-amber-50 px-2 py-1 rounded inline-flex items-center gap-1">
-                                                <AlertCircle className="w-3 h-3" /> لا يمكن إنشاء عقد من هذه الزيارة: {contractContextNote}
-                                            </span>
-                                        )}
-                                        {contractDemoTaskIds.includes(Number(task.id)) && (
-                                            <button
-                                                type="button"
-                                                onClick={() => navigate(`/contracts/new?visitId=${visit.id}&visitTaskId=${task.id}`)}
-                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 transition-colors"
-                                            >
-                                                <FileText className="w-3.5 h-3.5" />
-                                                إنشاء عقد للزبون
-                                            </button>
-                                        )}
-                                        {/* D17: same permission and window as the revert, no edit mode. */}
-                                        {canRevert && task.result_id != null && task.source_open_task_id != null && (
-                                            <CorrectResultButton openTaskId={Number(task.source_open_task_id)}
-                                                resultId={Number(task.result_id)} onDone={() => void load()} />
-                                        )}
-                                        {canRevert && (
-                                            <button onClick={() => handleRevert(task)} disabled={actionLoading === `revert-${task.id}`}
-                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 disabled:opacity-60 transition-colors">
-                                                {actionLoading === `revert-${task.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />} تراجع من هنا
-                                            </button>
-                                        )}
-                                        {canRedo && (
-                                            <button onClick={() => setResultTask(task)}
-                                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-500 transition-colors">
-                                                <ClipboardCheck className="w-3.5 h-3.5" /> إعادة إدخال النتيجة
-                                            </button>
-                                        )}
-                                        {visit.status === 'completed' && !hasResult && !canRedo && task.status !== 'cancelled' && (
-                                            <span className="text-xs text-amber-700">بانتظار إعادة إدخال النتيجة</span>
-                                        )}
-                                        {!canRecord && hasResult && !canEditResult && (
-                                            <span className="text-xs text-emerald-600 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> النتيجة مسجّلة</span>
-                                        )}
-                                        {/* DEC-010 D-PB8: undo a pulled, still-pending task */}
-                                        {(visit.status === 'in_progress' || (canCompleteSession && inEditSession))
-                                            && task.added_via === 'pull' && !hasResult && task.status !== 'cancelled' && (
-                                            <button onClick={() => handleRemovePulled(task.id)} disabled={removingTaskId === task.id}
-                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 disabled:opacity-60 transition-colors">
-                                                {removingTaskId === task.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <XCircle className="w-3.5 h-3.5" />} إلغاء السحب
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </Section>
-
-                {/* ── ٧) محصلة الزيارة ── */}
-                <Section icon={Flag} title="محصلة الزيارة" accent="text-emerald-600">
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-y-4 gap-x-4">
-                        <Field icon={Calendar} label="تاريخ الزيارة الفعلي" value={formatDate(geo?.actual_start_time)} />
-                        <Field icon={Clock} label="وقت بدء الزيارة" value={formatTime(geo?.actual_start_time)} mono />
-                        <Field icon={Clock} label="وقت انتهاء الزيارة" value={formatTime(geo?.actual_end_time)} mono />
-                        <Field icon={Clock} label="مدة الزيارة" value={geo?.duration_minutes != null ? `${geo.duration_minutes} دقيقة` : null} />
-                        <Field icon={Ruler} label="مسافة التنقل" value={geo?.distance_meters != null ? `${geo.distance_meters} م` : null} />
-                        <div>
-                            <p className="text-xs text-slate-400 font-medium flex items-center gap-1"><Flag className="w-3 h-3" /> حالة الزيارة</p>
-                            <span className={`inline-block text-xs font-bold px-2 py-0.5 rounded-full mt-1 ${status.bg} ${status.color}`}>{status.label}</span>
+                        <span className="hidden h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-sky-500 text-white sm:flex"><User className="h-6 w-6" /></span>
+                        <div className="min-w-[13rem] flex-1">
+                            <h1 className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xl font-bold text-slate-800">
+                                {visit.client_name ?? 'زيارة ميدانية'}
+                                <Tag tone={STATUS_TONES[visit.status] ?? 'gray'}>{statusLabel}</Tag>
+                                <span className="text-xs font-normal text-slate-500">زيارة <span dir="ltr">#{visit.id}</span></span>
+                            </h1>
+                            <ul className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-sm text-slate-600">
+                                {visit.scheduled_date && (
+                                    <li className="inline-flex items-center gap-1.5"><CalendarClock className="h-4 w-4 text-sky-500" />
+                                        {[longDate(visit.scheduled_date), slotTime(visit.scheduled_time)].filter(Boolean).join('، ')}</li>
+                                )}
+                                {station.length > 0 && (
+                                    <li className="inline-flex items-center gap-1.5"><MapPin className="h-4 w-4 text-sky-500" />{station[station.length - 1].name}</li>
+                                )}
+                                {leadName && <li className="inline-flex items-center gap-1.5"><Users className="h-4 w-4 text-sky-500" />فريق {leadName}</li>}
+                            </ul>
                         </div>
-                    </div>
-
-                    {geo?.location_missing && (
-                        <div className="flex items-center gap-1.5 text-xs text-amber-600 mt-4">
-                            <AlertTriangle className="w-3.5 h-3.5" /> لم يُسجَّل موقع GPS لهذه الزيارة
-                        </div>
-                    )}
-
-                    {visit.status === 'cancelled' && (
-                        <div className="mt-4 pt-4 border-t border-slate-100 bg-rose-50/40 -mx-5 -mb-5 px-5 py-4">
-                            <p className="text-xs font-bold text-rose-700 flex items-center gap-1 mb-2"><XCircle className="w-4 h-4" /> سبب إلغاء الزيارة</p>
-                            <p className="text-sm font-semibold text-slate-800">{dash(visit.cancellation_reason_label)}</p>
-                            {visit.cancellation_notes && <p className="text-xs text-slate-500 mt-1">{visit.cancellation_notes}</p>}
-                        </div>
-                    )}
-
-                    {visit.field_notes && (
-                        <div className="mt-4 pt-4 border-t border-slate-100">
-                            <Field icon={FileText} label="ملاحظات الميدان" value={visit.field_notes} full />
-                        </div>
-                    )}
-
-                    {survey && (
-                        <div className="mt-4 pt-4 border-t border-slate-100 flex items-center gap-2 text-xs">
-                            <ClipboardCheck className="w-4 h-4 text-emerald-500" />
-                            <span className="text-slate-500">الاستبيان:</span>
-                            {survey.is_skipped ? (
-                                <span className="text-amber-600 bg-amber-50 px-2 py-0.5 rounded">تم تخطّيه{survey.skip_reason ? ` — ${survey.skip_reason}` : ''}</span>
-                            ) : survey.filled_at ? (
-                                <span className="text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
-                                    مُعبَّأ{survey.filled_by_name ? ` بواسطة ${survey.filled_by_name}` : ''}
-                                </span>
-                            ) : (
-                                <span className="text-slate-400">غير مُعبَّأ</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                            {phone && (
+                                <a href={`tel:${phone}`} className="inline-flex h-8 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50">
+                                    <Phone className="h-3.5 w-3.5" />اتصال
+                                </a>
+                            )}
+                            {visit.clientSnapshot && (
+                                <Button size="sm" variant="secondary" icon={User}
+                                    onClick={() => document.getElementById('visit-client')?.scrollIntoView({
+                                        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+                                    })}>بيانات الزبون</Button>
+                            )}
+                            {canCreateComplaint && (
+                                <Button size="sm" variant="secondary" icon={AlertTriangle}
+                                    onClick={() => navigate(`/complaints/new?visitId=${visit.id}`)}>تسجيل شكوى</Button>
                             )}
                         </div>
-                    )}
-                </Section>
+                    </div>
+                    <StageTrack stages={stages} />
+                </section>
 
+                {step && <NextStep {...step} />}
+
+                <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_21rem]">
+                    <div className="min-w-0 space-y-4">
+                        {/* The team reads these before it starts, so they come before the tasks. */}
+                        <Panel icon={MessageSquare} title="الملاحظات" action={(
+                            <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                                <Droplets className="h-4 w-4 text-sky-500" />مصدر المياه: <b className="text-slate-800">{visit.client_water_source || 'غير محدد'}</b>
+                            </span>
+                        )}>
+                            <div className="-my-2">
+                                <NoteRow label={<>ملاحظات التيليماركتر{visit.telemarketer_name && <b className="text-slate-800"> {visit.telemarketer_name}</b>}</>}
+                                    value={visit.telemarketer_notes} empty="لا توجد ملاحظات" />
+                                <NoteRow label="تعليمات للفريق الميداني" value={visit.field_instructions} empty="لا توجد تعليمات" />
+                                {/* Display only (decision 2026-12-22): shown when there is text. */}
+                                <NoteRow label="ملاحظات الفريق الميداني" value={visit.field_notes} />
+                            </div>
+                        </Panel>
+
+                        {visit.status !== 'in_progress' && executionPanel}
+
+                        <Panel icon={ClipboardList} title="مهام الزيارة" hint={tasks.length} flush
+                            // DEC-023 D4/D6: in edit mode the editor pulls the task a re-entered result created.
+                            action={canPull ? <LinkButton onClick={() => setPullOpen(true)}>سحب مهمة إلى الزيارة</LinkButton> : undefined}>
+                            {tasks.length === 0
+                                ? <p className="py-6 text-center text-sm text-slate-500">لا توجد مهام مرتبطة بهذه الزيارة</p>
+                                : [...tasks].sort((a, b) => Number(awaitsEntry(b)) - Number(awaitsEntry(a))).map(renderTask)}
+                        </Panel>
+
+                        {showDocuments && (
+                            <Panel icon={ClipboardCheck} title="الاستبيان ولائحة الأسماء" flush>
+                                <div className="flex flex-wrap items-center gap-3 px-5 py-3">
+                                    <div className="min-w-[9rem] flex-1">
+                                        <p className="text-sm font-bold text-slate-800">الاستبيان</p>
+                                        <p className="text-xs text-slate-500">
+                                            {survey?.is_skipped ? `تم تخطّيه${survey.skip_reason ? `: ${survey.skip_reason}` : ''}`
+                                                : surveyDone ? `مُعبّأ${survey.filled_by_name ? ` بواسطة ${survey.filled_by_name}` : ''}`
+                                                    : 'لم يُعبّأ بعد، وهو لازم لاكتمال الزيارة'}
+                                        </p>
+                                    </div>
+                                    {canManageReferral && (
+                                        <Button size="sm" variant="secondary" onClick={() => setSurveyOpen(true)}>{surveyDone ? 'تعديل' : 'تعبئة'}</Button>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 px-5 py-3">
+                                    <div className="min-w-[9rem] flex-1">
+                                        <p className="text-sm font-bold text-slate-800">لائحة الأسماء المقترحة</p>
+                                        <p className="text-xs text-slate-500">
+                                            {sheet ? `أُدخل ${Number(sheet.total_candidates ?? 0)} من ${Number(sheet.target_candidates ?? 0)}، لائحة رقم ${sheet.id}`
+                                                : canManageReferral ? 'اختيارية، لم يُضف شيء بعد' : 'لم تُنشأ لائحة لهذه الزيارة'}
+                                        </p>
+                                    </div>
+                                    {/* The count is fixed from the first name entered (the server refuses too). */}
+                                    {canManageReferral && !(Number(sheet?.total_candidates ?? 0) > 0) && (
+                                        <Button size="sm" variant="secondary" icon={ListPlus} onClick={() => setReferralOpen(true)}>{sheet ? 'تعديل' : 'إضافة'}</Button>
+                                    )}
+                                </div>
+                            </Panel>
+                        )}
+
+                        {visit.status === 'in_progress' && executionPanel}
+
+                        {/* The full client card, not a shortened one (decision 2026-12-22). */}
+                        <Panel id="visit-client" icon={User} title="بيانات الزبون" flush
+                            action={visit.client_id && hasPermission('clients.view')
+                                ? <LinkButton onClick={() => navigate(`/clients/${visit.client_id}`)}>فتح الملف</LinkButton> : undefined}>
+                            <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:shadow-none">
+                                {visit.clientSnapshot
+                                    ? <ContextClientCard path={`/field-visits/${visit.id}`} onLoaded={setClientCard} />
+                                    : <p className="py-6 text-center text-sm text-slate-500">لا تتوفر بيانات الزبون</p>}
+                            </div>
+                        </Panel>
+                    </div>
+
+                    <aside aria-label="معلومات الزيارة" className="min-w-0 space-y-4">
+                        <Panel icon={MapPin} title="مكان الزيارة">
+                            <p className="text-xs leading-6 text-slate-500">{station.map((s: any) => s.name).join(' ‹ ') || 'لم تُحدَّد المحطة بعد'}</p>
+                            <p className="mt-1 text-sm font-semibold leading-6 text-slate-800 [overflow-wrap:anywhere]">{address ?? 'لا يوجد عنوان تفصيلي'}</p>
+                            {/* Client-address decision 5: a finished visit shows the address saved at booking. */}
+                            {visit.visit_address_saved && <p className="text-xs text-slate-500">العنوان كما كان وقت الحجز</p>}
+                            <p className="mt-3 border-t border-dashed border-slate-200 pt-2.5 text-xs text-slate-500">
+                                {gpsHref
+                                    ? <a href={gpsHref} target="_blank" rel="noreferrer" className="font-bold text-sky-600 hover:underline">فتح موقع الزبون على الخريطة</a>
+                                    : 'موقع الزبون على الخريطة غير محدّد في ملفه'}
+                            </p>
+                        </Panel>
+
+                        {/* VDP §4 */}
+                        <Panel icon={Users} title="الفريق" hint={replacedTeam ? <Tag tone="amber">فريق رديف</Tag> : currentTeam?.typeName}
+                            action={canReassignTeam ? <LinkButton onClick={() => setReassignOpen(true)}>تغيير الفريق</LinkButton> : undefined}>
+                            <TeamPanel team={currentTeam} replaced={replacedTeam} reassignedAt={team.reassigned_at} changes={teamChanges} />
+                        </Panel>
+
+                        <Panel icon={CalendarClock} title="الحجز">
+                            <Facts rows={[
+                                ['التيليماركتر', visit.telemarketer_name],
+                                ['وقت الحجز', moment(visit.appointment_booked_at)],
+                                ['ردّ على الاتصال', visit.answered_by ? labelOf(ANSWERED_BY_LABELS, visit.answered_by) : null],
+                                ['مصدر الزيارة', visit.origin_type ? labelOf(ORIGIN_LABELS, visit.origin_type) : null],
+                            ]} />
+                        </Panel>
+                    </aside>
+                </div>
             </div>
 
             {/* Modals */}

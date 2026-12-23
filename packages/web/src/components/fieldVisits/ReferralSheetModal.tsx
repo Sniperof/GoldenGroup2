@@ -97,12 +97,13 @@ export default function ReferralSheetModal({ visitId, open, onClose, onSaved }: 
           )}
 
           <p className="text-xs text-slate-500">
-            اللائحة اختيارية — يُسمح بإكمال الزيارة بدونها. عدد الأسماء وعد من الفريق
-            يُعبَّأ لاحقاً في شاشة سجلات الأسماء المنفصلة.
+            اللائحة اختيارية — يُسمح بإكمال الزيارة بدونها. الأسماء تُدخل لاحقاً
+            من شاشة سجلات الأسماء، ولا يمكن أن تتجاوز هذا العدد.
+            يُقفل العدد عند إدخال أول اسم.
           </p>
 
           <Input
-            label="عدد الأسماء المستهدفة (target_candidates)"
+            label="عدد الأسماء المستهدفة"
             type="number"
             min={0}
             value={target}

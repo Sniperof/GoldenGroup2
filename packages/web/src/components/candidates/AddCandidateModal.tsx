@@ -214,6 +214,18 @@ export default function AddCandidateModal({ isOpen, onClose, initialDirectMode, 
         [availableSheets],
     );
 
+    // A visit sheet's target count is a hard ceiling, enforced by the server; this
+    // only shows it early. Sheets created by hand are not limited.
+    const sheetIsFull = (sheet: any) => sheet.fieldVisitId != null
+        && Number(sheet.stats?.totalCandidates ?? 0) >= Number(sheet.stats?.targetCandidates ?? 0);
+    const sheetCountLabel = (sheet: any) => {
+        const target = Number(sheet.stats?.targetCandidates ?? 0);
+        const total = Number(sheet.stats?.totalCandidates ?? 0);
+        if (sheet.fieldVisitId == null) return `${total} أسماء`;
+        if (target <= 0) return 'لم يُحدَّد عددها';
+        return `${total} من ${target}${total >= target ? ' (مكتملة)' : ''}`;
+    };
+
     const [selectedSheetId, setSelectedSheetId] = useState<number | ''>('');
     const [isCreateSheetOpen, setIsCreateSheetOpen] = useState(false);
 
@@ -601,6 +613,7 @@ export default function AddCandidateModal({ isOpen, onClose, initialDirectMode, 
                 await addCandidate(newC as any);
             }
             if (addAnother) {
+                setSheetsRefreshKey(key => key + 1);
                 setCandidateData(initialCandidateState);
                 setOwnershipType('PERSONAL');
                 setError('');
@@ -779,7 +792,7 @@ export default function AddCandidateModal({ isOpen, onClose, initialDirectMode, 
                                             ariaLabel="لائحة الأسماء"
                                             className="w-full"
                                             disabled={sheetsLoading || Boolean(sheetsLoadError) || activeSheets.length === 0}
-                                            options={activeSheets.map((sheet: any) => ({ value: String(sheet.id), label: `[#${sheet.id}] ${sheet.referralNameSnapshot} - ${sheet.stats.totalCandidates} أسماء` }))}
+                                            options={activeSheets.map((sheet: any) => ({ value: String(sheet.id), label: `[#${sheet.id}] ${sheet.referralNameSnapshot} - ${sheetCountLabel(sheet)}`, disabled: sheetIsFull(sheet) }))}
                                         />
                                         {sheetsLoadError ? (
                                             <div className="mt-2 flex items-center justify-between gap-3 text-xs font-bold text-red-600">
