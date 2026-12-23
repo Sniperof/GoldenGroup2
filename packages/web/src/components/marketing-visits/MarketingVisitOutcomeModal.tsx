@@ -1,3 +1,4 @@
+import { deviceDiscountPrice } from '@golden-crm/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock3,
@@ -322,6 +323,36 @@ export default function MarketingVisitOutcomeModal({
   const [closers, setClosers] = useState<Employee[]>([]);
   const [noClosingReasons, setNoClosingReasons] = useState<SystemList[]>([]);
   const [deviceDiscounts, setDeviceDiscounts] = useState<Array<{ id: number; label: string; percentage: number }>>([]);
+  const currentDiscount = offerEditor ? deviceDiscounts.find(d => String(d.id) === offerEditor.draft.appliedDeviceDiscountId) : undefined;
+  const offerDiscountOptions = [
+    { value: '', label: 'بدون حسم' },
+    ...(offerEditor?.draft.appliedDeviceDiscountId && !currentDiscount ? [{
+      value: offerEditor.draft.appliedDeviceDiscountId,
+      label: 'الحسم المحفوظ (' + offerEditor.draft.discountPercentage + '%)',
+    }] : []),
+    ...deviceDiscounts.map(d => ({ value: String(d.id), label: d.label + ' (' + d.percentage + '%)' })),
+  ];
+  const changeOfferDiscount = (value: string) => {
+    const chosen = deviceDiscounts.find(d => String(d.id) === value);
+    if (value && !chosen) return;
+    setOfferEditor(current => {
+      if (!current) return null;
+      const model = deviceModels.find(d => d.id === current.deviceModelId);
+      if (!model) return current;
+      const price = deviceDiscountPrice(Number(model.basePrice), Number(chosen?.percentage ?? 0));
+      return {...current, draft: {
+        ...current.draft,
+        appliedDeviceDiscountId: value,
+        discountPercentage: chosen ? String(chosen.percentage) : '',
+        totalAmount: String(price.netPrice),
+      }};
+    });
+  };
+  const editorCatalogBase = Number(deviceModels.find(d => d.id === offerEditor?.deviceModelId)?.basePrice ?? 0);
+  const editorPrice = currentDiscount ? deviceDiscountPrice(editorCatalogBase, Number(currentDiscount.percentage)) : null;
+  const editorDiscountAmount = editorPrice?.netPrice === Number(offerEditor?.draft.totalAmount)
+    ? editorPrice?.discountAmount : null;
+
 
   const fetchedRef = useRef(false);
 
@@ -1745,7 +1776,7 @@ export default function MarketingVisitOutcomeModal({
                           type="number"
                           min="0"
                           step="0.01"
-                          value={offerEditor.draft.totalAmount}
+                          value={offerEditor.draft.totalAmount} readOnly={!!offerEditor.draft.appliedDeviceDiscountId}
                           onChange={(event) =>
                             setOfferEditor((current) => (
                               current == null
@@ -1758,33 +1789,20 @@ export default function MarketingVisitOutcomeModal({
                         />
                       </div>
 
-                      {deviceDiscounts.length > 0 && (
+                      {(deviceDiscounts.length > 0 || offerEditor.draft.appliedDeviceDiscountId) && (
                         <div className="space-y-2">
                           <label className="text-sm font-bold text-slate-700">
                             نسبة الحسم % <span className="text-xs font-normal text-slate-400">(اختياري)</span>
                           </label>
                           <Select
                             value={offerEditor.draft.appliedDeviceDiscountId}
-                            onChange={v => {
-                              const selectedDiscount = deviceDiscounts.find((d) => String(d.id) === v);
-                              setOfferEditor((current) => (
-                                current == null
-                                  ? null
-                                  : {
-                                      ...current,
-                                      draft: {
-                                        ...current.draft,
-                                        appliedDeviceDiscountId: v,
-                                        discountPercentage: selectedDiscount ? String(selectedDiscount.percentage) : '',
-                                      },
-                                    }
-                              ));
-                            }}
+                            onChange={changeOfferDiscount}
                             placeholder="بدون حسم"
                             ariaLabel="نسبة الحسم"
                             className="w-full"
-                            options={deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${d.percentage}%)` }))}
+                            options={offerDiscountOptions}
                           />
+                          {editorDiscountAmount != null && <p className="text-xs text-slate-600">قيمة الحسم {editorDiscountAmount} ل.س</p>}
                         </div>
                       )}
                     </>
@@ -1801,7 +1819,7 @@ export default function MarketingVisitOutcomeModal({
                             type="number"
                             min="0"
                             step="0.01"
-                            value={offerEditor.draft.totalAmount}
+                            value={offerEditor.draft.totalAmount} readOnly={!!offerEditor.draft.appliedDeviceDiscountId}
                             onChange={(event) =>
                               setOfferEditor((current) => (
                                 current == null
@@ -1856,33 +1874,20 @@ export default function MarketingVisitOutcomeModal({
                             placeholder="مثال: 12"
                           />
                         </div>
-                        {deviceDiscounts.length > 0 && (
+                        {(deviceDiscounts.length > 0 || offerEditor.draft.appliedDeviceDiscountId) && (
                           <div className="space-y-2">
                             <label className="text-sm font-bold text-slate-700">
                               نسبة الحسم % <span className="text-xs font-normal text-slate-400">(اختياري)</span>
                             </label>
                             <Select
                               value={offerEditor.draft.appliedDeviceDiscountId}
-                              onChange={v => {
-                                const selectedDiscount = deviceDiscounts.find((d) => String(d.id) === v);
-                                setOfferEditor((current) => (
-                                  current == null
-                                    ? null
-                                    : {
-                                        ...current,
-                                        draft: {
-                                          ...current.draft,
-                                          appliedDeviceDiscountId: v,
-                                          discountPercentage: selectedDiscount ? String(selectedDiscount.percentage) : '',
-                                        },
-                                      }
-                                ));
-                              }}
+                              onChange={changeOfferDiscount}
                               placeholder="بدون حسم"
                               ariaLabel="نسبة الحسم"
                               className="w-full"
-                              options={deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${d.percentage}%)` }))}
+                              options={offerDiscountOptions}
                             />
+                            {editorDiscountAmount != null && <p className="text-xs text-slate-600">قيمة الحسم {editorDiscountAmount} ل.س</p>}
                           </div>
                         )}
                       </div>

@@ -1,3 +1,4 @@
+import { deviceDiscountPrice } from '@golden-crm/shared';
 import type { AuthContext } from '@golden-crm/shared';
 import {
   canCreateContractFromVisit,
@@ -206,6 +207,13 @@ export async function loadContractCreationContext(
             otpo.offer_type AS "offerType",
             otpo.quantity,
             otpo.total_amount::float AS "totalAmount",
+            COALESCE((
+              SELECT ph.price FROM device_model_price_history ph
+              WHERE ph.device_model_id = otpo.device_model_id
+                AND ph.effective_from <= (otpo.updated_at AT TIME ZONE 'Asia/Damascus')
+                AND (ph.effective_to IS NULL OR ph.effective_to > (otpo.updated_at AT TIME ZONE 'Asia/Damascus'))
+              ORDER BY ph.effective_from DESC, ph.id DESC LIMIT 1
+            ), dm.base_price)::float AS "catalogPriceAtOffer",
             otpo.first_payment_amount::float AS "firstPaymentAmount",
             otpo.installment_months AS "installmentMonths",
             otpo.currency,
@@ -275,7 +283,18 @@ export async function loadContractCreationContext(
       finalDecision: task.final_decision,
     },
     acceptedOfferCount: acceptedOffers.length,
-    eligibleOffers: acceptedOffers.filter(offer => offer.contractId == null),
+    eligibleOffers: acceptedOffers.filter(offer => offer.contractId == null).map(offer => {
+      // Only expose a reference price and discount amount when the recorded
+      // catalog price actually reconciles with the accepted net amount.
+      const candidate = Number(offer.catalogPriceAtOffer);
+      const pct = Number(offer.discountPercentage ?? 0);
+      const quote = offer.catalogPriceAtOffer != null && Number.isFinite(candidate) && candidate >= 0
+        && Number.isFinite(pct) && pct >= 0 && pct <= 100
+        ? deviceDiscountPrice(candidate, pct) : null;
+      const proven = quote !== null && quote.netPrice === Number(offer.totalAmount);
+      const { catalogPriceAtOffer, ...terms } = offer;
+      return { ...terms, basePrice: proven ? quote.basePrice : null, discountAmount: proven ? quote.discountAmount : null };
+    }),
     // The chosen task is eligible here (offer presented, accepted offer).
     contractDemoTaskIds: eligibleTaskIds.includes(Number(task.visit_task_id))
       ? eligibleTaskIds

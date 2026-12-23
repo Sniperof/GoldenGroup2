@@ -1,3 +1,4 @@
+import { deviceDiscountPrice } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Plus, Printer, Share2, Trash2 } from '../ui/icons';
 import { api } from '../../lib/api';
@@ -547,6 +548,7 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
         return `يرجى استكمال بيانات التقسيط في ${label}`;
       }
     }
+    if (offer.offerType === 'installment' && Number(offer.firstPaymentAmount) > Number(offer.unitPrice)) return 'الدفعة الأولى تتجاوز سعر العرض بعد الحسم';
     if (!offer.closedByEmployeeId && !offer.noClosingReason) {
       return `كل عرض يجب أن يحتوي إما على موظف تسكير أو سبب عدم التسكير في ${label}`;
     }
@@ -784,7 +786,7 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
                     {/* Unit price (renamed from totalAmount) */}
                     <div className="space-y-2">
                       <label className="text-sm font-bold text-slate-700">السعر الإفرادي</label>
-                      <input type="number" min="0" step="0.01" value={draftOffer.unitPrice}
+                      <input type="number" min="0" step="0.01" value={draftOffer.unitPrice} readOnly={!!draftOffer.appliedDeviceDiscountId}
                         onChange={e => updateDraftOffer('unitPrice', e.target.value)}
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm" placeholder="0" />
                     </div>
@@ -799,11 +801,13 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
                             const disc = deviceDiscounts.find(d => String(d.id) === v);
                             updateDraftOffer('appliedDeviceDiscountId', v);
                             updateDraftOffer('discountPercentage', disc ? String(disc.percentage) : '');
+                            const base = Number(deviceModels.find(model => String(model.id) === draftOffer.deviceModelId)?.basePrice ?? 0);
+                            updateDraftOffer('unitPrice', String(deviceDiscountPrice(base, Number(disc?.percentage ?? 0)).netPrice));
                           }}
                           placeholder="بدون حسم"
                           ariaLabel="حسم الجهاز"
                           className="w-full"
-                          options={deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${d.percentage}%)` }))}
+                          options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${d.percentage}%)` }))]}
                         />
                         {deviceDiscounts.length === 0 && (
                           <p className="text-xs text-slate-400">لا توجد حسومات فعالة لهذا الجهاز.</p>

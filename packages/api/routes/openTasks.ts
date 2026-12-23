@@ -1,3 +1,4 @@
+import { sameStoredAcceptedTerms, sameStoredOfferPrice, validateOfferPaymentTerms, validateNewOfferPrice } from '../services/deviceOfferPricing.js';
 import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
 import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
 import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
@@ -2200,6 +2201,30 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
         if ((closedByEmployeeId == null && noClosingReason == null) || (closedByEmployeeId != null && noClosingReason != null)) {
           await pgClient.query('ROLLBACK');
           return res.status(400).json({ error: 'كل عرض يجب أن يحتوي إما على موظف تسكير أو سبب عدم التسكير فقط' });
+        }
+        const pricing = {
+          deviceModelId: offer.deviceModelId, discountId: offer.appliedDeviceDiscountId,
+          discountPercentage: offer.discountPercentage, netPrice: offer.totalAmount,
+          offerType: offer.offerType, firstPaymentAmount: offer.firstPaymentAmount,
+          quantity: offer.quantity, installmentMonths: offer.installmentMonths, currency: offer.currency,
+        };
+        // Imported quotes keep their stored terms; a newly authored or changed price is validated.
+        const { rows: [sourceOffer] } = offer.sourceCustomerPreOfferId == null ? { rows: [] }
+          : await pgClient.query('SELECT * FROM customer_device_pre_offers WHERE id = $1 AND customer_id = $2 FOR UPDATE',
+            [offer.sourceCustomerPreOfferId, clientId]);
+        if (offer.sourceCustomerPreOfferId != null && !sourceOffer) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: 'العرض المسبق لا يتبع الزبون' });
+        }
+        if (sourceOffer?.response_state === 'accepted' && !sameStoredAcceptedTerms(pricing, sourceOffer)) {
+          await pgClient.query('ROLLBACK');
+          return res.status(409).json({ error: 'تعديل سعر عرض مقبول يحتاج تصحيح النتيجة' });
+        }
+        const priceError = sourceOffer && sameStoredOfferPrice(pricing, sourceOffer)
+          ? validateOfferPaymentTerms(pricing) : await validateNewOfferPrice(pgClient, pricing);
+        if (priceError) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: priceError });
         }
         await pgClient.query(
           `INSERT INTO open_task_pre_offers (

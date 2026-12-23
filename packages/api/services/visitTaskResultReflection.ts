@@ -1,3 +1,4 @@
+import { offerPriceFromDbFields, sameStoredAcceptedTerms, validateStoredOrNewOfferPrice } from './deviceOfferPricing.js';
 // ============================================================
 // visitTaskResultReflection.ts
 // ============================================================
@@ -1724,9 +1725,10 @@ async function applyDemoResult(
         // before writing, and reject a payload that tries to pair two unrelated
         // existing identities. A NULL stored link is valid: result recording
         // will create the CDPO row and attach it to this same task offer.
+        let storedTaskQuote: any = null;
         if (openTaskPreOfferId != null && vt.source_open_task_id) {
           const { rows: existingRows } = await db.query(
-            `SELECT source_customer_pre_offer_id AS "cdpoId"
+            `SELECT *, source_customer_pre_offer_id AS "cdpoId"
                FROM open_task_pre_offers
               WHERE id = $1
                 AND open_task_id = $2
@@ -1736,6 +1738,7 @@ async function applyDemoResult(
           if (existingRows.length === 0) {
             throw new ResultValidationError('العرض المسبق المحدد غير موجود ضمن مهمة عرض الجهاز');
           }
+          storedTaskQuote = existingRows[0];
           sourceCustomerPreOfferId = resolveStoredDeviceDemoOfferSourceId(
             existingRows[0].cdpoId,
             sourceCustomerPreOfferId,
@@ -1753,11 +1756,23 @@ async function applyDemoResult(
         }
 
         let cdpoId: number | null = null;
+        const { rows: [cdpoBefore] } = sourceCustomerPreOfferId == null ? { rows: [] }
+          : await db.query('SELECT * FROM customer_device_pre_offers WHERE id = $1 AND customer_id = $2 FOR UPDATE',
+            [sourceCustomerPreOfferId, vt.client_id]);
+        if (sourceCustomerPreOfferId != null && !cdpoBefore) {
+          throw new ResultValidationError('العرض المرتبط المحدد غير موجود لهذا الزبون');
+        }
+        const pricing = offerPriceFromDbFields(offer);
+        const acceptedBefore = cdpoBefore?.response_state === 'accepted';
+        if (acceptedBefore && !sameStoredAcceptedTerms(pricing, cdpoBefore)) {
+          throw new ResultValidationError('تعديل سعر عرض مقبول يحتاج تصحيح النتيجة');
+        }
+        // An existing accepted quote is history; never recalculate it against today's catalog.
+        if (!acceptedBefore) {
+          const priceError = await validateStoredOrNewOfferPrice(db, pricing, cdpoBefore ?? storedTaskQuote);
+          if (priceError) throw new ResultValidationError(priceError);
+        }
         if (sourceCustomerPreOfferId != null) {
-          const { rows: [cdpoBefore] } = await db.query(
-            'SELECT * FROM customer_device_pre_offers WHERE id = $1 FOR UPDATE',
-            [sourceCustomerPreOfferId],
-          );
           if (cdpoBefore && !customerOffersUpdated.some(item => item.id === Number(cdpoBefore.id))) {
             customerOffersUpdated.push({ id: Number(cdpoBefore.id), before: cdpoBefore });
           }

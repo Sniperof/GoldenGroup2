@@ -1,3 +1,4 @@
+import { savedContractDiscount } from '../services/deviceOfferPricing.js';
 import { contractStatusLabel } from '@golden-crm/shared';
 import { Router } from 'express';
 import pool from '../db.js';
@@ -1037,8 +1038,12 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
        FROM contract_installments WHERE contract_id = $1 ORDER BY installment_number`,
       [contract.id],
     ),
-    contract.discountId
-      ? pool.query(`SELECT id, label, percentage FROM device_discounts WHERE id = $1`, [contract.discountId])
+    (contract.appliedDeviceDiscountId ?? contract.discountId)
+      ? pool.query(`SELECT d.id, d.label, d.percentage,
+                  (SELECT o.discount_percentage FROM open_task_pre_offers o
+                    WHERE o.id = $2 AND o.applied_device_discount_id = d.id) AS "offerPercentage"
+                  FROM device_discounts d WHERE d.id = $1`,
+        [contract.appliedDeviceDiscountId ?? contract.discountId, contract.sourceTaskOfferId ?? null])
       : Promise.resolve({ rows: [] as any[] }),
   ]);
   // USD link (migr 493): today's due for USD-linked installments + contract rate info.
@@ -1119,7 +1124,13 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
       remainingUsd: inst.usdDue?.remainingUsd ?? null,
     })),
     fx,
-    discount: discountResult.rows[0] ?? null,
+    discount: discountResult.rows[0] ? {
+      id: discountResult.rows[0].id,
+      label: discountResult.rows[0].label,
+      ...savedContractDiscount(contract.basePrice, lineItemResult.rows,
+        contract.sourceTaskOfferId ? discountResult.rows[0].offerPercentage : discountResult.rows[0].percentage,
+        Boolean(contract.sourceTaskOfferId)),
+    } : null,
   });
 });
 

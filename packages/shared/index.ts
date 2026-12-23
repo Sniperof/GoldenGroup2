@@ -18,3 +18,4 @@ export * from './displayLabels.js';
 export * from './stationOrder.js';
 
 export * from "./maintenanceProblemOutcome.js";
+export * from "./deviceDiscountPrice.js";

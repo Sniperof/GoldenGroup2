@@ -1,3 +1,4 @@
+import { validateNewOfferPrice } from '../services/deviceOfferPricing.js';
 // GET /api/customers/:id/pre-offers
 //
 // Aggregates every device-demo pre-offer ever prepared for a customer
@@ -346,6 +347,15 @@ router.post(
         if ((closedByEmployeeId == null && noClosingReason == null) || (closedByEmployeeId != null && noClosingReason != null)) {
           await pgClient.query('ROLLBACK');
           return res.status(400).json({ error: 'كل عرض يجب أن يحتوي إما على موظف تسكير أو سبب عدم التسكير فقط' });
+        }
+        const priceError = await validateNewOfferPrice(pgClient, {
+          deviceModelId, discountId: offer.appliedDeviceDiscountId,
+          discountPercentage: offer.discountPercentage, netPrice: totalAmount,
+          offerType, firstPaymentAmount: offer.firstPaymentAmount,
+        });
+        if (priceError) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: priceError });
         }
         const { rows } = await pgClient.query(
           `INSERT INTO customer_device_pre_offers (

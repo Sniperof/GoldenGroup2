@@ -1,3 +1,4 @@
+import { deviceDiscountPrice } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Loader2, Plus, Trash2 } from '../ui/icons';
@@ -128,6 +129,7 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
     if (offer.offerType === 'installment' && (!positiveNumber(offer.firstPaymentAmount) || !positiveInteger(offer.installmentMonths))) {
       return 'استكمل بيانات التقسيط';
     }
+    if (offer.offerType === 'installment' && Number(offer.firstPaymentAmount) > Number(offer.unitPrice)) return 'الدفعة الأولى تتجاوز سعر العرض بعد الحسم';
     if (!offer.closedByEmployeeId && !offer.noClosingReason) return 'اختر موظف التسكير أو سبب عدم التسكير';
     return '';
   }
@@ -250,8 +252,8 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
                   <Field label="الكمية">
                     <input type="number" min={1} value={draft.quantity} onChange={e => updateDraft('quantity', e.target.value)} className={INPUT_CLASS} />
                   </Field>
-                  <Field label="قيمة العرض">
-                    <input type="number" min={0} value={draft.unitPrice} onChange={e => updateDraft('unitPrice', e.target.value)} className={INPUT_CLASS} />
+                  <Field label="قيمة العرض بعد الحسم">
+                    <input type="number" min={0} value={draft.unitPrice} readOnly={!!draft.appliedDeviceDiscountId} onChange={e => updateDraft('unitPrice', e.target.value)} className={INPUT_CLASS} />
                   </Field>
 
                   {draft.deviceModelId && (
@@ -262,12 +264,15 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
                           const discount = deviceDiscounts.find(item => String(item.id) === v);
                           updateDraft('appliedDeviceDiscountId', v);
                           updateDraft('discountPercentage', discount ? String(discount.percentage) : '');
+                          const base = Number(deviceModels.find(model => String(model.id) === draft.deviceModelId)?.basePrice ?? 0);
+                          updateDraft('unitPrice', String(deviceDiscountPrice(base, Number(discount?.percentage ?? 0)).netPrice));
                         }}
                         placeholder="بدون حسم"
                         ariaLabel="حسم الجهاز"
                         className="w-full"
-                        options={deviceDiscounts.map(discount => ({ value: String(discount.id), label: `${discount.label} (${discount.percentage}%)` }))}
+                        options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(discount => ({ value: String(discount.id), label: `${discount.label} (${discount.percentage}%)` }))]}
                       />
+                      {draft.appliedDeviceDiscountId && <p className="text-xs text-slate-600">قيمة الحسم: {money(String(deviceDiscountPrice(Number(deviceModels.find(model => String(model.id) === draft.deviceModelId)?.basePrice ?? 0), Number(draft.discountPercentage || 0)).discountAmount))} ل.س</p>}
                       {deviceDiscounts.length === 0 && (
                         <p className="text-xs text-slate-400">لا توجد حسومات فعالة لهذا الجهاز.</p>
                       )}

@@ -17,7 +17,7 @@ import type { VisitContractCreationContext } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import { useCurrentUsdRate } from '../../hooks/useCurrentUsdRate';
-import { labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { deviceDiscountPrice, labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
 import MapPicker from '../../components/MapPicker';
 import GeoSmartSearch, { buildPath as buildGeoPath, pathToSelection as geoPathToSelection, isInstallationGeoSelected, deepestGeoId } from '../../components/GeoSmartSearch';
 import type { GeoSelection } from '../../components/GeoSmartSearch';
@@ -513,6 +513,8 @@ export default function ContractForm() {
                     // Signature the device line-item sync effect waits for before
                     // arming, so it preserves the restored items on initial load.
                     restoredLineItemSigRef.current = `${c.deviceModelId || ''}|${restoredDiscountId ? Number(restoredDiscountId) : ''}`;
+                    restoredBasePriceRef.current = Number(c.basePrice);
+                    restoredDevicePriceRef.current = c.lineItems?.find((li: any) => li.itemType === 'device')?.unitPrice ?? null;
 
                     // Plan §2.3 — warranty months/visits. The device-change effect
                     // (zeroing logic below) is now opt-out on initial load so this
@@ -835,6 +837,8 @@ export default function ContractForm() {
     // has settled, then arm it to respond normally to genuine user changes.
     const lineItemSyncArmedRef = useRef<boolean>(!isEdit);
     const restoredLineItemSigRef = useRef<string | null>(isEdit ? null : '');
+    const restoredBasePriceRef = useRef<number | null>(null);
+    const restoredDevicePriceRef = useRef<number | null>(null);
     useEffect(() => {
         // A saved linked contract keeps its items; a new one is priced below from the offer.
         if (isOfferLocked && isEdit) return;
@@ -860,12 +864,14 @@ export default function ContractForm() {
         }
         
         let devicePrice = 0;
-        if (selectedOffer && deviceModelId === selectedOffer.deviceModelId && String(selectedDiscountId) === String(selectedOffer.appliedDeviceDiscountId || '')) {
+        if (isEdit && restoredDevicePriceRef.current != null && restoredLineItemSigRef.current === `${deviceModelId}|${selectedDiscountId}`) {
+            devicePrice = Number(restoredDevicePriceRef.current);
+        } else if (selectedOffer && deviceModelId === selectedOffer.deviceModelId && String(selectedDiscountId) === String(selectedOffer.appliedDeviceDiscountId || '')) {
             devicePrice = Number(selectedOffer.totalAmount) || 0;
         } else {
             const disc = deviceDiscounts.find(d => d.id === Number(selectedDiscountId));
             devicePrice = disc
-                ? Math.round(selectedDevice.basePrice * (1 - disc.percentage / 100))
+                ? deviceDiscountPrice(Number(selectedDevice.basePrice), Number(disc.percentage)).netPrice
                 : selectedDevice.basePrice;
         }
 
@@ -1591,7 +1597,9 @@ export default function ContractForm() {
             // لتوصيف ما سُلّم فعلاً — لكنها بلا أثر مالي قبل الشراء.
             const isNoFinancialObligations = isFreeSale || isTemporarySale;
             const isNoInitialPayments = isFreeSale || isTemporarySale;
-            const finalBasePrice = isNoFinancialObligations ? 0 : (selectedDevice?.basePrice || 0);
+            const sameSavedSelection = isEdit && restoredLineItemSigRef.current === `${deviceModelId}|${selectedDiscountId}`;
+            const importedBase = selectedOffer && deviceModelId === selectedOffer.deviceModelId && Number(selectedDiscountId || 0) === Number(selectedOffer.appliedDeviceDiscountId || 0) ? selectedOffer.basePrice : null;
+            const finalBasePrice = isNoFinancialObligations ? 0 : (sameSavedSelection && restoredBasePriceRef.current != null ? restoredBasePriceRef.current : (importedBase ?? selectedDevice?.basePrice ?? 0));
             const finalPriceVal = isNoFinancialObligations ? 0 : grandTotal;
             const finalPaymentType = isNoInitialPayments ? 'cash' : paymentType;
             const finalInstallmentsCount = (isNoInitialPayments || paymentType === 'cash') ? 0 : installmentDrafts.length;
@@ -1756,13 +1764,15 @@ export default function ContractForm() {
         invoiceNotes, lineItems, geoSelection, effectiveServiceBranchId, detailedAddress, mapPosition, fatherNameOverride,
         nationalIdOverride, saleSubtype, selectedReferrerIds, sourceOpenTaskId, sourceTaskOfferId, saleReferenceNumber, giftPromises,
         selectedOfferVisitId, selectedOfferTaskId, noClosingReasonId, saleOwnerId, navigate, visitCreationContext,
-        warrantyMonths, warrantyVisits, deliveryDate, installationDate,
+        warrantyMonths, warrantyVisits, deliveryDate, installationDate, selectedOffer,
         buyerBirthDate, buyerGender, buyerMotherName, buyerNationalIdRegistry,
         buyerNationalIdIssuedBy, buyerNationalIdIssueDate, buyerNationalIdBox,
     ]);
 
     const handleSaleSubtypeChange = (subtype: 'definitive' | 'temporary' | 'free') => {
         setSaleSubtype(subtype);
+        // A paying subtype keeps the imported payment plan.
+        if (selectedOffer && saleSubtype === 'definitive' && subtype === 'definitive') return;
         setPaymentEntries([]);
         setConfirmedEntries(new Set());
         setEntryErrors({});
@@ -2687,16 +2697,25 @@ export default function ContractForm() {
                                         placeholder="بدون حسم"
                                         ariaLabel="الحسم"
                                         className="w-full"
-                                        options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map((d: any) => ({ value: String(d.id), label: `${d.label} — ${d.percentage}%` }))]}
+                                        options={[{ value: '', label: 'بدون حسم' }, ...(selectedDiscountId && !deviceDiscounts.some(d => Number(d.id) === Number(selectedDiscountId)) ? [{ value: String(selectedDiscountId), label: selectedOffer?.discountPercentage != null ? 'الحسم المحفوظ — ' + selectedOffer.discountPercentage + '%' : 'الحسم المحفوظ' }] : []), ...deviceDiscounts.map((d: any) => ({ value: String(d.id), label: `${d.label} — ${d.percentage}%` }))]}
                                     />
                                     {selectedDiscountId && (() => {
                                         const disc = deviceDiscounts.find(d => d.id === Number(selectedDiscountId));
-                                        if (!disc) return null;
-                                        const discPrice = Math.round(selectedDevice.basePrice * (1 - disc.percentage / 100));
+                                        const imported = selectedOffer && deviceModelId === selectedOffer.deviceModelId && Number(selectedDiscountId) === Number(selectedOffer.appliedDeviceDiscountId);
+                                        const restored = isEdit && restoredDevicePriceRef.current != null &&
+                                            restoredLineItemSigRef.current === String(deviceModelId) + '|' + String(selectedDiscountId);
+                                        if (!disc && !imported && !restored) return null;
+                                        const current = disc ? deviceDiscountPrice(Number(selectedDevice.basePrice), Number(disc.percentage)) : null;
+                                        const net = imported ? Number(selectedOffer.totalAmount) : restored ? Number(restoredDevicePriceRef.current) : current!.netPrice;
+                                        const amount = imported ? selectedOffer.discountAmount : restored
+                                            ? (restoredBasePriceRef.current != null && disc && deviceDiscountPrice(restoredBasePriceRef.current, Number(disc.percentage)).netPrice === net
+                                                ? restoredBasePriceRef.current - net : null)
+                                            : current?.discountAmount;
                                         return (
-                                            <p className="text-xs text-emerald-600 mt-1">
-                                                السعر بعد الحسم: <strong className="font-mono">{String(discPrice)} ل.س</strong>
-                                            </p>
+                                            <div className="text-xs text-emerald-600 mt-1 space-y-1">
+                                                <p>{imported ? 'سعر العرض المقبول:' : 'السعر بعد الحسم:'} <strong className="font-mono">{String(net)} ل.س</strong></p>
+                                                {amount != null && <p>قيمة الحسم <strong>{amount} ل.س</strong></p>}
+                                            </div>
                                         );
                                     })()}
                                 </Field>

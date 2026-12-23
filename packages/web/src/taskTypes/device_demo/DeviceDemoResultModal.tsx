@@ -130,6 +130,7 @@ function normalizePreOffer(offer: any) {
     firstPaymentAmount: offer.firstPaymentAmount ?? offer.first_payment_amount ?? null,
     installmentMonths: offer.installmentMonths ?? offer.installment_months ?? null,
     discountPercentage: offer.discountPercentage ?? offer.discount_percentage ?? null,
+    appliedDeviceDiscountId: offer.appliedDeviceDiscountId ?? offer.applied_device_discount_id ?? null,
     closedByEmployeeId: offer.closedByEmployeeId ?? offer.closed_by_employee_id ?? null,
     noClosingReason: offer.noClosingReason ?? offer.no_closing_reason ?? null,
     customerResponse: offer.customerResponse ?? offer.customer_response ?? null,

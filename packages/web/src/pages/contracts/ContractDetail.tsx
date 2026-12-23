@@ -1098,7 +1098,7 @@ export default function ContractDetail() {
               )}
               {data.discount && data.discount.amount > 0 && (
                 <div className="flex justify-between text-sm">
-                  <span className="text-slate-500">الخصم ({data.discount.percentage}%)</span>
+                  <span className="text-slate-500">الخصم {data.discount.percentage != null ? `(${data.discount.percentage}%)` : ""}</span>
                   <span className="font-mono text-red-600">-{fmtMoney(data.discount.amount)}</span>
                 </div>
               )}

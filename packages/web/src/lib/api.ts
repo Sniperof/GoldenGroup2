@@ -218,6 +218,8 @@ export interface VisitContractCreationContext {
     offerType: 'cash' | 'installment';
     quantity: number;
     totalAmount: number;
+    basePrice?: number | null;
+    discountAmount?: number | null;
     firstPaymentAmount: number;
     installmentMonths: number;
     currency: string;
