@@ -4,7 +4,8 @@ import { confirmRestoredOperation } from '../services/maintenanceDevice.js';
 import {getVisitTeamEmployeeIds} from '../policies/fieldVisitPolicy.js';
 /** DEF-045: one atomic approval per active visit attempt. */
 
-import { MaintenanceInputError, validateAttempt, deliveryBalances, validateReading } from '../services/maintenanceApproval.js';
+import { MaintenanceInputError, validateAttempt, validateReading } from '../services/maintenanceApproval.js';
+import {mountableCustomerParts} from '../services/customerPartsStock.js';
 import { findUnavailableSparePartsForNewCommercialUse } from '../services/catalogActiveStateService.js';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
@@ -881,8 +882,8 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     }
     // DEC-012 §5 (2026-12-21): a new part comes from the active catalog. An
     // inactive part stays accepted only when this task already recorded it, or
-    // when it is handed from the customer's stock (sourceDeliveryId).
-    const catalogIds=editableParts.filter((p:any)=>!p.sourceDeliveryId&&p.sparePartId).map((p:any)=>p.sparePartId);
+    // when it is handed from the customer's stock (sourceDeliveryId, fromCustomerStock).
+    const catalogIds=editableParts.filter((p:any)=>!p.fromCustomerStock&&!p.sourceDeliveryId&&p.sparePartId).map((p:any)=>p.sparePartId);
     const unavailable=await findUnavailableSparePartsForNewCommercialUse(db,catalogIds);
     if(unavailable.length){
       const {rows:used}=await db.query<{id:number}>(
@@ -896,10 +897,10 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     if(!operational){
       await applyReading(db,taskId,meta,'pre',draft.preState,recordedBy);
       await applyReading(db,taskId,meta,'post',draft.postState,recordedBy);
-      if(editableParts.some((p:any)=>p.sourceDeliveryId)){
-        const available=await deliveryBalances(db,taskId,true);
-        for(const p of editableParts.filter((x:any)=>x.sourceDeliveryId)){
-          const row=available.find(r=>Number(r.id)===Number(p.sourceDeliveryId));
+      if(editableParts.some((p:any)=>p.sourceDeliveryId||p.fromCustomerStock)){
+        const available=await mountableCustomerParts(db,taskId,true);
+        for(const p of editableParts.filter((x:any)=>x.sourceDeliveryId||x.fromCustomerStock)){
+          const row=available.find(r=>p.fromCustomerStock?r.fromCustomerStock&&Number(r.sparePartId)===Number(p.sparePartId):Number(r.id)===Number(p.sourceDeliveryId));
           if(!row || Number(row.sparePartId)!==Number(p.sparePartId) || row.remaining<Number(p.quantity))
             throw new ResultValidationError('تعذر إثبات مصدر القطعة أو الكمية المتاحة',409);
           row.remaining-=Number(p.quantity);
@@ -1085,7 +1086,7 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
             visitTaskId,
           ],
         );
-        links.push({id:Number(added.rows[0].id), source:p.sourceDeliveryId ?? null, old:p.oldPart ?? (p.retrieved === false ? "left" : "taken"), quantity:p.quantity});
+        links.push({id:Number(added.rows[0].id), source:p.sourceDeliveryId ?? null, ...(p.fromCustomerStock?{stock:true}:{}), old:p.oldPart ?? (p.retrieved === false ? "left" : "taken"), quantity:p.quantity});
       }
 
       // Phase 5: sync parts to device_installed_parts (device-centric history)
@@ -1486,7 +1487,8 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
 });
 
 router.get('/:taskId/deliveries',requirePermission(...MAINTENANCE_RESULT_READ_KEYS),requireMaintenanceTaskRead,async(req,res)=>{
-  res.json(await deliveryBalances(pool,Number(req.params.taskId),false));
+  try{res.json(await mountableCustomerParts(pool,Number(req.params.taskId),false))}
+  catch(err){console.error('customer parts for maintenance',err);res.status(500).json({error:'تعذر تحميل قطع الزبون'})}
 });
 router.get('/:taskId/parts', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requireMaintenanceTaskRead, async (req, res) => {
   try {

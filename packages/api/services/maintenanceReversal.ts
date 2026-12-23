@@ -90,10 +90,12 @@ export async function inspectMaintenance(db:Db,id:number,resultId:number,lock:bo
    if(detail.installmentIds&&!same(detail.installmentIds,due.map(i=>Number(i.id))))stop('تغيرت مراجع استحقاقات المحاولة');
    if(!same(detail.links.map((p:any)=>Number(p.id)),ownParts.map(p=>Number(p.id))))stop('تغيرت مراجع قطع المحاولة');
    for(const link of detail.links){
-     if(link.source==null) continue;
+     if(link.source==null && link.stock!==true) continue;
      const part=ownParts.find(p=>Number(p.id)===Number(link.id));
      if(!part || part.execution_status!=='replaced' || Number(part.quantity)!==Number(link.quantity))
        stop('تعذر إثبات استخدام القطعة المسلمة');
+     // Taken from the stock by catalog part: there is no single source row to prove.
+     if(link.stock===true) continue;
      // A fully consumed delivery is still a valid source. Do not select by remaining balance.
      const source=await db.query(`SELECT p.id FROM emergency_result_parts p
        JOIN open_tasks origin ON origin.id=p.open_task_id

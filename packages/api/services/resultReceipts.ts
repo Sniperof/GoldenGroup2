@@ -35,10 +35,10 @@ function installment(i:Row,sourceKind?:string):ReceiptInstallment{
 /** Cumulative task journal: include only this exact attempt's effects. */
 export function projectMaintenance(payload:Row,visitTaskId:number,resultId:number):ReceiptBody{
  const detail=payload.detail??{},after=payload.after??{};
- const links=new Map(rows(detail.links).map(x=>[Number(x.id),positiveId(x.source)]));
+ const links=new Map(rows(detail.links).map(x=>[Number(x.id),x.stock===true||positiveId(x.source)!=null]));
  const parts:ReceiptLine[]=rows(after.parts).filter(p=>Number(p.visit_task_id)===visitTaskId&&
  ['replaced','delivered_to_customer_stock'].includes(p.execution_status)).map(p=>{
- const wasDelivered=links.get(Number(p.id))!=null;
+ const wasDelivered=links.get(Number(p.id))===true;
  return {name:str(p.part_name_snapshot)??'قطعة غيار',code:str(p.part_code_snapshot),quantity:money(p.quantity),
  action:p.execution_status==='delivered_to_customer_stock'?'تسليم':wasDelivered?'تركيب من مخزون الزبون':'تركيب',
  amount:wasDelivered?0:money(p.line_total)};

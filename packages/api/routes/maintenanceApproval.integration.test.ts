@@ -96,6 +96,16 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    INSERT INTO visit_tasks VALUES(100,5,10,'emergency_maintenance','pending'),(101,6,11,'emergency_maintenance','pending');
    INSERT INTO open_tasks VALUES(5,'emergency_maintenance',1,2,'in_execution',1),(6,'emergency_maintenance',1,3,'in_execution',1);
   `);
+  // What the customer's stock is computed from.
+  await q(`
+    ALTER TABLE installed_devices ADD COLUMN IF NOT EXISTS contract_id int;
+    ALTER TABLE contracts ADD COLUMN IF NOT EXISTS customer_id int,ADD COLUMN IF NOT EXISTS status text,ADD COLUMN IF NOT EXISTS contract_date date;
+    ALTER TABLE spare_parts ADD COLUMN IF NOT EXISTS maintenance_type text;
+    ALTER TABLE open_tasks ADD COLUMN IF NOT EXISTS updated_at timestamptz;
+    ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS scheduled_date date;
+    CREATE TABLE contract_line_items(id serial,contract_id int,item_type text,spare_part_id int,description text,quantity int,is_installed bool);
+    CREATE TABLE visit_task_device_installation_results(visit_task_result_id bigint,outcome text,installation_parts jsonb);
+  `);
   // Receipt migration is exercised in the same disposable fixture schema as the HTTP result.
   await q(`
     CREATE TABLE IF NOT EXISTS branches(id int,name text);
@@ -338,7 +348,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    ALTER TABLE emergency_installments ADD amount_usd numeric;
    ALTER TABLE emergency_payment_entries ADD entry_type text DEFAULT 'payment',ADD usd_settled numeric;
    ALTER TABLE system_lists ADD metadata jsonb,ADD display_order int;
-   ALTER TABLE installed_devices ADD contract_id int;
+   ALTER TABLE installed_devices ADD COLUMN IF NOT EXISTS contract_id int;
    ALTER TABLE clients ADD contacts jsonb,ADD detailed_address text,ADD governorate int,ADD district int,ADD neighborhood int,ADD rating text,ADD is_candidate bool;
    ALTER TABLE open_tasks ADD client_snapshot jsonb,ADD contract_snapshot jsonb,ADD device_snapshot jsonb;
    ALTER TABLE contracts ADD customer_name text;
@@ -480,7 +490,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   assert.equal((await q('SELECT * FROM task_result_effects WHERE visit_task_result_id=$1',[second.body.resultId])).rowCount,2);
   // A real partial receipt cannot be turned into a refund by reverting the task.
   await q(`
-   ALTER TABLE open_tasks ADD cancellation_reason text,ADD last_waiting_status text,ADD updated_at timestamptz;
+   ALTER TABLE open_tasks ADD cancellation_reason text,ADD last_waiting_status text,ADD COLUMN IF NOT EXISTS updated_at timestamptz;
    ALTER TABLE visit_task_results ADD reason_code text;
    INSERT INTO clients VALUES(3,'synthetic C',''),(4,'synthetic D','');
    INSERT INTO installed_devices VALUES(5,3,1,'active'),(6,4,1,'active'),(7,4,1,'active');
@@ -567,7 +577,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   assert.equal((await q('SELECT count(*) n FROM task_result_effects WHERE visit_task_result_id=$1',[resultId])).rows[0].n,'7');
   // Input used by the wizard with no prior proposal or payment.
   await q(`
-   ALTER TABLE field_visits ADD scheduled_date date, ADD scheduled_time text;
+   ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS scheduled_date date, ADD scheduled_time text;
    ALTER TABLE visit_tasks ADD sequence_no int;
    ALTER TABLE hr_users ADD COLUMN IF NOT EXISTS name text;
    CREATE TABLE emergency_action_types(id int,arabic_label text);
@@ -576,10 +586,10 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    ALTER TABLE open_task_periodic_payload ADD original_due_date date, ADD UNIQUE(open_task_id);
    ALTER TABLE contracts ADD maintenance_plan jsonb;
    ALTER TABLE installed_devices ADD device_source text;
-   ALTER TABLE geo_units ADD status text, ADD level int, ADD parent_id int;
+   ALTER TABLE geo_units ADD COLUMN IF NOT EXISTS status text, ADD level int, ADD parent_id int;
    INSERT INTO geo_units(id,name,status,level) VALUES(45,'Fixture area','active',3);
    UPDATE installed_devices SET branch_id=1,device_source='external',installation_geo_unit_id=45,installation_address_text='Fixture' WHERE id=7;
-   ALTER TABLE service_agreements ADD maintenance_plan jsonb,ADD visits_count int,ADD customer_id int,ADD branch_id int;
+   ALTER TABLE service_agreements ADD maintenance_plan jsonb,ADD visits_count int,ADD COLUMN IF NOT EXISTS customer_id int,ADD branch_id int;
    ALTER TABLE open_task_periodic_payload ADD generation_origin text,ADD interval_days_snapshot int,ADD service_agreement_id int,ADD created_by int;
    INSERT INTO system_settings VALUES('periodic_auto_generate_enabled','true');
    INSERT INTO open_tasks(id,task_type,client_id,device_id,status,branch_id) VALUES(10,'emergency_maintenance',3,5,'in_execution',1),(11,'periodic_maintenance',4,7,'in_execution',1);
@@ -892,6 +902,49 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   assert.deepEqual(competing.map(r=>r.status).sort(),[200,409],JSON.stringify(competing));
   assert.equal((await deliveryBalances(pool,13,false)).length,0);
   assert.equal((await q('SELECT * FROM emergency_result_parts WHERE open_task_id IN (13,14)')).rowCount,1);
+  // Contract accessories and parts handed over at installation (BR-7).
+  scope='ADMIN';extraGrants=[];
+  await q(`
+   INSERT INTO clients(id,name) VALUES(30,'Stock owner');
+   INSERT INTO contracts(id,customer_id,status,contract_number,contract_date) VALUES(300,30,'active','S-300','2026-01-01');
+   INSERT INTO installed_devices(id,customer_id,device_model_id,status,contract_id) VALUES(30,30,9,'active',300);
+   INSERT INTO spare_parts(id,compatible_device_ids,name,code,is_active,maintenance_type)
+     VALUES(31,'[]','Stock accessory','S31',false,'Accessory'),(32,'[]','Other device part','S32',true,'Accessory');
+   INSERT INTO contract_line_items(contract_id,item_type,spare_part_id,quantity) VALUES(300,'accessory',31,1);
+   INSERT INTO contracts(id,customer_id,status,contract_number) VALUES(301,30,'active','S-301');
+   INSERT INTO contract_line_items(contract_id,item_type,spare_part_id,quantity) VALUES(301,'accessory',32,1);
+   INSERT INTO open_tasks(id,task_type,client_id,device_id,status,branch_id)
+     VALUES(400,'emergency_maintenance',30,30,'in_execution',1),(401,'device_installation',30,30,'completed',1);
+   INSERT INTO field_visits(id,client_id,branch_id,status,completed_at) VALUES(50,30,1,'in_progress',NULL),(49,30,1,'closed','2026-01-02');
+   INSERT INTO visit_tasks(id,source_open_task_id,field_visit_id,task_type,status)
+     VALUES(140,400,50,'emergency_maintenance','pending'),(141,401,49,'device_installation','completed');
+  `);
+  const {rows:[installation]}=await q("INSERT INTO visit_task_results(visit_task_id,final_decision,closed_at,created_at) VALUES(141,'done','2026-01-02','2026-01-02') RETURNING id");
+  await q("INSERT INTO visit_task_device_installation_results VALUES($1,'installed_successfully',$2::jsonb)",[installation.id,JSON.stringify([
+    {source:'company_stock',placement_state:'customer_stock',spare_part_id:31,part_name:'Stock accessory',quantity:2}])]);
+  const {mountableCustomerParts,listCustomerPartsStock,customerStockShortage}=await import('../services/customerPartsStock.js');
+  const offered=async()=>(await mountableCustomerParts(pool,400,false)).map(r=>[r.sparePartId,Number(r.remaining),r.fromCustomerStock===true]);
+  const held=async()=>Number((await listCustomerPartsStock(pool,30)).find(r=>r.item_id===31)?.quantity_available??0);
+  assert.deepEqual(await offered(),[[31,3,true]],'only the part that came with this device');
+  const fromStock={sparePartId:31,partNameSnapshot:'typed name',quantity:1,unitPrice:0,oldPart:'none',executionStatus:'replaced',customerDecision:'approved',fromCustomerStock:true};
+  const mount=(parts:any[])=>post({...draft,parts},40,400);
+  assert.equal((await mount([{...fromStock,unitPrice:5}])).status,400,'never charged');
+  assert.equal((await mount([fromStock,fromStock,fromStock,fromStock])).status,409,'more than the customer holds');
+  assert.equal((await mount([{...fromStock,sparePartId:32}])).status,409,'a part of another device');
+  assert.equal(await held(),3);
+  const mounted=await mount([fromStock,fromStock]);
+  assert.equal(mounted.status,200,JSON.stringify(mounted));
+  assert.equal(await held(),1);
+  assert.deepEqual(await offered(),[[31,1,true]]);
+  const stockReceipt=(await q('SELECT snapshot FROM result_receipts WHERE visit_task_result_id=$1',[mounted.body.resultId])).rows[0].snapshot;
+  assert.deepEqual(stockReceipt.parts.map((p:any)=>[p.name,p.action,p.amount]),Array(2).fill(['Stock accessory','تركيب من مخزون الزبون',0]));
+  assert.equal(await customerStockShortage(pool,30),0);
+  await q('UPDATE visit_task_results SET reverted_at=now() WHERE id=$1',[installation.id]);
+  assert.equal(await customerStockShortage(pool,30),1,'undoing the installation would leave a mounted part without a source');
+  await q('UPDATE visit_task_results SET reverted_at=NULL WHERE id=$1',[installation.id]);
+  await q("UPDATE field_visits SET status='completed',completed_at=now() WHERE id=50");
+  await tx((db:any)=>revertVisitTaskResult(db,50,140,'test',1,()=>true));
+  assert.equal(await held(),3,'a revert puts them back');
 });
 
 // F17: no collection task and no balance flags. Only the linked office receipt proves payment.

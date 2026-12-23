@@ -36,6 +36,7 @@ export function validateAttempt(d:any){
   for(const p of editableParts){
     requireInput(p.partNameSnapshot?.trim()&&positive(p.quantity)&&amount(p.unitPrice),'كمية أو سعر القطعة غير صالح');
     requireInput(['replaced','delivered_to_customer_stock','not_replaced_customer_refused','not_replaced_unavailable','not_replaced_technician_decision'].includes(p.executionStatus),'حالة القطعة غير صالحة');
+    if(p.fromCustomerStock) requireInput(p.fromCustomerStock===true&&!p.sourceDeliveryId&&positive(p.sparePartId)&&p.executionStatus==='replaced'&&Number(p.unitPrice)===0,'يجب تركيب القطعة المأخوذة من مخزون الزبون دون احتساب ثمنها');
     if(p.sourceDeliveryId) requireInput(positive(p.sourceDeliveryId)&&p.executionStatus==='replaced'&&Number(p.unitPrice)===0,'يجب تركيب القطعة المسلمة سابقاً دون احتساب ثمنها');
     if(p.executionStatus==='replaced'){
       requireInput(['taken','left','none'].includes(p.oldPart),'حدد مصير القطعة القديمة');

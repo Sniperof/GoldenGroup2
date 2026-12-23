@@ -24,6 +24,8 @@ type SparePartRaw = {
 
 type SavedPart = {
   oldPart?:string; sourceDeliveryId?:number;
+  /** Contract accessory or part handed over at installation, mounted free of charge. */
+  fromCustomerStock?:boolean;
   id?: number;           // server id once saved
   sparePartId: number | null;
   partNameSnapshot: string;
@@ -576,10 +578,10 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
         <input placeholder="تفاصيل السبب الآخر" value={leftNote} onChange={e=>setLeftNote(e.target.value)}/>
       </div>}
       {!partsLocked && deliveries.map(row=>{
-        const remaining=Number(row.remaining)-savedParts.filter(p=>p.sourceDeliveryId===Number(row.id)).length;
-        return remaining>0 && <div className="p-3 bg-blue-50" key={row.id}>{row.partNameSnapshot} · لدى العميل {remaining} · تسليم #{row.id}
+        const remaining=Number(row.remaining)-savedParts.filter(p=>row.fromCustomerStock?p.fromCustomerStock&&p.sparePartId===Number(row.sparePartId):p.sourceDeliveryId===Number(row.id)).length;
+        return remaining>0 && <div className="p-3 bg-blue-50" key={row.fromCustomerStock?`stock-${row.sparePartId}`:row.id}>{row.partNameSnapshot} · لدى الزبون {remaining} · {row.fromCustomerStock?row.sourceLabel:`تسليم #${row.id}`}
           {['taken','left','none'].filter(v=>v!=='left'||leftReason).map(oldPart=><button type="button" key={oldPart} className="mx-2 underline" onClick={async()=>{
-            const unit={...savedPartFromServer({...row,id:undefined,quantity:1,unitPrice:0,executionStatus:'replaced',customerDecision:'approved'}),oldPart,retrieved:oldPart==='taken',noRetrievalReasonId:oldPart==='left'?Number(leftReason):null,noRetrievalReasonText:oldPart==='left'?leftNote:'',sourceDeliveryId:Number(row.id)};
+            const unit={...savedPartFromServer({...row,id:undefined,quantity:1,unitPrice:0,executionStatus:'replaced',customerDecision:'approved'}),oldPart,retrieved:oldPart==='taken',noRetrievalReasonId:oldPart==='left'?Number(leftReason):null,noRetrievalReasonText:oldPart==='left'?leftNote:'',...(row.fromCustomerStock?{fromCustomerStock:true}:{sourceDeliveryId:Number(row.id)})};
             setSavedParts(await persistParts([...savedParts,unit]));
           }}>تركيب دون تكلفة · {oldPart==='taken'?'استرجاع القديمة':oldPart==='left'?'بقيت القديمة':'لا توجد قديمة'}</button>)}</div>
       })}
@@ -678,6 +680,7 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
                           </span>
                         )}
                         {p.sourceDeliveryId&&<span>من تسليم #{p.sourceDeliveryId}</span>}
+                        {p.fromCustomerStock&&<span>من مخزون الزبون</span>}
                         {p.executionStatus==='replaced'&&p.oldPart==='none'&&<span>لا توجد قطعة قديمة</span>}
                         {p.executionStatus === 'replaced' && !p.retrieved && (
                           <span className="text-xs font-bold rounded-full border border-amber-200 bg-amber-50 text-amber-700 px-2 py-0.5">
@@ -701,7 +704,7 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
                     </div>
                     {!readOnly && !isLockedPart(p) && (
                       <div className="flex items-center gap-1 shrink-0">
-                        <button onClick={() => startEdit(i)} disabled={saving || warrantyUnverified || !!p.sourceDeliveryId}
+                        <button onClick={() => startEdit(i)} disabled={saving || warrantyUnverified || !!p.sourceDeliveryId || !!p.fromCustomerStock}
                           title={warrantyUnverified ? 'التعديل موقوف حتى يُتحقق من كفالة الجهاز' : undefined}
                           className="p-1.5 text-slate-400 hover:text-sky-500 hover:bg-sky-50 rounded-lg transition-colors disabled:opacity-40">
                           <Edit className="h-3.5 w-3.5" />
