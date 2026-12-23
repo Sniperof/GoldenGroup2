@@ -1,4 +1,4 @@
-import { labelOf } from '@golden-crm/shared';
+import { labelOf, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
 import { alertDialog } from '../../lib/dialogs';
 import { useEffect, useState, useCallback } from 'react';
 import {
@@ -132,7 +132,7 @@ export default function PullTaskModal({
                 <div key={t.openTaskId} className="rounded-xl border border-gray-200 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-800">{t.arabicLabel?.trim() || 'نوع مهمة غير محدد'}</p>
+                      <p className="text-sm font-bold text-slate-800">{t.arabicLabel?.trim() || labelOf(OPEN_TASK_TYPE_LABELS, t.taskType) || 'نوع مهمة غير محدد'}</p>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {t.taskFamily === 'marketing' ? 'تسويق' : 'خدمة'}
                         {t.reason && <span className="text-slate-400"> · {t.reason}</span>}

@@ -17,7 +17,8 @@ import type {
 } from '@golden-crm/shared';
 import { fromZoneMapWire } from '@golden-crm/shared';
 import { branchContextHeaderValue } from './branchContext';
-import { readErrorMessage, writeErrorMessage } from './uiErrors';
+import { writeErrorMessage } from './uiErrors';
+import { isWriteRequest, missingResponseFailure, responseFailure } from './apiFailure';
 import { rethrowWithServerCode } from './serverErrorCode';
 import { authFetch } from './authFetch';
 import { DEVICE_BLOCK_MESSAGE_KEY, deviceClassHeader, readDeviceBlock } from './deviceClass';
@@ -1154,19 +1155,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const branchCtx = getBranchContextHeader();
   if (branchCtx && !headers['X-Branch-Id']) headers['X-Branch-Id'] = branchCtx;
 
+  const write = isWriteRequest(options?.method);
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   } catch (error) {
     if (options?.signal?.aborted) throw error;
-    const method = options?.method?.toUpperCase() ?? 'GET';
-    const metadata = { status: 0 };
-    const message = method === 'GET' || method === 'HEAD'
-      ? 'تعذّر الاتصال. حاول تحديث البيانات.'
-      : writeErrorMessage(metadata, 'تعذّر إتمام العملية.');
-    throw Object.assign(new Error(message), metadata);
+    throw missingResponseFailure(write);
   }
-
   if (res.status === 401) {
     // Token expired or invalid — clear session and redirect to login
     localStorage.removeItem('hr_token');
@@ -1191,28 +1187,16 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   }
 
   const requestId = res.headers.get('X-Request-Id');
-  const method = options?.method?.toUpperCase() ?? 'GET';
-  const fallback = method === 'GET' || method === 'HEAD'
-    ? 'تعذّر تحميل البيانات. حاول تحديث الصفحة.'
-    : 'تعذّر إتمام العملية.';
-  const formatError = method === 'GET' || method === 'HEAD' ? readErrorMessage : writeErrorMessage;
-
   if (!res.ok) {
     const payload = await res.json().catch(() => undefined);
-    const metadata = { status: res.status, requestId, payload };
-    throw Object.assign(new Error(formatError(metadata, fallback)), metadata, {
-      response: { status: res.status, data: payload },
-    });
+    throw responseFailure(res.status, write, requestId, payload);
   }
-
   try {
     return await res.json();
   } catch {
-    const metadata = { status: res.status, requestId };
-    throw Object.assign(new Error(formatError(metadata, fallback)), metadata);
+    throw missingResponseFailure(write, res.status, requestId);
   }
 }
-
 type CatalogStateListOptions = {
   activeOnly?: boolean;
   includeInactive?: boolean;

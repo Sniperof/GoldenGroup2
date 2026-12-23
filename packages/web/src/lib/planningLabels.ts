@@ -8,17 +8,4 @@ export function teamDisplayName(label?: string | null): string {
   return name;
 }
 
-const CONTACT_STATUS = new Map([
-  ['new', 'جاهزة'],
-  ['ready', 'جاهزة'],
-  ['queued', 'ضمن القائمة'],
-  ['in_call_list', 'قيد المعالجة'],
-  ['contacted', 'تم التواصل'],
-  ['booked', 'محجوزة'],
-  ['closed', 'مغلقة'],
-  ['cancelled', 'ملغاة'],
-]);
-
-export function contactTargetStatusLabel(status: string): string {
-  return CONTACT_STATUS.get(status) ?? 'حالة غير محددة';
-}
+export { contactTargetStatusLabel } from '@golden-crm/shared';

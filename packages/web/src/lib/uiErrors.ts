@@ -8,6 +8,14 @@ type ErrorMetadata = {
   data?: { httpStatus?: number; requestId?: string };
 };
 
+const KNOWN_API_MESSAGES: Readonly<Record<string, string>> = {
+  'Branch context required': 'يجب تحديد الفرع.',
+  'date must be YYYY-MM-DD': 'يجب تحديد تاريخ صالح.',
+  'teamKey must be team_X or solo_X': 'يجب اختيار فريق صالح.',
+  'customerId غير صالح': 'رقم الزبون غير صالح.',
+  'ids غير صالحة': 'أرقام الزبائن غير صالحة.',
+};
+
 const SESSION_EXPIRED = 'انتهت صلاحية الجلسة. سجّل الدخول مجدداً.';
 export const UNCERTAIN_WRITE = 'تعذّر التأكد من إتمام العملية. راجع السجل قبل إعادة المحاولة.';
 
@@ -18,6 +26,7 @@ function metadata(error: unknown): ErrorMetadata {
 export function publicErrorText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const message = value.trim();
+  if (Object.prototype.hasOwnProperty.call(KNOWN_API_MESSAGES, message)) return KNOWN_API_MESSAGES[message];
   if (message.length > 500 || !/[\u0621-\u064A]/.test(message)) return undefined;
   if (/[<>]/.test(message) || /\b(?:API Error|SQL(?:STATE)?|TypeError|SyntaxError|PostgreSQL)\b|\b(?:SELECT|INSERT INTO|UPDATE\s+\w+\s+SET|DELETE FROM)\b|\b[a-z]+(?:_[a-z0-9]+)+\b|^\s*[\[{]|\r?\n\s*at\s/i.test(message)) return undefined;
   return message;

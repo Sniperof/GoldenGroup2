@@ -1,4 +1,4 @@
-import { FIELD_VISIT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
+import { FIELD_VISIT_STATUS_LABELS, labelOf, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
 import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState, useCallback, type ReactNode } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -877,7 +877,7 @@ export default function VisitDetailPage() {
                                     <div className="flex items-start justify-between gap-3">
                                         <div>
                                             <p className="text-sm font-bold text-slate-800">
-                                                {task.arabic_label?.trim() || 'نوع مهمة غير محدد'}
+                                                {task.arabic_label?.trim() || labelOf(OPEN_TASK_TYPE_LABELS, task.task_type) || 'نوع مهمة غير محدد'}
                                                 {task.sequence_no > 1 && <span className="text-slate-400 font-normal"> #{task.sequence_no}</span>}
                                             </p>
                                             <p className="text-xs text-slate-500 mt-0.5">
@@ -1095,12 +1095,12 @@ export default function VisitDetailPage() {
                 </>
             )}
             <ResultReasonModal isOpen={revertTarget != null} kind="revert"
-                title={`التراجع عن نتيجة «${revertTarget?.task.arabic_label?.trim() || 'نوع مهمة غير محدد'}»`}
+                title={`التراجع عن نتيجة «${revertTarget?.task.arabic_label?.trim() || labelOf(OPEN_TASK_TYPE_LABELS, revertTarget?.task.task_type) || 'نوع مهمة غير محدد'}»`}
                 description={revertTarget?.message} confirmLabel="تراجع" tone="danger"
                 busy={revertTarget != null && actionLoading === `revert-${revertTarget.task.id}`} error={revertError}
                 onCancel={() => setRevertTarget(null)} onConfirm={reason => void confirmRevert(reason)} />
             <ResultReasonModal isOpen={editReasonTask != null} kind="revert"
-                title={`تعديل نتيجة «${editReasonTask?.arabic_label?.trim() || 'نوع مهمة غير محدد'}»`}
+                title={`تعديل نتيجة «${editReasonTask?.arabic_label?.trim() || labelOf(OPEN_TASK_TYPE_LABELS, editReasonTask?.task_type) || 'نوع مهمة غير محدد'}»`}
                 description="الزيارة مكتملة: كل حفظ في نافذة النتيجة يُسجَّل في سجل المهمة كتعديل مع هذا السبب."
                 confirmLabel="متابعة إلى النتيجة"
                 onCancel={() => setEditReasonTask(null)}

@@ -2248,7 +2248,15 @@ async function loadClientTargetsForDay(branchId: number, customerIds: number[], 
       `,
       [branchId, customerIds, date],
   );
-  return rows;
+  // Label enrichment should not prevent the original contact list from loading.
+  let labels = new Map<string, string>();
+  try {
+    const options = await buildAvailableTeamOptions(date, rows);
+    labels = new Map(options.map(option => [option.key, option.label]));
+  } catch (error) {
+    console.warn('[telemarketing] team labels unavailable:', error);
+  }
+  return rows.map(row => ({ ...row, teamLabel: labels.get(row.teamKey) ?? 'اسم الفريق غير متاح' }));
 }
 
 function readTargetsDate(req: { query: Record<string, unknown> }): string {

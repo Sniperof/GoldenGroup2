@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Calendar, Droplets, FileText, CheckCircle2 } from '../ui/icons';
 import { api } from '../../lib/api';
-import { OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
+import { OPEN_TASK_TYPE_LABELS, labelOf } from '@golden-crm/shared';
 import type { OpenTaskType } from '@golden-crm/shared';
 import Select from '../ui/Select';
 import Button from '../ui/Button';
@@ -50,7 +50,7 @@ interface AppointmentSchedulerModalProps {
 
 function getTaskLabel(type: string | null): string {
     if (!type) return 'مهمة غير محددة';
-    return (OPEN_TASK_TYPE_LABELS as Record<string, string>)[type as OpenTaskType] || 'نوع مهمة غير محدد';
+    return labelOf(OPEN_TASK_TYPE_LABELS, type) || 'نوع مهمة غير محدد';
 }
 
 function getTomorrow(): string {

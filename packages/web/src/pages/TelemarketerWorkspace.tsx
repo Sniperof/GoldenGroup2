@@ -9,13 +9,13 @@ import {
 } from '../components/ui/icons';
 import { toCallInstant } from '../lib/callDateTime';
 import { api } from '../lib/api';
-import { contactTargetStatusLabel, teamDisplayName } from '../lib/planningLabels';
+import { teamDisplayName } from '../lib/planningLabels';
 import { publicErrorText, readErrorMessage, writeErrorMessage } from '../lib/uiErrors';
 import { getOpenTaskDetailPath } from '../lib/taskRoutes';
 import { legacyVisitOutcomeLabel } from '../lib/taskDecisionLabels';
 import IconButton from '../components/ui/IconButton';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
-import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf } from '@golden-crm/shared';
+import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf, contactTargetStatusLabel } from '@golden-crm/shared';
 import type { OpenTask, OpenTaskType, OpenTaskReason } from '@golden-crm/shared';
 import { useTelemarketingStore } from '../hooks/useTelemarketingStore';
 import { getAppointmentDisplayKey } from '../components/telemarketing/TeamAgendaPanel';
@@ -108,6 +108,7 @@ interface CrossTeamTarget {
     id: number;
     customerId: number;
     teamKey: string | null;
+    teamLabel?: string | null;
     date: string;
     status: string;
     visitType: string | null;
@@ -638,7 +639,7 @@ export default function TelemarketerWorkspace() {
         cardData.forEach(d => d.taskTypes.forEach(t => s.add(t)));
         return Array.from(s)
             .filter(t => !isHiddenOperationalTaskType(t))
-            .map(t => ({ value: t, label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[t] || t }));
+            .map(t => ({ value: t, label: labelOf(OPEN_TASK_TYPE_LABELS, t) }));
     }, [cardData]);
 
     const toggleClassification = useCallback((v: string) => setClassificationFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
@@ -664,7 +665,7 @@ export default function TelemarketerWorkspace() {
         if (referrerFilter) chips.push({ key: 'ref', label: `وسيط: ${referrerFilter}`, onRemove: () => setReferrerFilter('') });
         if (stationFilter) chips.push({ key: 'st', label: stationOptions.find(o => o.value === stationFilter)?.label || 'محطة', onRemove: () => setStationFilter('') });
         if (lastOutcomeFilter) chips.push({ key: 'oc', label: getOutcomeMeta(lastOutcomeFilter).label, onRemove: () => setLastOutcomeFilter('') });
-        if (taskTypeFilter) chips.push({ key: 'tt', label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskTypeFilter] || taskTypeFilter, onRemove: () => setTaskTypeFilter('') });
+        if (taskTypeFilter) chips.push({ key: 'tt', label: labelOf(OPEN_TASK_TYPE_LABELS, taskTypeFilter), onRemove: () => setTaskTypeFilter('') });
         classificationFilter.forEach(v => chips.push({ key: `cl_${v}`, label: v, onRemove: () => toggleClassification(v) }));
         ratingFilter.forEach(v => chips.push({ key: `rt_${v}`, label: v === 'Committed' ? 'ملتزم' : 'غير ملتزم', onRemove: () => toggleRating(v) }));
         const periodicLabel: Record<string, string> = { outside: 'خارج الالتزام', within: 'ضمن الالتزام', neutral: 'حيادي' };
@@ -1415,8 +1416,8 @@ export default function TelemarketerWorkspace() {
 
     const openTaskRows = (taskResult?.key === cardContext ? taskResult.rows : []).map(task => ({
         key: task.id, id: task.id, taskType: task.taskType,
-        taskTypeLabel: OPEN_TASK_TYPE_LABELS[task.taskType] || task.taskType,
-        reasonLabel: OPEN_TASK_REASON_LABELS[task.reason] || task.reason,
+        taskTypeLabel: labelOf(OPEN_TASK_TYPE_LABELS, task.taskType),
+        reasonLabel: OPEN_TASK_REASON_LABELS[task.reason] || 'سبب غير محدد',
         priorityLabel: getPriorityLabel(task.priority),
     }));
 
@@ -1767,7 +1768,7 @@ export default function TelemarketerWorkspace() {
                                             {(() => {
                                                 const tasks = selectedCustomer.openTasks || [];
                                                 if (!tasks.length) return '—';
-                                                const first = (OPEN_TASK_TYPE_LABELS as Record<string, string>)[tasks[0].openTaskType as string] || tasks[0].openTaskType || 'مهمة';
+                                                const first = labelOf(OPEN_TASK_TYPE_LABELS, tasks[0].openTaskType) || 'مهمة';
                                                 return tasks.length > 1 ? `${first} +${tasks.length - 1}` : first;
                                             })()}
                                         </p>
@@ -1861,8 +1862,8 @@ export default function TelemarketerWorkspace() {
                                         {selectedCustomer.openTasks.map(ot => (
                                             <span key={ot.taskListItemId} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg border bg-violet-50 border-violet-100 text-violet-700 font-black">
                                                 <Layers className="w-3 h-3" />
-                                                {(OPEN_TASK_TYPE_LABELS as Record<string, string>)[ot.openTaskType as OpenTaskType] || ot.openTaskType}
-                                                {ot.openTaskReason && <span className="text-violet-400">{(OPEN_TASK_REASON_LABELS as Record<string, string>)[ot.openTaskReason as OpenTaskReason] || ot.openTaskReason}</span>}
+                                                {labelOf(OPEN_TASK_TYPE_LABELS, ot.openTaskType)}
+                                                {ot.openTaskReason && <span className="text-violet-400">{(OPEN_TASK_REASON_LABELS as Record<string, string>)[ot.openTaskReason as OpenTaskReason] || 'سبب غير محدد'}</span>}
                                             </span>
                                         ))}
                                         {selectedSnapshotMeta.notes && (
@@ -1899,7 +1900,7 @@ export default function TelemarketerWorkspace() {
                                                 return (
                                                     <div key={target.id} className="rounded-lg bg-white border border-teal-100 px-3 py-2">
                                                         <div className="flex items-center justify-between gap-2">
-                                                            <span className="text-xs font-black text-slate-800 truncate">{teamDisplayName(target.date === date ? availableTeams.find(team => team.key === target.teamKey)?.label : null)}</span>
+                                                            <span className="text-xs font-black text-slate-800 truncate">{teamDisplayName(target.teamLabel || (target.date === date ? availableTeams.find(team => team.key === target.teamKey)?.label : null))}</span>
                                                             <span className={`text-xs px-1.5 py-0.5 rounded border font-bold ${isClosed ? 'bg-slate-100 text-slate-600 border-slate-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
                                                                 {contactTargetStatusLabel(target.status)}
                                                             </span>

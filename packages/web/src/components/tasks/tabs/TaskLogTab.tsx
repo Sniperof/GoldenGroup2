@@ -168,7 +168,7 @@ export default function TaskLogTab({ activity }: { activity: any[] }) {
                     </td>
                     <td className="px-3 py-3 text-xs">
                       <div className="font-bold text-slate-700">{actor ?? '—'}</div>
-                      {entry.performedByName && entry.role && <div className="text-slate-400">{historicalRoleLabel(entry.role)}</div>}
+                      {entry.performedByName && entry.role && <div className="text-slate-400">{historicalRoleLabel(entry.roleDisplayName || entry.role)}</div>}
                     </td>
                     <td className="px-6 py-3 text-xs">
                       {ctx ? (

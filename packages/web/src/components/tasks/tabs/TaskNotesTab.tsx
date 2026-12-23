@@ -32,7 +32,7 @@ export default function TaskNotesTab({ task, calls, activity, onSubmitNote }: Ta
     : null;
   const thread = activity
     .filter(a => a.eventType === 'note_added')
-    .map(a => ({ id: a.id, author: a.performedByName || 'مستخدم', role: historicalRoleLabel(a.role), createdAt: a.createdAt, text: a.newValue, pinned: false }))
+    .map(a => ({ id: a.id, author: a.performedByName || 'مستخدم', role: historicalRoleLabel(a.roleDisplayName || a.role), createdAt: a.createdAt, text: a.newValue, pinned: false }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const notes = [...(creatorNote ? [creatorNote] : []), ...thread];
 

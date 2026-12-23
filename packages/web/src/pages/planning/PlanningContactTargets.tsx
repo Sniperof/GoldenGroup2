@@ -1930,6 +1930,11 @@ export default function PlanningContactTargets() {
                                 <span className="rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">
                                   {classificationLabel(row.classification)}
                                 </span>
+                                {row.contactTarget && (
+                                  <span className="rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
+                                    {teamLabel}
+                                  </span>
+                                )}
                                 <span
                                   className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700"
                                   title="عدد المهام المرتبطة بجهة الاتصال في موقع العمل هذا"

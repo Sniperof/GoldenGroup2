@@ -5686,12 +5686,18 @@ router.get('/:id/activity', requirePermission('open_tasks.view'), async (req, re
         tal.created_at AS "createdAt",
         tal.context,
         tal.source,
-        hu.name AS "performedByName"
+        hu.name AS "performedByName",
+        historical_role.display_name AS "roleDisplayName"
       FROM task_activity_log tal
       LEFT JOIN hr_users hu ON hu.id = tal.performed_by
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN COUNT(DISTINCT r.display_name) = 1 THEN MIN(r.display_name) END AS display_name
+          FROM roles r
+         WHERE r.name = tal.role AND (r.branch_id IS NULL OR r.branch_id = $2)
+      ) historical_role ON TRUE
       WHERE tal.task_id = $1
       ORDER BY tal.created_at DESC, tal.id DESC`,
-      [id],
+      [id, taskRows[0].branch_id],
     );
     res.json(rows);
   } catch (err: any) {

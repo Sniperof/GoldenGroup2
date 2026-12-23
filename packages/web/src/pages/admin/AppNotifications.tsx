@@ -296,7 +296,7 @@ export default function AppNotifications() {
                   placeholder="اختر جهازاً من كتالوج التطبيق"
                   options={catalogDevices.map((device) => ({
                     value: String(device.id),
-                    label: device.category ? `${device.nameAr} — ${device.category}` : device.nameAr,
+                    label: device.nameAr,
                   }))}
                 />
                 <p className="text-xs text-slate-500 mt-1">

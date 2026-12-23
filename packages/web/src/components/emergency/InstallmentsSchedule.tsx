@@ -262,7 +262,7 @@ export default function InstallmentsSchedule({
             loading={confirming}
             className="flex-1"
           >
-            {draftConfirmed ? 'جدول الأقساط مؤكّد في المسودة' : 'تأكيد جدول الأقساط'}
+            {draftConfirmed ? 'تم تأكيد جدول الأقساط ضمن المسودة. لم تُنشأ الاستحقاقات بعد' : 'تأكيد جدول الأقساط'}
           </Button>
         </div>
       )}

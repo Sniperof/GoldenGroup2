@@ -16,6 +16,22 @@ import {
 
 export const UNKNOWN_LABEL = 'غير معروف';
 
+export const CONTACT_TARGET_STATUS_LABELS: Readonly<Record<string, string>> = {
+  new: 'جاهزة',
+  ready: 'جاهزة',
+  queued: 'ضمن القائمة',
+  in_call_list: 'قيد المعالجة',
+  contacted: 'تم التواصل',
+  booked: 'محجوزة',
+  closed: 'مغلقة',
+  cancelled: 'ملغاة',
+};
+
+export function contactTargetStatusLabel(status: string | null | undefined): string {
+  return status && Object.prototype.hasOwnProperty.call(CONTACT_TARGET_STATUS_LABELS, status)
+    ? CONTACT_TARGET_STATUS_LABELS[status]! : 'حالة غير محددة';
+}
+
 /**
  * Field visit status wording, the visits-list terms (chosen by the user
  * 2026-12-09 as the one wording for the whole project).
