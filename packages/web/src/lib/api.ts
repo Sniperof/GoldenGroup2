@@ -1878,6 +1878,8 @@ export const api = {
     getActivity: (id: number) => request<DeviceActivityEntry[]>(`/installed-devices/${id}/activity`),
     getOverview: (id: number) => request<DeviceOverview>(`/installed-devices/${id}/overview`),
     getLifecycle: (id: number) => request<DeviceLifecycleResponse>(`/installed-devices/${id}/lifecycle`),
+    updateLocation: (id: number, data: { geoUnitId: number; addressText: string; lat: number | null; lng: number | null; reason: string }) =>
+      request<{ ok: true; id: number; contractFrozen: boolean }>(`/installed-devices/${id}/location`, { method: 'PATCH', body: JSON.stringify(data) }),
     updateDetails: (id: number, data: { serialNumber: string; reason: string }) =>
       request<{ ok: true; id: number; serialNumber: string }>(`/installed-devices/${id}/details`, { method: 'PATCH', body: JSON.stringify(data) }),
     list: (params?: { customerId?: number; branchId?: number; status?: string }, context?: ContactRead) => {

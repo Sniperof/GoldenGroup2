@@ -2,7 +2,7 @@
 
 > **الحالة (Status):** Authoritative / Active — أُنشئ في 2026-05-26 مع Phase 2A/B/C من مسار فصل الجهاز عن العقد.
 > **المرجع المعتمد لدورة الحياة الفيزيائية للجهاز بعد البيع** — الموقع، الحالة، الكفالة، الصيانة — مستقلاً عن بنود العقد المالي.
-> **آخر تحديث:** 2026-11-20 — سجل التغييرات ودورة الحياة وتعديل الرقم التسلسلي ([DEC-024](../decisions/DEC-024-device-activity-log-and-lifecycle.md))، ونقل الحيازة إلى زبون آخر ([DEC-025](../decisions/DEC-025-device-possession-transfer.md)).
+> **آخر تحديث:** 2026-12-23 — تعديل موقع التركيب مع بقاء الحائز (BR-9). وقبله 2026-11-20: سجل التغييرات ودورة الحياة وتعديل الرقم التسلسلي ([DEC-024](../decisions/DEC-024-device-activity-log-and-lifecycle.md))، ونقل الحيازة إلى زبون آخر ([DEC-025](../decisions/DEC-025-device-possession-transfer.md)).
 
 ---
 
@@ -217,6 +217,18 @@ interval_days = floor((warranty_months × 30) / warranty_visits)
 - مهمة النقل الميدانية إلى زبون آخر تنقل الأقساط ومهام التحصيل بالطريقة نفسها عند نجاحها.
 - لا يُضاف سطر حيازة لزبون إلا عبر هذه العملية.
 
+### BR-9: تعديل موقع التركيب مع بقاء الحائز (صاحب المنتج، 2026-12-23)
+
+إذا نقل الزبون جهازه بنفسه، أو كان العنوان المسجل خاطئاً أو ناقصاً، يُعدَّل الموقع من صفحة الجهاز بصلاحية `installed_devices.edit_details` وبسبب إلزامي. لا يتغير الزبون ولا سجل الحيازة ولا الفرع ولا الذمم ولا الكفالات ولا حالة الجهاز. إذا كان فريق الشركة سينقل الجهاز، فالمسار مهمة [`device_transfer`](../features/tasks/device-transfer.md).
+
+الحالات المسموحة: `delivered` و`installed` و`active` و`faulty` و`out_of_service`. الموقع ناحية أو حي ضمن تغطية فرع الجهاز مع عنوان تفصيلي، وتُمسح الإحداثيات القديمة إن لم تُحدَّد جديدة.
+
+يُمنع التعديل عند وجود مهمة غير مغلقة لتسليم الجهاز أو تركيبه أو فكه أو نقله أو سحبه أو إرجاعه، أو أي مهمة للجهاز تجاوزت مرحلة الانتظار.
+
+قبل استبدال عنوان مسجّل تُحفظ النسخة القانونية للعقد إن لم تكن محفوظة. أما تسجيل العنوان أول مرة فلا يحفظها.
+
+تاريخ المواقع هو سجل تغييرات الجهاز (BR-6)، ولا يُنشأ له سجل مستقل.
+
 ---
 
 ## 5. مسار الهجرة الكامل (Migration Roadmap)
@@ -252,6 +264,7 @@ interval_days = floor((warranty_months × 30) / warranty_visits)
 | قراءة القائمة وقراءة جهاز | `installed_devices.view` أو `clients.devices.view` أو `contracts.view_list` | — |
 | تعديل جهاز `PATCH /:id` (المسار القديم) | `contracts.edit` | يقبل أي حقل فيزيائي بما فيه الحالة، بلا حارس انتقالات؛ لا يقبل الدخول إلى `delivery_suspended` أو الخروج منها. يظهر في السجل بمصدر «تعديل يدوي للجهاز» |
 | تعديل بيانات الجهاز من صفحته `PATCH /:id/details` | `installed_devices.edit_details` | DEC-024. لا تُمنح تلقائياً |
+| تعديل موقع التركيب `PATCH /:id/location` | `installed_devices.edit_details` | BR-9. الزر في تبويب الحيازة، فيلزم معه `installed_devices.possession.view` |
 | عرض سجل التغييرات | `installed_devices.activity_log.view` | DEC-024. نطاق GLOBAL/BRANCH |
 | عرض دورة الحياة | `installed_devices.lifecycle.view` | DEC-024. نطاق GLOBAL/BRANCH/ASSIGNED، وكل فئة داخلها تتبع صلاحية قسمها |
 | عرض سجل الحيازة والحائز الحالي | `installed_devices.possession.view` | — |
@@ -396,6 +409,23 @@ interval_days = floor((warranty_months × 30) / warranty_visits)
 **Response (409):** بأحد الرموز `open_device_tasks` أو `collection_tasks_in_planning` أو `active_service_agreement` أو `device_status_not_transferable`، مع أرقام المهام في `details` عند وجودها.
 
 واجهة إضافة سطر الحيازة العامة `POST /api/devices/:deviceId/possession` ترفض `holderType = customer` بالرمز `use_possession_transfer`.
+
+---
+
+### 7.8 `PATCH /api/installed-devices/:id/location` (BR-9)
+
+تعديل موقع التركيب مع بقاء الحائز.
+
+```json
+{ "geoUnitId": 321, "addressText": "...", "lat": null, "lng": null, "reason": "نقل الزبون الجهاز إلى منزله الجديد" }
+```
+
+`lat` و`lng` اختياريان معاً؛ بدونهما تُمسح الإحداثيات القديمة.
+
+**Response (200):** `{ "ok": true, "id": 7, "contractFrozen": false }` — `contractFrozen` تعني أن نسخة العقد حُفظت ضمن هذا التعديل.
+**Response (400):** سبب أو عنوان ناقص، أو مستوى منطقة غير مقبول، أو إحداثيات غير صالحة، أو `location_unchanged`.
+**Response (403):** لا صلاحية على فرع الجهاز، أو `geo_unit_outside_branch_coverage`.
+**Response (409):** `device_status_not_editable`، أو `device_tasks_block_location` مع مراجع المهام التي يحق للمستخدم رؤيتها في `details`.
 
 ---
 

@@ -8,6 +8,7 @@ export type DeviceChangeContext =
   | 'contract_cancelled'
   | 'device_edit'
   | 'device_details_edit'
+  | 'device_location_edit'
   | 'possession_transfer'
   | 'external_device_created'
   | 'service_request_promoted'

@@ -36,6 +36,7 @@ const CONTEXT_LABELS: Record<string, string> = {
   contract_cancelled: 'إلغاء العقد',
   device_edit: 'تعديل يدوي للجهاز',
   device_details_edit: 'تعديل من صفحة الجهاز',
+  device_location_edit: 'تعديل موقع التركيب',
   possession_transfer: 'نقل الحيازة إلى زبون آخر',
   external_device_created: 'تسجيل جهاز خارجي',
   service_request_promoted: 'ترقية طلب خدمة',

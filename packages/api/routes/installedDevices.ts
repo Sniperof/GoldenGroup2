@@ -6,6 +6,7 @@ import { readRequestedBranchId, resolveBranchViewAny, sendBranchViewRefusal } fr
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
 import { labelDeviceChange } from '../services/deviceActivityContext.js';
+import { DeviceLocationEditError, editDeviceLocation } from '../services/deviceLocationEdit.js';
 import { listDeviceLifecycle } from '../services/deviceLifecycleTimeline.js';
 import { loadDeviceOverview } from '../services/deviceOverview.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -803,6 +804,55 @@ router.patch('/:id/details', requirePermission('installed_devices.edit_details')
     if (conflict) return res.status(409).json(conflict);
     console.error('[installed-devices] PATCH /:id/details error:', err);
     return res.status(500).json({ error: 'تعذّر حفظ التعديل' });
+  } finally {
+    db.release();
+  }
+});
+
+// PATCH /api/installed-devices/:id/location — the device changes place with the
+// same client and possession. Body: { geoUnitId, addressText, lat?, lng?, reason }.
+router.patch('/:id/location', requirePermission('installed_devices.edit_details'), async (req, res) => {
+  const deviceId = Number(req.params.id);
+  if (!Number.isInteger(deviceId) || deviceId <= 0) return res.status(400).json({ error: 'معرف الجهاز غير صالح' });
+  const body = req.body ?? {};
+  const geoUnitId = Number(body.geoUnitId);
+  if (!Number.isInteger(geoUnitId) || geoUnitId <= 0) return res.status(400).json({ error: 'اختر الناحية أو الحي' });
+  const coordinate = (value: unknown) => (value == null || value === '' ? null : Number(value));
+
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const { rows: [device] } = await db.query(
+      'SELECT branch_id AS "branchId" FROM installed_devices WHERE id = $1 FOR UPDATE',
+      [deviceId],
+    );
+    if (!device) {
+      await db.query('ROLLBACK');
+      return res.status(404).json({ error: 'الجهاز غير موجود' });
+    }
+    if (!authorize(req.authContext!, { permission: 'installed_devices.edit_details', branchId: device.branchId }).allowed) {
+      await db.query('ROLLBACK');
+      return res.status(403).json({ error: 'ليس لديك صلاحية تعديل بيانات هذا الجهاز' });
+    }
+    const result = await editDeviceLocation(db, {
+      deviceId,
+      geoUnitId,
+      addressText: typeof body.addressText === 'string' ? body.addressText : '',
+      lat: coordinate(body.lat),
+      lng: coordinate(body.lng),
+      reason: typeof body.reason === 'string' ? body.reason : '',
+      authContext: req.authContext!,
+      employeeId: (req as any).user?.employeeId ?? null,
+    });
+    await db.query('COMMIT');
+    return res.json({ ok: true, id: deviceId, ...result });
+  } catch (err) {
+    await db.query('ROLLBACK').catch(() => {});
+    if (err instanceof DeviceLocationEditError) {
+      return res.status(err.status).json({ error: err.message, code: err.code, details: err.details ?? null });
+    }
+    console.error('[installed-devices] PATCH /:id/location error:', err);
+    return res.status(500).json({ error: 'تعذّر حفظ موقع التركيب' });
   } finally {
     db.release();
   }

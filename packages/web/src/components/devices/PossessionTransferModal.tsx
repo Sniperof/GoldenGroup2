@@ -4,13 +4,13 @@
 // the contract's remaining installments and their collection tasks; warranties
 // stay on the device. The location may change; the branch does not.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, ArrowLeftRight, CheckCircle2, MapPin } from '../ui/icons';
+import { AlertCircle, ArrowLeftRight, CheckCircle2 } from '../ui/icons';
 import Button from '../ui/Button';
 import Modal from '../ui/Modal';
 import Select from '../ui/Select';
 import CustomerLookupField, { type LookupCustomer } from '../CustomerLookupField';
-import GeoSmartSearch, { deepestGeoId, type GeoSelection } from '../GeoSmartSearch';
-import MapPicker from '../MapPicker';
+import { deepestGeoId, type GeoSelection } from '../GeoSmartSearch';
+import { DeviceLocationFields } from './DeviceLocationFields';
 import { api } from '../../lib/api';
 import { writeErrorMessage } from '../../lib/uiErrors';
 import BlockingRecordLinks from '../tasks/BlockingRecordLinks';
@@ -187,37 +187,15 @@ export function PossessionTransferModal({ device, onClose, onDone }: Props) {
         </label>
         {changeLocation && (
           <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
-            <GeoSmartSearch
+            <DeviceLocationFields
               geoUnits={activeGeoUnits}
-              value={geoSelection}
-              onChange={setGeoSelection}
-              label="موقع الجهاز الجديد"
-              required
-              minSelectableLevel={3}
-              placeholder="ابحث عن الناحية أو الحي"
+              geoSelection={geoSelection}
+              onGeoSelection={setGeoSelection}
+              addressText={addressText}
+              onAddressText={setAddressText}
+              mapPosition={mapPosition}
+              onMapPosition={setMapPosition}
             />
-            <label className="block space-y-1.5">
-              <span className="text-xs font-bold text-slate-500">العنوان التفصيلي *</span>
-              <textarea value={addressText} onChange={e => setAddressText(e.target.value)} rows={2} className="w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm" />
-            </label>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1 text-xs font-bold text-slate-500">
-                  <MapPin className="h-3.5 w-3.5" /> الموقع على الخريطة
-                </span>
-                {mapPosition ? (
-                  <span className="font-mono text-xs text-slate-500" dir="ltr">
-                    {mapPosition[0].toFixed(5)}, {mapPosition[1].toFixed(5)}
-                  </span>
-                ) : (
-                  <span className="text-xs text-slate-400">انقر على الخريطة لتحديد الموقع</span>
-                )}
-              </div>
-              <MapPicker
-                position={mapPosition}
-                onLocationSelect={(lat, lng) => setMapPosition(lat === 0 && lng === 0 ? null : [lat, lng])}
-              />
-            </div>
           </div>
         )}
       </div>
