@@ -96,6 +96,18 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    INSERT INTO visit_tasks VALUES(100,5,10,'emergency_maintenance','pending'),(101,6,11,'emergency_maintenance','pending');
    INSERT INTO open_tasks VALUES(5,'emergency_maintenance',1,2,'in_execution',1),(6,'emergency_maintenance',1,3,'in_execution',1);
   `);
+  // Receipt migration is exercised in the same disposable fixture schema as the HTTP result.
+  await q(`
+    CREATE TABLE IF NOT EXISTS branches(id int,name text);
+    CREATE TABLE IF NOT EXISTS device_models(id int,name text,name_ar text);
+    ALTER TABLE installed_devices ADD device_model_name text,ADD serial_number text;
+    ALTER TABLE hr_users ADD COLUMN IF NOT EXISTS name text;
+    UPDATE installed_devices SET serial_number='FIXTURE-RECEIPT-01' WHERE id=2;
+    UPDATE hr_users SET name='Fixture recorder' WHERE id=1;
+    ALTER TABLE financial_movements ADD created_at timestamptz DEFAULT clock_timestamp();
+  `);
+  const receiptSql=readFileSync(new URL('../../../migrations/536_unified_result_receipts.sql',import.meta.url),'utf8');
+  await q(receiptSql.replaceAll('public.',schema+'.'));
   // Mirror the existing task-link trigger inside the isolated fixture schema.
   const linkSql=readFileSync(new URL('../../../migrations/508_task_result_execution_channels.sql',import.meta.url),'utf8');
   const startLink=linkSql.indexOf('CREATE OR REPLACE FUNCTION public.resolve_task_result_open_task()');
@@ -106,7 +118,8 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   // Inject a synthetic session in the test app only. Keep route permission and subject guards.
   let scope='GLOBAL';
   let extraGrants:any[]=[];
-  app.use((req:any,res,next)=>{req.user={id:1};req.authContext={userId:1,isSuperAdmin:scope==='ADMIN',allowedBranchIds:[1],actingBranchId:1,grants:scope==='NONE'?[]:[...extraGrants,{permission:'field_visits.edit',scope},{permission:'tasks.results.record',scope},{permission:'marketing_visits.update_result',scope},{permission:'field_visits.edit_results',scope}]}; next()});
+  let receiptOnly=false;
+  app.use((req:any,res,next)=>{req.user={id:1};req.authContext={userId:1,isSuperAdmin:scope==='ADMIN',allowedBranchIds:[1],actingBranchId:1,grants:scope==='NONE'?[]:receiptOnly?extraGrants:[...extraGrants,{permission:'field_visits.edit',scope},{permission:'tasks.results.record',scope},{permission:'marketing_visits.update_result',scope},{permission:'field_visits.edit_results',scope}]}; next()});
   const route=router.stack.find((x:any)=>x.route?.path==='/:taskId/approve').route;
   app.post('/api/emergency-result/:taskId/approve',...route.stack.map((x:any)=>x.handle));
   const {default:visitRoutes}=await import('./fieldVisits.js');
@@ -160,6 +173,27 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   assert.deepEqual((await q('SELECT closing_employee_id,recorded_by FROM emergency_result_costs WHERE open_task_id=5')).rows[0],{closing_employee_id:85,recorded_by:1});
   assert.deepEqual((await q("SELECT water_source_tds::int AS tds,has_pressure_regulator AS regulator FROM device_technical_states WHERE open_task_id=5 AND phase='pre'")).rows,[{tds:0,regulator:false}]);
   const resultId=Number(approved.body.resultId);
+  const issued=(await q('SELECT * FROM result_receipts WHERE visit_task_result_id=$1',[resultId])).rows[0];
+  assert.ok(issued,'approval must issue the receipt in its transaction');
+  assert.equal(issued.snapshot.financial.due,50);
+  assert.equal(issued.snapshot.financial.paid,0);
+  assert.equal(issued.snapshot.closingEmployee,'Extra branch closer');
+  assert.deepEqual(issued.snapshot.deviceSerialNumbers,['FIXTURE-RECEIPT-01']);
+  const receiptRead=await import('./openTasks.js');
+  const handlers=receiptRead.default.stack.find((x:any)=>x.route?.path==='/:id/receipts').route.stack.map((x:any)=>x.handle);
+  app.get('/api/open-tasks/:id/receipts',...handlers);
+  const readReceipt=()=>fetch('http://127.0.0.1:'+(server.address() as any).port+'/api/open-tasks/5/receipts');
+  scope='NONE'; assert.equal((await readReceipt()).status,403);
+  scope='BRANCH'; extraGrants=[{permission:'open_tasks.view',scope:'BRANCH'}];
+  assert.equal((await readReceipt()).status,200);
+  assert.equal((await (await readReceipt()).json() as any[]).length,1);
+  receiptOnly=true;
+  assert.deepEqual(await (await readReceipt()).json(),[]);
+  receiptOnly=false;
+  await q('UPDATE open_tasks SET branch_id=2 WHERE id=5');
+  assert.equal((await readReceipt()).status,403);
+  await q('UPDATE open_tasks SET branch_id=1 WHERE id=5');
+  scope='GLOBAL';extraGrants=[];
   assert.equal((await post(draft)).status,409);
   await q("UPDATE field_visits SET status='completed',completed_at=now() WHERE id=10");
   const check=()=>inspectMaintenance(pool,5,resultId,false,true);
@@ -254,6 +288,11 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   const delivery={sparePartId:20,partNameSnapshot:'Synthetic',quantity:1,unitPrice:50,executionStatus:'delivered_to_customer_stock',customerDecision:'approved'};
   const redo=await post({...draft,parts:[{...delivery,quantity:2}]});
   assert.equal(redo.status,200,JSON.stringify(redo));
+  const oldDoc=(await q('SELECT id,voided_at FROM result_receipts WHERE visit_task_result_id=$1',[resultId])).rows[0];
+  assert.ok(oldDoc.voided_at);
+  const nextDoc=(await q('SELECT replaces_receipt_id,snapshot FROM result_receipts WHERE visit_task_result_id=$1',[redo.body.resultId])).rows[0];
+  assert.equal(String(nextDoc.replaces_receipt_id),String(oldDoc.id));
+  assert.equal(nextDoc.snapshot.parts[0].quantity,2);
   const sourceDeliveryId=(await q('SELECT id FROM emergency_result_parts')).rows[0].id;
   const beforeUse=await pool.connect();
   try{
@@ -303,10 +342,10 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    ALTER TABLE clients ADD contacts jsonb,ADD detailed_address text,ADD governorate int,ADD district int,ADD neighborhood int,ADD rating text,ADD is_candidate bool;
    ALTER TABLE open_tasks ADD client_snapshot jsonb,ADD contract_snapshot jsonb,ADD device_snapshot jsonb;
    ALTER TABLE contracts ADD customer_name text;
-   CREATE TABLE branches(id int,name text);
-   CREATE TABLE device_models(id int,name text,name_ar text);
+   CREATE TABLE IF NOT EXISTS branches(id int,name text);
+   CREATE TABLE IF NOT EXISTS device_models(id int,name text,name_ar text);
    CREATE TABLE geo_units(id int,name text);
-   ALTER TABLE installed_devices ADD branch_id int, ADD device_model_name text,ADD serial_number text,
+   ALTER TABLE installed_devices ADD branch_id int, ADD COLUMN IF NOT EXISTS device_model_name text,ADD COLUMN IF NOT EXISTS serial_number text,
        ADD delivery_date date, ADD installation_date date,ADD activated_at timestamp,ADD installation_geo_unit_id int,
        ADD installation_address_text text, ADD installation_lat numeric, ADD installation_lng numeric,
        ADD contract_warranty_end_date date,ADD golden_warranty_end_date date,ADD warranty_months int,ADD warranty_visits int;
@@ -530,7 +569,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   await q(`
    ALTER TABLE field_visits ADD scheduled_date date, ADD scheduled_time text;
    ALTER TABLE visit_tasks ADD sequence_no int;
-   ALTER TABLE hr_users ADD name text;
+   ALTER TABLE hr_users ADD COLUMN IF NOT EXISTS name text;
    CREATE TABLE emergency_action_types(id int,arabic_label text);
    CREATE TABLE visit_task_device_retrieval_results(visit_task_result_id bigint,retrieval_purpose text);
    CREATE TABLE visit_task_device_disconnection_results(visit_task_result_id bigint,water_disconnected bool,electricity_disconnected bool,accessories_removed bool,customer_acknowledged bool);
@@ -737,6 +776,12 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
       INSERT INTO service_request_problems(open_task_id,service_request_id,installed_device_id,problem_type_id,details,status,added_during_phase,created_by_user_id,creator_role_snapshot) SELECT id,source_service_request_id,device_id,45,'Existing fault',CASE WHEN id=10 THEN 'reported' ELSE 'confirmed' END,'intake',1,'operator' FROM open_tasks WHERE id IN (10,11);
     `);
     await runBrowser('visits');
+    const browserReceipts=(await q("SELECT open_task_id,snapshot FROM result_receipts WHERE open_task_id IN (10,11) AND voided_at IS NULL ORDER BY open_task_id")).rows;
+    assert.equal(browserReceipts.length,2,'each approved browser result issues exactly one receipt');
+    assert.deepEqual(browserReceipts.map(r=>[r.open_task_id,r.snapshot.financial.due,r.snapshot.financial.paid]),[[10,210000,0],[11,180000,0]]);
+    assert.ok(browserReceipts.every(r=>r.snapshot.installments.length>0&&r.snapshot.closingEmployee));
+    assert.equal(browserReceipts[1].snapshot.parts.length,1);
+    console.log('PASS browser receipts: emergency/periodic, zero paid, separate installments, closer and parts');
     const savedFaults = await q("SELECT open_task_id,details,status,resolution_visit_task_id,no_resolve_reason,resolution_notes FROM service_request_problems ORDER BY open_task_id,details");
     assert.deepEqual(savedFaults.rows.map((r:any)=>[r.open_task_id,r.details,r.status,Number(r.resolution_visit_task_id),r.no_resolve_reason,r.resolution_notes]),
       [[10,'Draft A','resolved',106,null,'repair Draft A'],[10,'Draft B','resolved',106,null,'repair Draft B'],[10,'Existing fault','resolved',106,null,'repair Existing fault'],[11,'Draft A','resolved',107,null,'repair Draft A'],[11,'Draft B','resolved',107,null,'repair Draft B'],[11,'Draft C','resolved',107,null,'repair Draft C'],[11,'Draft D','resolved',107,null,'repair Draft D'],[11,'Existing fault','resolved',107,null,'repair Existing fault']]);

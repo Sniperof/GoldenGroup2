@@ -4180,6 +4180,10 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
       };
     }
 
+    const { rows: issuedReceipts } = await pool.query('SELECT 1 FROM result_receipts WHERE open_task_id = $1 LIMIT 1', [id]);
+    (taskData as any).hasIssuedReceipts = issuedReceipts.length > 0;
+    const { rows: prospectiveResults } = await pool.query('SELECT 1 FROM visit_task_results WHERE open_task_id=$1 AND created_at>=result_receipts_since() AND closed_at IS NOT NULL LIMIT 1',[id]);
+    (taskData as any).hasPostActivationResult = prospectiveResults.length > 0;
     res.json(taskData);
   } catch (err: any) {
     console.error('[open-tasks] GET /:id error:', err);
@@ -5898,6 +5902,52 @@ router.post('/:id/activity', requirePermission('open_tasks.edit'), async (req, r
 // ── سياق المهمة: سلسلة محاولات التنفيذ (visit_tasks تحت نفس المهمة) ──────────
 // Each visit_task is one execution attempt ("chapter") of this task. Returns the
 // chain ordered chronologically, each with its visit + general result.
+// Read-only issued documents. Never generate an old receipt through a read.
+router.get('/:id/receipts', requirePermission('open_tasks.view'), async (req, res) => {
+  const id=Number(req.params.id), context=getAuthContext(req);
+  if(!Number.isSafeInteger(id)||id<=0)return res.status(400).json({error:'معرف المهمة غير صالح'});
+  const {rows:[task]}=await pool.query('SELECT branch_id,task_type FROM open_tasks WHERE id=$1',[id]);
+  if(!task)return res.status(404).json({error:'المهمة غير موجودة'});
+  if(!canViewOpenTask(context,task.branch_id).allowed)return res.status(403).json({error:'ليس لديك صلاحية الوصول لهذه المهمة'});
+  const {rows}=await pool.query(`
+    SELECT rr.id,rr.receipt_number AS "receiptNumber",rr.issued_at AS "issuedAt",rr.voided_at AS "voidedAt",
+    rr.replaces_receipt_id AS "replacesReceiptId",prev.receipt_number AS "replacesReceiptNumber",rr.snapshot,rr.branch_id,vt.field_visit_id,r.execution_channel
+    FROM result_receipts rr JOIN visit_task_results r ON r.id=rr.visit_task_result_id
+    LEFT JOIN visit_tasks vt ON vt.id=r.visit_task_id
+    LEFT JOIN result_receipts prev ON prev.id=rr.replaces_receipt_id AND prev.branch_id=rr.branch_id
+    WHERE rr.open_task_id=$1 ORDER BY rr.id DESC`,[id]);
+  const result=[];
+  for(const row of rows){
+    if(!canViewOpenTask(context,row.branch_id).allowed)continue;
+    if(['emergency_maintenance','periodic_maintenance'].includes(task.task_type)){
+      if(!row.field_visit_id)continue;
+      let allowed=context.isSuperAdmin;
+      for(const perm of ['marketing_visits.view','marketing_visits.update_result','tasks.results.record']){
+        if(allowed||await allowsMaintenanceVisit(pool,context,Number(row.field_visit_id),perm)){allowed=true;break;}
+      }
+      if(!allowed)continue;
+    } else if(row.snapshot?.financial && !context.isSuperAdmin) {
+      // Viewing a task is not by itself permission to read its financial receipt.
+      // Keep the existing result/collection grants and scope of the exact attempt.
+      if(row.execution_channel==='office'){
+        const keys=task.task_type==='installment_collection'
+          ? ['collections.record_office','collections.reverse']
+          : ['tasks.results.record_office'];
+        if(!keys.some(permission=>authorize(context,{permission,branchId:row.branch_id}).allowed))continue;
+      }else if(row.field_visit_id){
+        let allowed=false;
+        for(const perm of ['tasks.results.record','marketing_visits.update_result','field_visits.view']){
+          if(await allowsMaintenanceVisit(pool,context,Number(row.field_visit_id),perm)){allowed=true;break;}
+        }
+        if(!allowed)continue;
+      }else continue;
+    }
+    const {branch_id,field_visit_id,execution_channel,...document}=row;
+    result.push(document);
+  }
+  return res.set('Cache-Control','no-store').json(result);
+});
+
 router.get('/:id/attempts', requirePermission('open_tasks.view'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);

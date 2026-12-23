@@ -180,13 +180,13 @@ if(!start&&mode!=='denied')sent.push({path:u.pathname,body:r.request().postDataJ
  if(sent.length)throw Error('premature write');
  const chooseCloser=async()=>{
    await page.getByRole('button',{name:'اعتماد النتيجة',exact:true}).click();
-   await page.getByText('يجب اختيار موظف التسكير قبل اعتماد النتيجة',{exact:true}).waitFor();
+   await page.getByText('اختر موظف التسكير لاعتماد النتيجة',{exact:true}).waitFor();
    if(sent.length)throw Error('Missing closer sent approval');
    await page.getByLabel('موظف التسكير',{exact:true}).click();
    if(await page.getByRole('option',{name:'Other branch',exact:true}).count())throw Error('Other branch closer exposed');
    await page.getByRole('option',{name:mode==='periodic'?'Extra branch closer':'Local closer',exact:true}).click();
  };
- const approval=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/approve?'));
+ let approval;
  {
  const fee=page.getByText('أجور مواصلات وخدمة',{exact:true}).locator('..').locator('input');
  const fee2=page.getByText('أجور الخدمة والتركيب',{exact:true}).locator('..').locator('input');
@@ -227,7 +227,8 @@ if(!start&&mode!=='denied')sent.push({path:u.pathname,body:r.request().postDataJ
  await confirm();
  if(sent.length||!(await final.isEnabled()))throw Error('Premature write after reconfirming');
  console.log('PASS installment confirmation does not write; totals and edits invalidate',mode);
- await beforeApproval(); await chooseCloser(); await beforeApproval(); await final.click();
+ await beforeApproval(); await chooseCloser(); await beforeApproval();
+  [approval]=await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/approve?'),{timeout:30000}),final.click()]);
  }
  if(!(await approval).ok())throw Error('Approval refused');
  await page.getByText('جاري الحفظ...',{exact:true}).waitFor({state:'detached'});
