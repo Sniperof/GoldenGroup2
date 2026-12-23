@@ -8,14 +8,17 @@ const apiSource = readFileSync(new URL('../../lib/api.ts', import.meta.url), 'ut
 
 test('visit details gate the add-contract action through the server creation context', () => {
   assert.match(visitDetail, /api\.contracts\.getCreationContextForVisit\(visitId\)/);
-  assert.match(visitDetail, /Number\(task\.id\) === Number\(contractCreationContext\.deviceDemoTask\.visitTaskId\)/);
-  assert.match(visitDetail, /navigate\(`\/contracts\/new\?visitId=\$\{visit\.id\}`\)/);
+  // DEF-050: the visit may hold several device demos; each opens its own contract.
+  assert.match(visitDetail, /setContractDemoTaskIds\(creationContext\.taskIds\)/);
+  assert.match(visitDetail, /contractDemoTaskIds\.includes\(Number\(task\.id\)\) && \(/);
+  assert.match(visitDetail, /navigate\(`\/contracts\/new\?visitId=\$\{visit\.id\}&visitTaskId=\$\{task\.id\}`\)/);
 });
 
 test('contract form never downloads the general customer list and sends authoritative visit id', () => {
   assert.doesNotMatch(form, /api\.clients\.list\(\)/);
-  assert.match(form, /getCreationContextForVisit\(visitCreationId\)/);
+  assert.match(form, /getCreationContextForVisit\(visitCreationId, visitTaskCreationId\)/);
   assert.match(form, /sourceVisitId: visitCreationContext\.visitId/);
+  assert.match(form, /sourceVisitTaskId: visitCreationContext\.deviceDemoTask\.visitTaskId/);
   assert.match(form, /readOnly=\{Boolean\(visitCreationContext\)\}/);
 });
 
@@ -44,5 +47,5 @@ test('a single accepted visit offer prefills the editable contract values automa
 
 test('web API exposes the typed visit creation-context endpoint', () => {
   assert.match(apiSource, /export interface VisitContractCreationContext/);
-  assert.match(apiSource, /`\/contracts\/creation-context\/visit\/\$\{visitId\}`/);
+  assert.match(apiSource, /`\/contracts\/creation-context\/visit\/\$\{visitId\}\$\{visitTaskId \? `\?visitTaskId=\$\{visitTaskId\}` : ''\}`/);
 });

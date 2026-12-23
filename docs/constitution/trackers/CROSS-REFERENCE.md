@@ -50,7 +50,7 @@
 | `roles` | `branch_id` | ✅ | `CASCADE` | ✅ نعم | الأدوار المستنسخة للفرع. تُحذف الأدوار تلقائياً عند مسح الفرع. |
 | `referral_sheets` | `branch_id` | ✅ | `SET NULL` | ✅ نعم | فرع كشف الوسطاء المحال. يتم تصفير الفرع عند مسح الفرع الرئيسي. |
 
-**⚠️ ثغرة معروفة:** انظر [GAPS-TRACKER.md#GAP-006](GAPS-TRACKER.md#GAP-006)
+**⚠️ ثغرة معروفة:** انظر [GAPS-TRACKER.md#GAP-006](GAPS-TRACKER.md#gap-006-client-cross-branch-lookup-missing--عالية--جديد)
 
 ### 1.3 `status` (الحالة)
 

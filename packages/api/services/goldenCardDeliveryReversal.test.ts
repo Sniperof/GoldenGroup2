@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PoolClient } from 'pg';
+import pool from '../db.js';
 import { reverseOfficeGoldenCardDelivery } from './goldenCardDeliveryReversal.js';
+
+// The correction window is read through the shared pool, not the fake client.
+// No row = the default window, so these tests need no database (as in CI).
+test.before(() => { test.mock.method(pool, 'query', async () => ({ rows: [] })); });
 
 type Blocker = 'expired' | 'other-branch' | 'no-journal' | 'task-changed' | 'task-in-visit' | 'card-changed';
 
