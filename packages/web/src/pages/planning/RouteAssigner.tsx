@@ -7,6 +7,8 @@ import {
     ChevronLeft, ChevronRight,
 } from '../../components/ui/icons';
 import { api } from '../../lib/api';
+import { teamDisplayName } from '../../lib/planningLabels';
+import { writeErrorMessage } from '../../lib/uiErrors';
 import PageHeader from '../../components/ui/PageHeader';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import GeoSmartSearch, { type GeoSelection } from '../../components/GeoSmartSearch';
@@ -153,7 +155,7 @@ export default function RouteAssigner() {
         // DEC-026: teams carry their key; another branch's team arrives locked and is skipped.
         (sched.teams || []).forEach(t => {
             if (isLockedTeam(t)) return;
-            opts.push({ value: t.key, label: t.teamLabel || t.key });
+            opts.push({ value: t.key, label: teamDisplayName(t.leadName === null ? null : t.teamLabel) });
         });
         return opts;
     }, [schedules, date, employees]);
@@ -482,7 +484,7 @@ export default function RouteAssigner() {
             });
         } catch (err: any) {
             console.error('Failed to refresh tasks:', err);
-            setSaveError(err?.message ? `تعذر تحديث المهام: ${err.message}` : 'تعذر تحديث المهام');
+            setSaveError(writeErrorMessage(err, 'تعذّر تحديث المهام.'));
         } finally {
             setSyncing(false);
         }

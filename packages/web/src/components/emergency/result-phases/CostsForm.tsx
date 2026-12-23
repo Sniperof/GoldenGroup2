@@ -4,6 +4,7 @@ import {
   AlertCircle, ArrowRight, CheckCircle2, Loader2, Plus, Save,
 } from '../../ui/icons';
 import { api, type EmergencyResultContext } from '../../../lib/api';
+import { writeErrorMessage } from '../../../lib/uiErrors';
 import DateField from '../../ui/DateField';
 import { useSystemListItems } from '../../../hooks/useSystemListItems';
 import PaymentEntriesList, { type PaymentEntry, newEntry } from '../PaymentEntriesList';
@@ -333,7 +334,7 @@ export default function CostsForm({
   // ── Save (with onSaved trigger) ───────────────────────────────────────────
   const handleSave = async () => {
     if (!employeeClosers.some(e => String(e.id) === closingEmployeeId)) {
-      setError('يجب اختيار موظف التسكير قبل اعتماد النتيجة');
+      setError('اختر موظف التسكير لاعتماد النتيجة');
       return;
     }
     if (!finalDecision) { setError('يجب تحديد القرار النهائي'); return; }
@@ -348,10 +349,12 @@ export default function CostsForm({
     setSaving(true); setError('');
     try {
       await saveCostsAndEntries();
-      setSaved(true);
-      onSaved();
-    } catch (err: any) { setError(err.message || 'فشل الحفظ'); }
-    finally { setSaving(false); }
+    } catch (error) {
+      setError(writeErrorMessage(error, 'تعذّر اعتماد نتيجة الصيانة.', 'تعذّر التأكد من اعتماد النتيجة. تحقق من حالة المهمة قبل إعادة المحاولة'));
+      return;
+    } finally { setSaving(false); }
+    setSaved(true);
+    onSaved();
   };
 
   const handleSaveInstallments = async (rows: Installment[]) => {
@@ -372,8 +375,8 @@ export default function CostsForm({
     <Card padding="none" className="overflow-hidden" dir="rtl">
       <div className="px-5 py-3.5 border-b border-slate-100 bg-rose-50/50 flex items-center justify-between">
         <h3 className="font-bold text-slate-800 text-base">تكاليف الصيانة والقرار النهائي</h3>
-        {(initialData || saved) && (
-          <Badge variant="success" size="sm">محفوظة ✓</Badge>
+        {((readOnly && initialData) || saved) && (
+          <Badge variant="success" size="sm">{saved ? 'تم اعتماد نتيجة الصيانة بنجاح' : 'نتيجة معتمدة'}</Badge>
         )}
       </div>
 
@@ -489,7 +492,7 @@ export default function CostsForm({
               <span className="text-sm text-amber-950">
                 <span className="block font-black">تم فك الجهاز وسحبه مباشرة إلى ورشة الفرع</span>
                 <span className="mt-1 block text-xs text-amber-800">
-                  ينشئ النظام نتيجتي فك وسحب نظاميتين، وينقل الجهاز إلى حالة in_workshop لتصبح مهمة الإرجاع متاحة.
+                  عند الاعتماد، يُنقل الجهاز إلى الورشة وتصبح إعادته متاحة للمتابعة.
                 </span>
               </span>
             </label>

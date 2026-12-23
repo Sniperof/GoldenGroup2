@@ -8,6 +8,8 @@ import {
 } from '../../ui/icons';
 import { labelOf, OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
 import { formatDateTime } from '../shared';
+import { historicalRoleLabel } from '../../../lib/historicalRoleLabels';
+import { teamDisplayName } from '../../../lib/planningLabels';
 import { SectionEmpty, SectionShell } from '../page/primitives';
 
 const EVENT_TYPE_LABELS: Record<string, string> = {
@@ -95,7 +97,7 @@ function Change({ entry }: { entry: any }) {
   switch (entry.eventType) {
     case 'status_change': return arrow(statusLabel(entry.oldValue), statusLabel(entry.newValue));
     case 'created': return <span>الحالة الأولى: <span className="font-bold">{statusLabel(entry.newValue) ?? '—'}</span></span>;
-    case 'team_changed': return arrow(entry.oldValue || null, entry.newValue || 'بدون فريق');
+    case 'team_changed': return arrow(entry.oldValue ? teamDisplayName(entry.oldValue) : null, entry.newValue ? teamDisplayName(entry.newValue) : 'بدون فريق');
     case 'rescheduled':
     case 'priority_changed': return arrow(entry.oldValue || '—', entry.newValue || '—');
     case 'result_recorded': return <span>النتيجة: <span className="font-bold">{decisionLabel(entry.newValue) ?? '—'}</span></span>;
@@ -166,12 +168,12 @@ export default function TaskLogTab({ activity }: { activity: any[] }) {
                     </td>
                     <td className="px-3 py-3 text-xs">
                       <div className="font-bold text-slate-700">{actor ?? '—'}</div>
-                      {entry.performedByName && entry.role && <div className="text-slate-400">{entry.role}</div>}
+                      {entry.performedByName && entry.role && <div className="text-slate-400">{historicalRoleLabel(entry.roleDisplayName || entry.role)}</div>}
                     </td>
                     <td className="px-6 py-3 text-xs">
                       {ctx ? (
                         <span className={`inline-flex items-center rounded-full border px-2 py-0.5 font-bold ${ctx.tone}`}>{ctx.label}</span>
-                      ) : entry.context ? <span className="text-slate-500">{entry.context}</span> : <span className="text-slate-300">—</span>}
+                      ) : entry.context ? <span className="text-slate-500">سياق غير محدد</span> : <span className="text-slate-300">—</span>}
                       {entry.referenceId && <div className="mt-1 font-mono text-[10px] text-slate-400">#{entry.referenceId}</div>}
                     </td>
                   </tr>

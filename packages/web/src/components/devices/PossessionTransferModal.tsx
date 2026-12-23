@@ -12,6 +12,8 @@ import CustomerLookupField, { type LookupCustomer } from '../CustomerLookupField
 import GeoSmartSearch, { deepestGeoId, type GeoSelection } from '../GeoSmartSearch';
 import MapPicker from '../MapPicker';
 import { api } from '../../lib/api';
+import { writeErrorMessage } from '../../lib/uiErrors';
+import BlockingRecordLinks from '../tasks/BlockingRecordLinks';
 
 interface Props {
   device: { id: number; customerId?: number | null; customerName?: string | null; branchId?: number | null };
@@ -47,6 +49,7 @@ export function PossessionTransferModal({ device, onClose, onDone }: Props) {
   const [mapPosition, setMapPosition] = useState<[number, number] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [blockers, setBlockers] = useState<unknown>(null);
   const [result, setResult] = useState<TransferResult | null>(null);
 
   useEffect(() => {
@@ -64,6 +67,7 @@ export function PossessionTransferModal({ device, onClose, onDone }: Props) {
 
   const submit = async () => {
     setError(null);
+    setBlockers(null);
     if (!toClient) { setError('اختر الزبون الجديد'); return; }
     if (!reasonCode) { setError('اختر سبب النقل'); return; }
     if (reasonCode === 'other' && !notes.trim()) { setError('اختيار «أخرى» يتطلب ملاحظة'); return; }
@@ -89,7 +93,8 @@ export function PossessionTransferModal({ device, onClose, onDone }: Props) {
       });
       setResult(res);
     } catch (err: any) {
-      setError(err?.message || 'تعذّر نقل الحيازة');
+      if (err?.status === 409) setBlockers(err.payload?.details?.references);
+      setError(writeErrorMessage(err, 'تعذّر نقل الحيازة.', 'تعذّر التأكد من نقل الحيازة. راجع سجل الجهاز قبل إعادة المحاولة.'));
     } finally {
       setBusy(false);
     }
@@ -134,7 +139,10 @@ export function PossessionTransferModal({ device, onClose, onDone }: Props) {
         {error && (
           <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <div className="space-y-1" role="alert">
+              <p>{error}</p>
+              <BlockingRecordLinks references={blockers} />
+            </div>
           </div>
         )}
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">

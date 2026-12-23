@@ -9,6 +9,7 @@ import SmartTable from '../../components/SmartTable';
 import type { ColumnDef } from '../../components/SmartTable';
 import { GeoCascadeFields, useGeoCascade } from '../../components/filters/GeoCascadeFilter';
 import { api } from '../../lib/api';
+import { readErrorMessage, writeErrorMessage } from '../../lib/uiErrors';
 import type {
   BroadcastAudienceInput, BroadcastAudiencePreview, BroadcastDestination, BroadcastRecipient, BroadcastRecord,
 } from '../../lib/api';
@@ -152,7 +153,7 @@ export default function AppNotifications() {
     try {
       setPreview(await api.admin.appNotifications.audiencePreview(audience));
     } catch (err: any) {
-      setError(err?.message ?? 'تعذّر حساب عدد المستقبلين');
+      setError(readErrorMessage(err, 'تعذّر حساب عدد المستلمين.'));
     } finally {
       setPreviewing(false);
     }
@@ -179,7 +180,7 @@ export default function AppNotifications() {
       setPreview(null);
       loadHistory();
     } catch (err: any) {
-      setError(err?.message ?? 'تعذّر الإرسال');
+      setError(writeErrorMessage(err, 'تعذّر إرسال الإشعار.', 'تعذّر التأكد من إرسال الإشعار. راجع سجل الإرسال قبل إعادة الإرسال.'));
     } finally {
       setSending(false);
       setConfirmOpen(false);
@@ -295,7 +296,7 @@ export default function AppNotifications() {
                   placeholder="اختر جهازاً من كتالوج التطبيق"
                   options={catalogDevices.map((device) => ({
                     value: String(device.id),
-                    label: device.category ? `${device.nameAr} — ${device.category}` : device.nameAr,
+                    label: device.nameAr,
                   }))}
                 />
                 <p className="text-xs text-slate-500 mt-1">

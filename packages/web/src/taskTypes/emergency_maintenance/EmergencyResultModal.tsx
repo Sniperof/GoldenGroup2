@@ -10,6 +10,7 @@
 //                       → same endpoint, open_task = cancelled
 // ============================================================
 import { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import { Wrench, CalendarClock, XCircle, ChevronLeft, Loader2 } from '../../components/ui/icons';
 import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
@@ -89,7 +90,10 @@ export default function EmergencyResultModal({
               maintenanceKind={maintenanceKind}
               readOnly={readOnly}
               editReason={editReason}
-              onCostsSaved={close}
+              onCostsSaved={() => {
+                toast.success('تم اعتماد نتيجة الصيانة بنجاح');
+                close();
+              }}
             />
           )}
 

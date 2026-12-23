@@ -13,7 +13,19 @@ import { Loader2 } from '../../../components/ui/icons';
 import { PartCard } from '../../../components/devices/PartCard';
 import { SectionShell } from './SectionShell';
 import { api } from '../../../lib/api';
+import { writeErrorMessage } from '../../../lib/uiErrors';
 import Button from '../../../components/ui/Button';
+
+const PART_EVENT_LABELS = new Map([
+  ['installed', 'تركيب قطعة'],
+  ['replaced', 'استبدال قطعة'],
+  ['removed', 'إزالة قطعة'],
+]);
+const PART_SERVICE_LABELS = new Map([
+  ['periodic', 'صيانة دورية'],
+  ['emergency', 'صيانة طارئة'],
+  ['accessory', 'ملحق'],
+]);
 
 interface Props {
   contract: any | null;
@@ -35,8 +47,7 @@ export function InstalledPartsSection({ contract, deviceParts, onChanged }: Prop
       await api.contracts.toggleLineItemInstallation(contract.id, itemId, !currentInstalled);
       onChanged?.();
     } catch (err) {
-      console.error('[InstalledPartsSection] toggle failed:', err);
-      void alertDialog('فشل تحديث حالة التركيب.');
+      void alertDialog(writeErrorMessage(err, 'تعذّر تحديث حالة التركيب.'));
     } finally {
       setUpdatingId(null);
     }
@@ -46,7 +57,7 @@ export function InstalledPartsSection({ contract, deviceParts, onChanged }: Prop
     <SectionShell
       id="parts"
       title="القطع والملحقات"
-      subtitle="حالة تركيب الملحقات العقدية + سجل القطع الفنية على الجهاز"
+      subtitle="حالة تركيب الملحقات وسجل القطع الفنية"
     >
       {/* Commercial parts (from contract.lineItems) */}
       <div className="space-y-4">
@@ -104,9 +115,9 @@ export function InstalledPartsSection({ contract, deviceParts, onChanged }: Prop
                 <li key={p.id} className="flex items-center gap-2">
                   <span className="font-bold text-slate-700">{p.partNameSnapshot || `#${p.sparePartId}`}</span>
                   <span className="text-slate-400">•</span>
-                  <span>{p.maintenanceType || '—'}</span>
+                  <span>{PART_SERVICE_LABELS.get(p.maintenanceType?.toLowerCase()) ?? '—'}</span>
                   <span className="text-slate-400">•</span>
-                  <span>{p.eventType}</span>
+                  <span>{PART_EVENT_LABELS.get(p.eventType) ?? 'حدث غير محدد'}</span>
                   <span className="text-slate-400">•</span>
                   <span>{p.eventDate ? new Date(p.eventDate).toLocaleDateString('ar-SY') : '—'}</span>
                 </li>

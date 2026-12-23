@@ -1521,7 +1521,7 @@ const DeviceManagement = () => {
                                                     <div className="flex-1 min-w-0">
                                                         <span className={`text-sm font-medium block ${inactive ? 'text-amber-800' : 'text-slate-700'}`}>{dev.nameAr || dev.name}</span>
                                                         <div className="mt-0.5 flex flex-wrap items-center gap-2">
-                                                            <span className="text-xs text-slate-400">{categoryLabels[dev.category]?.label || dev.category}</span>
+                                                            <span className="text-xs text-slate-400">{categoryLabels[dev.category]?.label || 'فئة غير محددة'}</span>
                                                             {inactive && (
                                                                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-100/70 px-2 py-0.5 text-[11px] font-bold text-amber-700">
                                                                     <AlertCircle className="w-3 h-3" />

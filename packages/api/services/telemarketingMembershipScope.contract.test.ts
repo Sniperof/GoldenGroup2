@@ -48,5 +48,7 @@ test('F15: a team with no caller opens its lists to no branch-wide pool of calle
 
 test('telemarketer workspace no longer reads the planning-management schedule endpoint', () => {
   assert.doesNotMatch(workspace, /api\.schedules\.get/);
-  assert.match(workspace, /availableTeams, loadData/);
+  assert.match(workspace, /availableTeams:\s*snapshotTeams[^}]*\bloadData\b[^}]*\}\s*=\s*useTelemarketingStore\(\)/);
+  assert.match(workspace, /const hasPlanSnapshot\s*=\s*loadedPlanKey === planKey/);
+  assert.match(workspace, /const availableTeams\s*=\s*hasPlanSnapshot \? snapshotTeams : EMPTY_TEAMS/);
 });

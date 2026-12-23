@@ -9,11 +9,13 @@ import {
 } from '../components/ui/icons';
 import { toCallInstant } from '../lib/callDateTime';
 import { api } from '../lib/api';
+import { teamDisplayName } from '../lib/planningLabels';
+import { publicErrorText, readErrorMessage, writeErrorMessage } from '../lib/uiErrors';
 import { getOpenTaskDetailPath } from '../lib/taskRoutes';
 import { legacyVisitOutcomeLabel } from '../lib/taskDecisionLabels';
 import IconButton from '../components/ui/IconButton';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
-import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf } from '@golden-crm/shared';
+import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf, contactTargetStatusLabel } from '@golden-crm/shared';
 import type { OpenTask, OpenTaskType, OpenTaskReason } from '@golden-crm/shared';
 import { useTelemarketingStore } from '../hooks/useTelemarketingStore';
 import { getAppointmentDisplayKey } from '../components/telemarketing/TeamAgendaPanel';
@@ -58,6 +60,8 @@ const formatDateKey = (date: Date) => {
     return `${y}-${m}-${d}`;
 };
 const parseDateKey = (value: string) => { const [y, m, d] = value.split('-').map(Number); return new Date(y, m - 1, d); };
+const EMPTY_TEAMS: Array<{ key: string; label: string }> = [];
+const NO_CROSS_TEAM_TARGETS: Record<number, CrossTeamTarget[]> = {};
 const getToday = () => formatDateKey(new Date());
 const shiftDate = (dateStr: string, days: number) => { const d = parseDateKey(dateStr); d.setDate(d.getDate() + days); return formatDateKey(d); };
 const getPlanningDate = () => shiftDate(getToday(), 1);
@@ -66,7 +70,7 @@ const getPlanningDate = () => shiftDate(getToday(), 1);
 // server rejection (PLANNING_DAY_CLOSED). Word it so the telemarketer refreshes.
 const PLAN_CLOSED_MESSAGE = 'انتهت خطة هذا الفريق لهذا اليوم، فلا يمكن تنفيذ هذا الإجراء. اضغط «تحديث البيانات» لعرض حالتها الحالية.';
 const actionErrorMessage = (err: any, fallback: string): string =>
-    err?.payload?.code === 'PLANNING_DAY_CLOSED' ? PLAN_CLOSED_MESSAGE : (err?.message || fallback);
+    err?.payload?.code === 'PLANNING_DAY_CLOSED' ? PLAN_CLOSED_MESSAGE : writeErrorMessage(err, fallback, 'تعذّر التأكد من حفظ نتيجة التواصل. راجع حالة جهة الاتصال قبل إعادة المحاولة');
 const formatDateArabic = (dateStr: string) => parseDateKey(dateStr).toLocaleDateString('ar-SY', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
 // ─── Customer grouping ────────────────────────────────────────────────────────
@@ -104,6 +108,7 @@ interface CrossTeamTarget {
     id: number;
     customerId: number;
     teamKey: string | null;
+    teamLabel?: string | null;
     date: string;
     status: string;
     visitType: string | null;
@@ -283,7 +288,7 @@ export default function TelemarketerWorkspace() {
     // details panel). Loaded per list — never the branch's whole client roster,
     // which took over a minute and >100 MB on large branches.
     const [listClients, setListClients] = useState<Client[]>([]);
-    const { taskLists, appointments, callLogs, availableTeams, loadData, addCallLog, addAppointment, addDirectAppointment, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
+    const { taskLists, appointments, callLogs, availableTeams: snapshotTeams, loadedPlanKey, planLoadError, loadData, addCallLog, addAppointment, addDirectAppointment, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
     const canBook = useAuthStore(state => state.hasPermission('telemarketing.appointments.book'));
     const canEditCalls = useAuthStore(state => state.hasPermission('clients.call_log.edit') || state.hasPermission('telemarketing.calls.create'));
     const authUser = useAuthStore(state => state.user);
@@ -300,6 +305,9 @@ export default function TelemarketerWorkspace() {
     // React to the external branch switcher (no full reload — §4).
     const branchId = useBranchContextStore(s => s.branchId);
     const [date, setDate] = useState(getPlanningDate());
+    const planKey = JSON.stringify([date, branchId]);
+    const hasPlanSnapshot = loadedPlanKey === planKey;
+    const availableTeams = hasPlanSnapshot ? snapshotTeams : EMPTY_TEAMS;
     // Manual date selection — the calendar icon in the header opens this popover.
     const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
     const dateAnchorRef = useRef<HTMLButtonElement>(null);
@@ -414,9 +422,9 @@ export default function TelemarketerWorkspace() {
     }, [availableTeams, selectedTeamKey]);
 
     const activeTaskList = useMemo(() => {
-        if (!selectedTeamKey) return null;
+        if (!hasPlanSnapshot || !selectedTeamKey) return null;
         return getTaskList(selectedTeamKey, date);
-    }, [getTaskList, selectedTeamKey, date, taskLists]);
+    }, [getTaskList, hasPlanSnapshot, selectedTeamKey, date, taskLists]);
 
     // Group task list items by customer — each customer appears exactly once.
     const customerGroups = useMemo((): CustomerGroup[] => {
@@ -452,7 +460,7 @@ export default function TelemarketerWorkspace() {
     useEffect(() => {
         const clientIds = clientIdsKey ? clientIdsKey.split(',').map(Number) : [];
         if (clientIds.length === 0) {
-            setCrossTeamTargetsByClient({});
+            setCrossTeamData(null);
             setCrossTeamLoading(false);
             return;
         }
@@ -468,10 +476,10 @@ export default function TelemarketerWorkspace() {
                 clientIds.forEach(clientId => {
                     next[clientId] = (result.itemsByCustomer?.[String(clientId)] || []) as CrossTeamTarget[];
                 });
-                setCrossTeamTargetsByClient(next);
+                setCrossTeamData({ planKey, targets: next });
             })
             .catch(() => {
-                if (!cancelled) setCrossTeamTargetsByClient({});
+                if (!cancelled) setCrossTeamData(null);
             })
             .finally(() => {
                 if (!cancelled) setCrossTeamLoading(false);
@@ -480,7 +488,7 @@ export default function TelemarketerWorkspace() {
         return () => {
             cancelled = true;
         };
-    }, [clientIdsKey, date, crossTeamReloadKey]);
+    }, [clientIdsKey, date, planKey, crossTeamReloadKey]);
 
     // Client rows for the open list: one contextual request per list, reloaded
     // with «تحديث البيانات». Same access as the per-item client-details call.
@@ -631,7 +639,7 @@ export default function TelemarketerWorkspace() {
         cardData.forEach(d => d.taskTypes.forEach(t => s.add(t)));
         return Array.from(s)
             .filter(t => !isHiddenOperationalTaskType(t))
-            .map(t => ({ value: t, label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[t] || t }));
+            .map(t => ({ value: t, label: labelOf(OPEN_TASK_TYPE_LABELS, t) }));
     }, [cardData]);
 
     const toggleClassification = useCallback((v: string) => setClassificationFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
@@ -657,7 +665,7 @@ export default function TelemarketerWorkspace() {
         if (referrerFilter) chips.push({ key: 'ref', label: `وسيط: ${referrerFilter}`, onRemove: () => setReferrerFilter('') });
         if (stationFilter) chips.push({ key: 'st', label: stationOptions.find(o => o.value === stationFilter)?.label || 'محطة', onRemove: () => setStationFilter('') });
         if (lastOutcomeFilter) chips.push({ key: 'oc', label: getOutcomeMeta(lastOutcomeFilter).label, onRemove: () => setLastOutcomeFilter('') });
-        if (taskTypeFilter) chips.push({ key: 'tt', label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskTypeFilter] || taskTypeFilter, onRemove: () => setTaskTypeFilter('') });
+        if (taskTypeFilter) chips.push({ key: 'tt', label: labelOf(OPEN_TASK_TYPE_LABELS, taskTypeFilter), onRemove: () => setTaskTypeFilter('') });
         classificationFilter.forEach(v => chips.push({ key: `cl_${v}`, label: v, onRemove: () => toggleClassification(v) }));
         ratingFilter.forEach(v => chips.push({ key: `rt_${v}`, label: v === 'Committed' ? 'ملتزم' : 'غير ملتزم', onRemove: () => toggleRating(v) }));
         const periodicLabel: Record<string, string> = { outside: 'خارج الالتزام', within: 'ضمن الالتزام', neutral: 'حيادي' };
@@ -792,7 +800,8 @@ export default function TelemarketerWorkspace() {
     // Message reply modal — used when updating outcome of a previously sent message
     const [isMessageReplyOpen, setIsMessageReplyOpen] = useState(false);
     const [messageReplyContactId, setMessageReplyContactId] = useState<string>('');
-    const [crossTeamTargetsByClient, setCrossTeamTargetsByClient] = useState<Record<number, CrossTeamTarget[]>>({});
+    const [crossTeamData, setCrossTeamData] = useState<{ planKey: string; targets: Record<number, CrossTeamTarget[]> } | null>(null);
+    const crossTeamTargetsByClient = crossTeamData?.planKey === planKey ? crossTeamData.targets : NO_CROSS_TEAM_TARGETS;
     const [crossTeamLoading, setCrossTeamLoading] = useState(false);
     const [selectedClientDetailRequest, setSelectedClientDetailRequest] = useState<SelectedClientDetailRequest | null>(null);
     const [selectedClientDetailReloadKey, setSelectedClientDetailReloadKey] = useState(0);
@@ -846,7 +855,7 @@ export default function TelemarketerWorkspace() {
             .catch((error: any) => {
                 if (!cancelled) {
                     setServiceTaskDevices([]);
-                    setServiceTaskDeviceError(error?.message || 'تعذر تحميل أجهزة الزبون');
+                    setServiceTaskDeviceError(readErrorMessage(error, 'تعذّر تحميل أجهزة الزبون. حاول تحديث البيانات.'));
                 }
             })
             .finally(() => { if (!cancelled) setServiceTaskDevicesLoading(false); });
@@ -1003,7 +1012,10 @@ export default function TelemarketerWorkspace() {
             await api.telemarketing.claimContactTarget(selectedCustomer.contactTargetId);
             return true;
         } catch (err: any) {
-            setCallLogSaveError(err?.message || 'جهة الاتصال مقفلة حاليا باسم تيلماركتر آخر');
+            const lockedByOther = err?.status === 409 && Object.prototype.hasOwnProperty.call(err?.payload ?? {}, 'ownerName');
+            setCallLogSaveError(lockedByOther
+                ? 'جهة الاتصال قيد المعالجة لدى موظف آخر'
+                : writeErrorMessage(err, 'تعذّر حجز جهة الاتصال.', 'تعذّر التأكد من حجز جهة الاتصال. حدّث البيانات.'));
             await loadData(date, appointmentDate);
             return false;
         }
@@ -1069,7 +1081,9 @@ export default function TelemarketerWorkspace() {
             occupation: details.occupation || '',
             spouseOccupation: details.spouseOccupation || '',
             notes: details.notes || '',
-            sourceChannel: rawSource ? labelOf(SOURCE_CHANNEL_LABELS, rawSource) : '',
+            sourceChannel: rawSource ? Object.prototype.hasOwnProperty.call(SOURCE_CHANNEL_LABELS, rawSource)
+                ? SOURCE_CHANNEL_LABELS[rawSource]
+                : publicErrorText(rawSource) ?? 'مصدر غير محدد' : '',
             referrerName,
             referrersCount,
             rating: rawRating ? labelOf(RATING_LABELS, rawRating) : '',
@@ -1402,8 +1416,8 @@ export default function TelemarketerWorkspace() {
 
     const openTaskRows = (taskResult?.key === cardContext ? taskResult.rows : []).map(task => ({
         key: task.id, id: task.id, taskType: task.taskType,
-        taskTypeLabel: OPEN_TASK_TYPE_LABELS[task.taskType] || task.taskType,
-        reasonLabel: OPEN_TASK_REASON_LABELS[task.reason] || task.reason,
+        taskTypeLabel: labelOf(OPEN_TASK_TYPE_LABELS, task.taskType),
+        reasonLabel: OPEN_TASK_REASON_LABELS[task.reason] || 'سبب غير محدد',
         priorityLabel: getPriorityLabel(task.priority),
     }));
 
@@ -1439,7 +1453,7 @@ export default function TelemarketerWorkspace() {
                     <div className="w-9 h-9 rounded-xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-500/20">
                         <Headset className="w-5 h-5 text-white" />
                     </div>
-                    <h1 className="text-2xl font-bold text-slate-800">إدارة المواعيد <span className="text-slate-400 font-bold text-sm">| Telemarketing</span></h1>
+                    <h1 className="text-2xl font-bold text-slate-800">إدارة المواعيد والتواصل</h1>
                 </div>
                 <div className="flex items-center gap-2" dir="rtl">
                     <div className="flex items-center gap-2">
@@ -1568,7 +1582,7 @@ export default function TelemarketerWorkspace() {
                             onChange={(v) => { setSelectedTeamKey(v); setSelectedCustomerKey(null); }}
                             options={availableTeams.length === 0
                                 ? [{ value: '', label: 'لا يوجد فرق' }]
-                                : availableTeams.map(t => ({ value: t.key, label: t.label }))
+                                : availableTeams.map(t => ({ value: t.key, label: teamDisplayName(t.label) }))
                             }
                             className="w-full"
                         />
@@ -1632,7 +1646,8 @@ export default function TelemarketerWorkspace() {
 
                     {/* Customer list */}
                     <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1 custom-scroll">
-                        {availableTeams.length === 0 && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, 'لا يوجد جدول فرق لهذا التاريخ')}
+                        {hasPlanSnapshot && planLoadError && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, planLoadError)}
+                        {hasPlanSnapshot && !planLoadError && availableTeams.length === 0 && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, 'لا يوجد جدول فرق لهذا التاريخ')}
                         {availableTeams.length > 0 && !activeTaskList && renderEmptyState(<Calendar className="w-10 h-10 text-slate-300" />, 'لم يتم توليد قائمة الاتصال لهذا الفريق بعد')}
                         {activeTaskList && filteredGroups.length === 0 && customerGroups.length > 0 && renderEmptyState(<Search className="w-10 h-10 text-slate-300" />, 'لا توجد نتائج مطابقة')}
                         {activeTaskList && customerGroups.length === 0 && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, 'لا يوجد زبائن في قائمة الاتصال')}
@@ -1753,7 +1768,7 @@ export default function TelemarketerWorkspace() {
                                             {(() => {
                                                 const tasks = selectedCustomer.openTasks || [];
                                                 if (!tasks.length) return '—';
-                                                const first = (OPEN_TASK_TYPE_LABELS as Record<string, string>)[tasks[0].openTaskType as string] || tasks[0].openTaskType || 'مهمة';
+                                                const first = labelOf(OPEN_TASK_TYPE_LABELS, tasks[0].openTaskType) || 'مهمة';
                                                 return tasks.length > 1 ? `${first} +${tasks.length - 1}` : first;
                                             })()}
                                         </p>
@@ -1847,8 +1862,8 @@ export default function TelemarketerWorkspace() {
                                         {selectedCustomer.openTasks.map(ot => (
                                             <span key={ot.taskListItemId} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg border bg-violet-50 border-violet-100 text-violet-700 font-black">
                                                 <Layers className="w-3 h-3" />
-                                                {(OPEN_TASK_TYPE_LABELS as Record<string, string>)[ot.openTaskType as OpenTaskType] || ot.openTaskType}
-                                                {ot.openTaskReason && <span className="text-violet-400">{(OPEN_TASK_REASON_LABELS as Record<string, string>)[ot.openTaskReason as OpenTaskReason] || ot.openTaskReason}</span>}
+                                                {labelOf(OPEN_TASK_TYPE_LABELS, ot.openTaskType)}
+                                                {ot.openTaskReason && <span className="text-violet-400">{(OPEN_TASK_REASON_LABELS as Record<string, string>)[ot.openTaskReason as OpenTaskReason] || 'سبب غير محدد'}</span>}
                                             </span>
                                         ))}
                                         {selectedSnapshotMeta.notes && (
@@ -1874,7 +1889,7 @@ export default function TelemarketerWorkspace() {
                                 <div className="mb-3">
                                     <div className="rounded-lg bg-teal-50/60 border border-teal-100 p-3">
                                         <h3 className="text-xs font-bold text-slate-600 mb-2 flex items-center gap-1.5">
-                                            <Layers className="w-3.5 h-3.5 text-teal-600" /> الوعي عبر الفرق — جهات أخرى لهذا الزبون اليوم
+                                            <Layers className="w-3.5 h-3.5 text-teal-600" /> جهات أخرى لهذا الزبون في هذا اليوم
                                             {crossTeamLoading && <span className="text-xs font-bold text-teal-600">· تحميل...</span>}
                                         </h3>
                                         <div className="space-y-2 max-h-40 overflow-y-auto custom-scroll">
@@ -1885,9 +1900,9 @@ export default function TelemarketerWorkspace() {
                                                 return (
                                                     <div key={target.id} className="rounded-lg bg-white border border-teal-100 px-3 py-2">
                                                         <div className="flex items-center justify-between gap-2">
-                                                            <span className="text-xs font-black text-slate-800 truncate">{target.teamKey || 'فريق غير محدد'}</span>
+                                                            <span className="text-xs font-black text-slate-800 truncate">{teamDisplayName(target.teamLabel || (target.date === date ? availableTeams.find(team => team.key === target.teamKey)?.label : null))}</span>
                                                             <span className={`text-xs px-1.5 py-0.5 rounded border font-bold ${isClosed ? 'bg-slate-100 text-slate-600 border-slate-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
-                                                                {isClosed ? 'مغلقة' : target.status}
+                                                                {contactTargetStatusLabel(target.status)}
                                                             </span>
                                                         </div>
                                                         <div className="mt-1 grid grid-cols-2 gap-1 text-xs font-bold text-slate-500">
@@ -1899,7 +1914,7 @@ export default function TelemarketerWorkspace() {
                                                             </span>
                                                             <span className="truncate">المهام: {target.taskCount}</span>
                                                             <span className="truncate">آخر نتيجة: {outcomeLabel}</span>
-                                                            <span className="truncate">القفل: {target.lockedByHrUserName || '-'}</span>
+                                                            <span className="truncate">{target.lockedByHrUserId != null ? 'قيد العمل لدى موظف' : 'متاحة للمتابعة'}</span>
                                                         </div>
                                                         {target.latestVisitId && (
                                                             <div className="mt-1 flex items-center gap-1 text-xs font-bold text-emerald-700">

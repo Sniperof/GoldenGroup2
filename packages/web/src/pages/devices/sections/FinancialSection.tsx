@@ -7,7 +7,7 @@
 //   3. payment entries table (collection vs refund)
 // And a link to the customer-wide statement (DEC-CT-10).
 
-import { labelOf } from '@golden-crm/shared';
+import { paymentMethodLabel } from '../../../lib/paymentLabels';
 import { Link } from 'react-router-dom';
 import { ListChecks, Receipt } from '../../../components/ui/icons';
 import { SectionShell } from './SectionShell';
@@ -76,7 +76,7 @@ export function FinancialSection({ contract, customerId }: Props) {
     {
       key: 'status', label: 'الحالة',
       render: i => {
-        const st = INSTALLMENT_STATUS_LABEL[i.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, i.status) };
+        const st = INSTALLMENT_STATUS_LABEL[i.status] ?? { cls: 'bg-slate-100 text-slate-600', label: 'حالة غير محددة' };
         return <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${st.cls}`}>{st.label}</span>;
       },
     },
@@ -92,9 +92,9 @@ export function FinancialSection({ contract, customerId }: Props) {
         </span>
       ),
     },
-    { key: 'method', label: 'الطريقة', render: p => <span className="text-sm text-slate-700">{p.method}</span> },
+    { key: 'method', label: 'الطريقة', render: p => <span className="text-sm text-slate-700">{paymentMethodLabel(p.method)}</span> },
     { key: 'amountSyp', label: 'المبلغ', render: p => <span className="text-sm font-bold text-slate-700">{money(p.amountSyp)} ل.س</span> },
-    { key: 'installmentId', label: 'القسط', render: p => <span className="font-mono text-sm text-slate-500">{p.installmentId ?? '—'}</span> },
+    { key: 'installmentId', label: 'القسط', render: p => <span className="font-mono text-sm text-slate-500">{installments.find(i => i.id === p.installmentId)?.installmentNumber ?? '—'}</span> },
   ];
 
   return (

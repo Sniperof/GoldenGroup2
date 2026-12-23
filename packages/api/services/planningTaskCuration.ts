@@ -293,13 +293,13 @@ const DASHBOARD_SCOPE_TASK_LIMIT = 20_000;
  */
 async function loadPlanningTeamLabel(db: Queryable, date: string, teamKey: string): Promise<string> {
   const team = await loadResolvedTeam(db as any, date, teamKey);
-  if (!team) return teamDisplayLabel({ key: teamKey, teamType: '' }, null);
+  if (!team) return 'اسم الفريق غير متاح';
   let leadName: string | null = null;
   if (team.leadEmployeeId != null) {
     const { rows } = await db.query('SELECT name FROM employees WHERE id = $1', [team.leadEmployeeId]);
     leadName = typeof rows[0]?.name === 'string' ? rows[0].name : null;
   }
-  return teamDisplayLabel(team, leadName, team.type?.name);
+  return leadName?.trim() ? teamDisplayLabel(team, leadName, team.type?.name) : 'اسم الفريق غير متاح';
 }
 
 function uniquePositiveIntegers(values: unknown): number[] {

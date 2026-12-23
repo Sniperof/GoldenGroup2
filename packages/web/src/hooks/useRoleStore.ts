@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { trpc } from '../lib/trpc';
+import { readErrorMessage } from '../lib/uiErrors';
 import type { Role, Permission, RolePermissionGrant, HrUser } from '@golden-crm/shared';
 import { useAuthStore } from './useAuthStore';
 
@@ -47,7 +48,7 @@ export const useRoleStore = create<RoleStore>((set) => ({
       const roles = await trpc.roles.list.query();
       set({ roles, loading: false });
     } catch (err: unknown) {
-      set({ error: (err as Error).message, loading: false });
+      set({ error: readErrorMessage(err, 'تعذّر تحميل الأدوار.'), loading: false });
     }
   },
 
@@ -56,7 +57,7 @@ export const useRoleStore = create<RoleStore>((set) => ({
       const allPermissions = await trpc.roles.allPermissions.query();
       set({ allPermissions });
     } catch (err: unknown) {
-      set({ error: (err as Error).message });
+      set({ error: readErrorMessage(err, 'تعذّر تحميل البيانات الإدارية.') });
     }
   },
 
@@ -65,7 +66,7 @@ export const useRoleStore = create<RoleStore>((set) => ({
       const hrUsers = await trpc.roles.hrUsersList.query();
       set({ hrUsers });
     } catch (err: unknown) {
-      set({ error: (err as Error).message });
+      set({ error: readErrorMessage(err, 'تعذّر تحميل البيانات الإدارية.') });
     }
   },
 

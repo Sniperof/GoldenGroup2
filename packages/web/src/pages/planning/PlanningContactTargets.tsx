@@ -7,6 +7,8 @@ import {
   useState,
 } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { readErrorMessage } from '../../lib/uiErrors';
+import { teamDisplayName } from '../../lib/planningLabels';
 import { OPEN_TASK_FAMILY_LABELS, getOutcomeMeta, labelOf, taskStatusLabel } from '@golden-crm/shared';
 import {
   AlertTriangle,
@@ -384,15 +386,6 @@ function CallHistory({ calls }: { calls: PlanningContactCall[] }) {
   );
 }
 
-function fallbackTeamLabel(teamKey: string): string {
-  const [kind, rawIndex] = teamKey.split('_');
-  const index = Number(rawIndex);
-  const number = Number.isInteger(index) ? index + 1 : null;
-  return kind === 'solo'
-    ? `فريق طوارئ${number == null ? '' : ` رقم ${number}`}`
-    : `الفريق${number == null ? '' : ` رقم ${number}`}`;
-}
-
 function ownershipLabel(value: string, ownerLabel: string) {
   return value === 'personal' ? `ملكية شخصية · ${ownerLabel}` : `ملكية الشركة · ${ownerLabel}`;
 }
@@ -416,7 +409,7 @@ function selectableTasksForMode(row: PlanningCurationRow, mode: PlanningTargetMo
 }
 
 function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
+  return readErrorMessage(error, fallback);
 }
 
 function operationReasonCode(operation: CurationOperation) {
@@ -533,7 +526,9 @@ function MetricCard({
 }
 
 function StatusBadge({ status }: { status: LifecycleStatus }) {
-  const meta = LIFECYCLE_META[status];
+  const meta = Object.prototype.hasOwnProperty.call(LIFECYCLE_META, status) ? LIFECYCLE_META[status] : {
+    label: 'حالة غير محددة', badge: 'border-slate-200 bg-slate-50 text-slate-600', dot: 'bg-slate-400',
+  };
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${meta.badge}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
@@ -806,7 +801,6 @@ export default function PlanningContactTargets() {
   const [searchParams, setSearchParams] = useSearchParams();
   const defaultPlanningDate = getPlanningDate();
   const date = searchParams.get('date') || defaultPlanningDate;
-  const teamLabelFromUrl = searchParams.get('label') || fallbackTeamLabel(teamKey);
   const branchId = useBranchContextStore(state => state.branchId);
   const hasPermission = useAuthStore(state => state.hasPermission);
   const canEditContactControl = hasPermission('clients.contact_control.edit');
@@ -831,7 +825,7 @@ export default function PlanningContactTargets() {
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const [data, setData] = useState<PlanningCurationDashboardResponse | null>(null);
-  const teamLabel = data?.teamLabel || teamLabelFromUrl;
+  const teamLabel = teamDisplayName(data?.date === date && data.teamKey === teamKey ? data.teamLabel : null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
@@ -1700,7 +1694,7 @@ export default function PlanningContactTargets() {
                     onClick={() => toggleSelectionScope('CONTACTS')}
                     disabled={!canEditContactControl}
                     title={!canEditContactControl
-                      ? 'يتطلب صلاحية clients.contact_control.edit'
+                      ? 'يتطلب صلاحية تعديل حالة التواصل'
                       : 'اختيار زبائن لتطبيق قرار عدم التواصل'}
                     className={[
                       'inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45',
@@ -1938,7 +1932,7 @@ export default function PlanningContactTargets() {
                                 </span>
                                 {row.contactTarget && (
                                   <span className="rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
-                                    CT #{row.contactTarget.id}
+                                    {teamLabel}
                                   </span>
                                 )}
                                 <span
@@ -1949,6 +1943,12 @@ export default function PlanningContactTargets() {
                                   {taskCountLabel(row.counts.totalTasks)}
                                 </span>
                               </div>
+                              {row.contactTarget && (
+                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                                  <span>{teamLabel}</span>
+                                  <StatusBadge status={row.lifecycleStatus} />
+                                </div>
+                              )}
                               <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
                                 <Phone className="h-3.5 w-3.5" />
                                 <span dir="ltr" className="font-mono">{row.primaryPhone || 'بلا رقم'}</span>
@@ -2028,7 +2028,7 @@ export default function PlanningContactTargets() {
                         </DataTable.Td>
                         <DataTable.Td>
                           <div className="min-w-[170px]">
-                            <StatusBadge status={row.lifecycleStatus} />
+                            {!row.contactTarget && <StatusBadge status={row.lifecycleStatus} />}
                             <p className="mt-1.5 text-[11px] font-bold text-slate-500">
                               {contactAttemptLabel(row.contactTarget?.attemptCount ?? 0)}
                             </p>
@@ -2062,7 +2062,15 @@ export default function PlanningContactTargets() {
                       {expanded && (
                         <tr>
                           <td colSpan={8} className="border-t border-sky-100 bg-slate-50/70 px-5 py-4">
-                            {row.contactTarget && <CallHistory calls={row.callHistory ?? []} />}
+                            {row.contactTarget && (
+                              <>
+                                <CallHistory calls={row.callHistory ?? []} />
+                                <details className="my-2 text-xs text-slate-500">
+                                  <summary className="cursor-pointer">تفاصيل الدعم</summary>
+                                  <span>رقم مرجع جهة الاتصال {row.contactTarget.id}</span>
+                                </details>
+                              </>
+                            )}
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                               <div>
                                 <p className="text-sm font-black text-slate-700">مهام جهة الاتصال في هذا الموقع</p>
@@ -2075,7 +2083,7 @@ export default function PlanningContactTargets() {
                                 onClick={() => openContactOperation(row)}
                                 disabled={!canEditContactControl}
                                 title={!canEditContactControl
-                                  ? 'يتطلب صلاحية clients.contact_control.edit'
+                                  ? 'يتطلب صلاحية تعديل حالة التواصل'
                                   : undefined}
                                 className={[
                                   'inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400',

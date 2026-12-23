@@ -5,6 +5,8 @@ import { useState } from 'react';
 import { Layers, Lock, MessageSquare, Phone, PhoneCall, PhoneMissed, Pin, Send } from '../../ui/icons';
 import { labelOf, getOutcomeMeta } from '@golden-crm/shared';
 import { formatDateTime } from '../shared';
+import { historicalRoleLabel } from '../../../lib/historicalRoleLabels';
+import { writeErrorMessage } from '../../../lib/uiErrors';
 import Button from '../../ui/Button';
 import { Avatar, Chip, SectionEmpty, SectionShell } from '../page/primitives';
 
@@ -30,7 +32,7 @@ export default function TaskNotesTab({ task, calls, activity, onSubmitNote }: Ta
     : null;
   const thread = activity
     .filter(a => a.eventType === 'note_added')
-    .map(a => ({ id: a.id, author: a.performedByName || 'مستخدم', role: a.role || null, createdAt: a.createdAt, text: a.newValue, pinned: false }))
+    .map(a => ({ id: a.id, author: a.performedByName || 'مستخدم', role: historicalRoleLabel(a.roleDisplayName || a.role), createdAt: a.createdAt, text: a.newValue, pinned: false }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const notes = [...(creatorNote ? [creatorNote] : []), ...thread];
 
@@ -42,7 +44,7 @@ export default function TaskNotesTab({ task, calls, activity, onSubmitNote }: Ta
       await onSubmitNote(noteText.trim());
       setNoteText('');
     } catch (err: any) {
-      setError(err.message || 'فشل في إضافة الملاحظة');
+      setError(writeErrorMessage(err, 'تعذّر إضافة الملاحظة.', 'تعذّر التأكد من حفظ الملاحظة. راجع سجل الملاحظات قبل إعادة المحاولة.'));
     } finally {
       setSubmitting(false);
     }

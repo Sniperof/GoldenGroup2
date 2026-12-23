@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api, type BreakdownResponse } from '../../lib/api';
+import { readErrorMessage } from '../../lib/uiErrors';
 import FunnelChart from './FunnelChart';
 import RankedBarChart from './RankedBarChart';
 import DonutChart from './DonutChart';
@@ -57,7 +58,7 @@ export default function BreakdownWidget({ def, scope }: Props) {
           : await api.reports.breakdown(def.key, params);
         setData(res);
       } catch (err: any) {
-        setError(err?.message?.includes('403') ? 'غير مصرّح' : 'تعذّر التحميل');
+        setError(readErrorMessage(err, 'تعذّر تحميل تفاصيل المؤشر.'));
       } finally {
         setLoading(false);
         setRefreshing(false);

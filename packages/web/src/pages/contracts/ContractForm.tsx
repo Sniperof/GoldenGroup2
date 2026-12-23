@@ -2608,7 +2608,7 @@ export default function ContractForm() {
                                                                     </div>
                                                                     {o.saleReferenceNumber && (
                                                                         <span className="text-xs bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-mono">
-                                                                            Ref: {o.saleReferenceNumber}
+                                                                            رقم مرجع البيع {o.saleReferenceNumber}
                                                                         </span>
                                                                     )}
                                                                 </button>
@@ -3533,7 +3533,7 @@ export default function ContractForm() {
                     </label>
                 </div>
                 <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-6 text-slate-600">
-                    هذا وعد داخل نموذج العقد للمعاينة فقط. عند ربط قاعدة البيانات سيحفظ كسجل `gift_records` مع مصدر عقدي.
+                    يُسجَّل وعد الهدية عند اعتماد العقد.
                 </div>
             </Modal>
         </div>

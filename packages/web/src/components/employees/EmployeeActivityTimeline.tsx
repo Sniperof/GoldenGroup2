@@ -5,6 +5,7 @@ import {
   RefreshCw, ShieldCheck, UserPlus, Users,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { historicalRoleLabel } from '../../lib/historicalRoleLabels';
 import { EMPLOYEE_STATUS_LABELS, type EmployeeStatus } from './EmployeeStatusModal';
 
 // Internal employee timeline (migration 480). Written only by database
@@ -98,8 +99,9 @@ export default function EmployeeActivityTimeline({ employeeId, reloadToken }: { 
           const Icon = meta.icon;
           const fieldLabel = r.fieldKey ? labelOf(FIELD_LABELS, r.fieldKey): null;
           const isStatus = r.eventType === 'status_changed';
-          const oldValue = isStatus ? statusLabel(r.oldValue) : r.oldValue;
-          const newValue = isStatus ? statusLabel(r.newValue) : r.newValue;
+          const isRole = r.eventType === 'account_role_changed' || r.fieldKey === 'role';
+          const oldValue = isStatus ? statusLabel(r.oldValue) : isRole ? historicalRoleLabel(r.oldValue) : r.oldValue;
+          const newValue = isStatus ? statusLabel(r.newValue) : isRole ? historicalRoleLabel(r.newValue) : r.newValue;
           const showValues = r.eventType !== 'created' && (r.oldValue != null || r.newValue != null);
           return (
             <div key={r.id} className="flex gap-3 border-t border-slate-100 pt-3 first:border-t-0 first:pt-0">

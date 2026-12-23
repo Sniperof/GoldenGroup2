@@ -1126,7 +1126,7 @@ function ContactsTab({
                                          c.status === 'out-of-coverage' ? 'خارج تغطية' :
                                          c.status === 'unused' ? 'غير مستخدم' :
                                          c.status === 'invalid' ? 'قيمة خاطئة' :
-                                         c.status || 'غير محدد'}
+                                         'حالة غير محددة'}
                                     </span>
                                     </div>
                                 </div>

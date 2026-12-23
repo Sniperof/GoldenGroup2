@@ -7,6 +7,15 @@ import Modal from '../ui/Modal';
 import DataTable from '../ui/DataTable';
 import DateField from '../ui/DateField';
 
+const OFFER_PRIORITIES = [
+  { value: 'high', label: 'عالية' },
+  { value: 'medium', label: 'متوسطة' },
+  { value: 'low', label: 'منخفضة' },
+] as const;
+
+const offerPriorityLabel = (priority: string) =>
+  OFFER_PRIORITIES.find(option => option.value === priority)?.label ?? 'غير محددة';
+
 type PreOfferDraft = {
   deviceModelId: string;
   offerType: '' | 'cash' | 'installment';
@@ -213,7 +222,7 @@ function buildReceiptHtml(args: {
         <div><div class="muted">الفرع</div><strong>${client.branchId ?? '—'}</strong></div>
         <div><div class="muted">سبب إنشاء المهمة</div><strong>${reasonLabel}</strong></div>
         <div><div class="muted">التاريخ المطلوب</div><strong>${dueDate}</strong></div>
-        <div><div class="muted">الأولوية</div><strong>${priority || 'غير محددة'}</strong></div>
+        <div><div class="muted">الأولوية</div><strong>${offerPriorityLabel(priority)}</strong></div>
         <div><div class="muted">النوع</div><strong>${offer.offerType === 'installment' ? 'تقسيط' : 'كاش'}</strong></div>
       </div>
 
@@ -285,7 +294,7 @@ function ReceiptModal(props: {
       `الحسم: ${discount > 0 ? `${discount}%` : 'بدون حسم'}`,
       `سبب إنشاء المهمة: ${reasonLabel}`,
       `التاريخ المطلوب: ${dueDate}`,
-      `الأولوية: ${priority || 'غير محددة'}`,
+      `الأولوية: ${offerPriorityLabel(priority)}`,
     ].join('\n');
 
     if (navigator.share) {
@@ -340,7 +349,7 @@ function ReceiptModal(props: {
             <div><p className="text-xs font-bold text-slate-500">الزبون</p><p className="mt-1 text-sm font-semibold text-slate-800">{client.name}</p></div>
             <div><p className="text-xs font-bold text-slate-500">سبب إنشاء المهمة</p><p className="mt-1 text-sm font-semibold text-slate-800">{reasonLabel}</p></div>
             <div><p className="text-xs font-bold text-slate-500">التاريخ المطلوب</p><p className="mt-1 text-sm font-semibold text-slate-800">{dueDate}</p></div>
-            <div><p className="text-xs font-bold text-slate-500">الأولوية</p><p className="mt-1 text-sm font-semibold text-slate-800">{priority || 'غير محددة'}</p></div>
+            <div><p className="text-xs font-bold text-slate-500">الأولوية</p><p className="mt-1 text-sm font-semibold text-slate-800">{offerPriorityLabel(priority)}</p></div>
           </div>
 
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -944,11 +953,7 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
                     placeholder="غير محددة"
                     ariaLabel="الأولوية"
                     className="w-full"
-                    options={[
-                      { value: 'high', label: 'عالية' },
-                      { value: 'medium', label: 'متوسطة' },
-                      { value: 'low', label: 'منخفضة' },
-                    ]}
+                    options={[...OFFER_PRIORITIES]}
                   />
                 </div>
                 <div className="space-y-2 md:col-span-3">

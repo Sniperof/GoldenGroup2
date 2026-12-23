@@ -364,7 +364,7 @@ export default function Clients() {
         api.admin.taskTypes.list(true)
             .then(rows => setTaskTypeOptions((rows as any[]).map(t => ({
                 value: t.taskType ?? t.key,
-                label: t.labelAr ?? t.arabicLabel ?? t.label ?? t.taskType ?? t.key,
+                label: t.labelAr || t.arabicLabel || t.label || 'نوع مهمة غير محدد',
             }))))
             .catch(() => setTaskTypeOptions([]));
     }, [filtersOpen]);
@@ -619,7 +619,7 @@ export default function Clients() {
                     'Unknown': 'مجهول',
                     'Other': 'أخرى',
                 };
-                return <span className="text-xs text-slate-600 bg-slate-50 px-2 py-1 rounded border border-slate-200">{types[c.referrerType || ''] || c.referrerType || '--'}</span>;
+                return <span className="text-xs text-slate-600 bg-slate-50 px-2 py-1 rounded border border-slate-200">{types[c.referrerType || ''] || 'وسيط غير محدد'}</span>;
             }
         },
         { key: 'referrerName', label: 'اسم الوسيط', sortable: false, render: (c) => <span className="text-sm font-medium text-slate-700">{c.referrerName || '--'}</span> },

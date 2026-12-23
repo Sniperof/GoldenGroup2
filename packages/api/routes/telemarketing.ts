@@ -795,7 +795,9 @@ async function buildAvailableTeamOptions(date: string | undefined, taskListRows:
     // old solo/team shape and its fixed caller count of 1 went with DEC-026.
     return {
       key,
-      label: teamDisplayLabel({ key, teamType }, leadName, team?.type?.name),
+      label: leadName?.trim()
+        ? teamDisplayLabel({ key, teamType }, leadName, team?.type?.name)
+        : 'اسم الفريق غير متاح',
     };
   });
 }
@@ -2246,7 +2248,15 @@ async function loadClientTargetsForDay(branchId: number, customerIds: number[], 
       `,
       [branchId, customerIds, date],
   );
-  return rows;
+  // Label enrichment should not prevent the original contact list from loading.
+  let labels = new Map<string, string>();
+  try {
+    const options = await buildAvailableTeamOptions(date, rows);
+    labels = new Map(options.map(option => [option.key, option.label]));
+  } catch (error) {
+    console.warn('[telemarketing] team labels unavailable:', error);
+  }
+  return rows.map(row => ({ ...row, teamLabel: labels.get(row.teamKey) ?? 'اسم الفريق غير متاح' }));
 }
 
 function readTargetsDate(req: { query: Record<string, unknown> }): string {

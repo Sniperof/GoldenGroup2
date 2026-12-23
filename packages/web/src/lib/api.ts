@@ -17,7 +17,8 @@ import type {
 } from '@golden-crm/shared';
 import { fromZoneMapWire } from '@golden-crm/shared';
 import { branchContextHeaderValue } from './branchContext';
-import { withRequestReference } from './requestReference';
+import { writeErrorMessage } from './uiErrors';
+import { isWriteRequest, missingResponseFailure, responseFailure } from './apiFailure';
 import { rethrowWithServerCode } from './serverErrorCode';
 import { authFetch } from './authFetch';
 import { DEVICE_BLOCK_MESSAGE_KEY, deviceClassHeader, readDeviceBlock } from './deviceClass';
@@ -1154,14 +1155,20 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const branchCtx = getBranchContextHeader();
   if (branchCtx && !headers['X-Branch-Id']) headers['X-Branch-Id'] = branchCtx;
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-
+  const write = isWriteRequest(options?.method);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  } catch (error) {
+    if (options?.signal?.aborted) throw error;
+    throw missingResponseFailure(write);
+  }
   if (res.status === 401) {
     // Token expired or invalid — clear session and redirect to login
     localStorage.removeItem('hr_token');
     localStorage.removeItem('hr_user');
     window.location.href = '/login';
-    throw new Error('انتهت صلاحية الجلسة — يرجى تسجيل الدخول مرة أخرى');
+    throw Object.assign(new Error('انتهت صلاحية الجلسة — يرجى تسجيل الدخول مرة أخرى'), { status: 401 });
   }
 
   if (res.status === 403) {
@@ -1175,40 +1182,21 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       localStorage.removeItem('hr_user');
       sessionStorage.setItem(DEVICE_BLOCK_MESSAGE_KEY, blocked);
       window.location.href = '/login';
-      throw new Error(blocked);
+      throw Object.assign(new Error(blocked), { status: 403 });
     }
   }
 
+  const requestId = res.headers.get('X-Request-Id');
   if (!res.ok) {
-    const text = await res.text();
-    // A server failure shows its request id, so the user's report can be
-    // matched to the server log line.
-    const requestId = res.headers.get('X-Request-Id');
-    const withReference = (message: string) => withRequestReference(message, res.status, requestId);
-    let parsed: any;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      // A non-JSON response can still have a real server reference.
-      throw Object.assign(new Error(withReference(`API Error ${res.status}: ${text}`)), {
-        status: res.status, requestId,
-      });
-    }
-    const err = new Error(withReference(parsed?.error || parsed?.message || `API Error ${res.status}`)) as Error & {
-      status?: number;
-      payload?: unknown;
-      response?: { status: number; data: unknown };
-      requestId?: string | null;
-    };
-    err.requestId = requestId;
-    err.status = res.status;
-    err.payload = parsed;
-    err.response = { status: res.status, data: parsed };
-    throw err;
+    const payload = await res.json().catch(() => undefined);
+    throw responseFailure(res.status, write, requestId, payload);
   }
-  return res.json();
+  try {
+    return await res.json();
+  } catch {
+    throw missingResponseFailure(write, res.status, requestId);
+  }
 }
-
 type CatalogStateListOptions = {
   activeOnly?: boolean;
   includeInactive?: boolean;
@@ -3108,7 +3096,8 @@ export const api = {
         return { collision: data as { existingOpenTaskId: number; installedDeviceId: number } };
       }
       if (!res.ok) {
-        const error = Object.assign(new Error(data?.message || data?.error || `API Error ${res.status}`), {
+        const metadata = { status: res.status, requestId: res.headers.get('X-Request-Id'), payload: data };
+        const error = Object.assign(new Error(writeErrorMessage(metadata, 'تعذّر تسليم الطلب.')), metadata, {
           code: data?.error,
           details: data?.details,
           status: res.status,

@@ -1,7 +1,8 @@
-import { FIELD_VISIT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
+import { FIELD_VISIT_STATUS_LABELS, labelOf, OPEN_TASK_TYPE_LABELS } from '@golden-crm/shared';
 import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, type ReactNode } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import BlockingRecordLinks from '../../components/tasks/BlockingRecordLinks';
 import {
     ArrowRight, AlertTriangle, CalendarClock, ClipboardCheck, ClipboardList, Droplets, FileText, Flag,
     ListPlus, Loader2, Lock, MapPin, MessageSquare, PencilLine, Phone, Play, RotateCcw, Square,
@@ -9,6 +10,7 @@ import {
 } from '../../components/ui/icons';
 import Button from '../../components/ui/Button';
 import { api } from '../../lib/api';
+import { readErrorMessage, writeErrorMessage } from '../../lib/uiErrors';
 import type { VisitContractCreationContext } from '../../lib/api';
 import VisitSurveyModal from '../../components/fieldVisits/VisitSurveyModal';
 import ReferralSheetModal from '../../components/fieldVisits/ReferralSheetModal';
@@ -143,6 +145,15 @@ function readContractContextRefusal(err: any): number[] {
 
 // ── component ─────────────────────────────────────────────────────────────────
 
+function RevertBlockerMessage({ error, message }: { error: unknown; message: string }) {
+    const reply = error as { status?: number; payload?: { references?: unknown } };
+    return (
+        <div className="space-y-1">
+            <p>{message}</p>
+            {reply?.status === 409 && <BlockingRecordLinks references={reply.payload?.references} />}
+        </div>
+    );
+}
 export default function VisitDetailPage() {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
@@ -251,7 +262,8 @@ export default function VisitDetailPage() {
 
     // DEC-023: undo this task's result (and what it did), then enter it again.
     const [revertTarget, setRevertTarget] = useState<{ task: any; message: string } | null>(null);
-    const [revertError, setRevertError] = useState('');
+    const [revertError, setRevertError] = useState<ReactNode>('');
+    const [revertPreviewError, setRevertPreviewError] = useState<{ visitId: number; taskId: number; message: ReactNode } | null>(null);
     // Owner decision 2026-12-03: until the maintenance revert exists, its result is
     // saved again after completion by the results editor, with a reason chosen first.
     const [editReasonTask, setEditReasonTask] = useState<any | null>(null);
@@ -259,11 +271,19 @@ export default function VisitDetailPage() {
 
     const handleRevert = async (task: any) => {
         // D1/D2: show the chain the system will revert, newest first.
+        setRevertPreviewError(null);
         let chain: Array<{ label: string | null; taskType: string }> = [];
         try { chain = (await api.fieldVisits.revertChain(visitId, Number(task.id))).chain; }
-        catch (err: any) { void alertDialog(err?.message ?? 'فشل تحميل سلسلة التراجع'); return; }
+        catch (error) {
+            setRevertPreviewError({
+                visitId,
+                taskId: Number(task.id),
+                message: <RevertBlockerMessage error={error} message={readErrorMessage(error, 'تعذّر التحقق من إمكانية التراجع.')} />,
+            });
+            return;
+        }
         const chainText = chain.length > 1
-            ? `سيتراجع النظام بالترتيب: ${chain.map(link => link.label ?? link.taskType).join(' ← ')}. `
+            ? `سيتراجع النظام بالترتيب: ${chain.map(link => link.label?.trim() || 'نوع مهمة غير محدد').join(' ← ')}. `
             : '';
         // The reason is chosen from its list (migr 521) in a window that shows the chain.
         setRevertError('');
@@ -283,7 +303,7 @@ export default function VisitDetailPage() {
             setRevertTarget(null);
             await load();
         } catch (err: any) {
-            setRevertError(err?.message ?? 'فشل التراجع عن النتيجة');
+            setRevertError(<RevertBlockerMessage error={err} message={writeErrorMessage(err, 'تعذّر التراجع عن النتيجة.', 'تعذّر التأكد من التراجع عن النتيجة. تحقق من سجل المهمة قبل إعادة المحاولة.')} />);
         } finally { setActionLoading(null); }
     };
 
@@ -386,7 +406,7 @@ export default function VisitDetailPage() {
 
     const isDocumented = (t: any) => t.result_id != null && t.final_decision != null;
     const pendingTasks = documentedTasks.filter((t: any) => !isDocumented(t));
-    const taskTitle = (task: any) => `${task.arabic_label ?? task.task_type}${task.sequence_no > 1 && tasks.filter((t: any) => t.task_type === task.task_type).length > 1 ? ` #${task.sequence_no}` : ''}`;
+    const taskTitle = (task: any) => `${task.arabic_label?.trim() || labelOf(OPEN_TASK_TYPE_LABELS, task.task_type) || 'نوع مهمة غير محدد'}${task.sequence_no > 1 && tasks.filter((t: any) => t.task_type === task.task_type).length > 1 ? ` #${task.sequence_no}` : ''}`;
     /** This user can enter the task's result now. */
     const awaitsEntry = (t: any) => t.result_id == null && t.status !== 'cancelled'
         && hasVisitTaskResultModal(t.task_type) && (canRecord || canRedoResults);
@@ -566,7 +586,7 @@ export default function VisitDetailPage() {
             <span className="text-xs text-slate-500">{canRecordResults ? 'تسجيل نتيجة هذا النوع غير متاح بعد' : 'لا تملك صلاحية تسجيل النتيجة'}</span>
         ) : visit.status === 'scheduled' ? <Tag>تنتظر بدء الزيارة</Tag>
             : visit.status === 'completed' ? <Tag tone="amber">بانتظار إعادة إدخال النتيجة</Tag>
-                : <Tag>{labelOf(TASK_STATUS_LABELS, task.status)}</Tag>;
+                : <Tag>{TASK_STATUS_LABELS[task.status] ?? 'حالة غير محددة'}</Tag>;
 
         const canCreateContract = contractDemoTaskIds.includes(Number(task.id));
         const hasActions = canCreateContract || canEditResult || canRevert || canUnpull;
@@ -617,6 +637,9 @@ export default function VisitDetailPage() {
                         {canRevert && (
                             <Button size="sm" variant="secondary" icon={RotateCcw} className="!text-amber-800" onClick={() => handleRevert(task)}
                                 loading={actionLoading === `revert-${task.id}`}>تراجع من هنا</Button>
+                        )}
+                        {canRevert && revertPreviewError?.visitId === visitId && revertPreviewError.taskId === Number(task.id) && (
+                            <div role="alert" className="w-full text-xs text-rose-700">{revertPreviewError.message}</div>
                         )}
                         {/* DEC-010 D-PB8: undo a pulled, still-pending task */}
                         {canUnpull && (
@@ -803,12 +826,12 @@ export default function VisitDetailPage() {
                 </>
             )}
             <ResultReasonModal isOpen={revertTarget != null} kind="revert"
-                title={`التراجع عن نتيجة «${revertTarget?.task.arabic_label ?? revertTarget?.task.task_type ?? ''}»`}
+                title={`التراجع عن نتيجة «${revertTarget?.task.arabic_label?.trim() || labelOf(OPEN_TASK_TYPE_LABELS, revertTarget?.task.task_type) || 'نوع مهمة غير محدد'}»`}
                 description={revertTarget?.message} confirmLabel="تراجع" tone="danger"
                 busy={revertTarget != null && actionLoading === `revert-${revertTarget.task.id}`} error={revertError}
                 onCancel={() => setRevertTarget(null)} onConfirm={reason => void confirmRevert(reason)} />
             <ResultReasonModal isOpen={editReasonTask != null} kind="revert"
-                title={`تعديل نتيجة «${editReasonTask?.arabic_label ?? editReasonTask?.task_type ?? ''}»`}
+                title={`تعديل نتيجة «${editReasonTask?.arabic_label?.trim() || labelOf(OPEN_TASK_TYPE_LABELS, editReasonTask?.task_type) || 'نوع مهمة غير محدد'}»`}
                 description="الزيارة مكتملة: كل حفظ في نافذة النتيجة يُسجَّل في سجل المهمة كتعديل مع هذا السبب."
                 confirmLabel="متابعة إلى النتيجة"
                 onCancel={() => setEditReasonTask(null)}
