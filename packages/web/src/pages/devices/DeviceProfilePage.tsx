@@ -303,7 +303,7 @@ export default function DeviceProfilePage() {
 
       {activeTab === 'possession' && canViewPossession && (
         <>
-          <CurrentHolderSection device={device} currentPossession={currentPossession} />
+          <CurrentHolderSection device={device} currentPossession={currentPossession} canEditLocation={canEditDetails} onChanged={fetchAll} />
           <PossessionHistorySection
             entries={possessionLog}
             device={{ id: device.id, customerId: device.customerId, customerName: device.customerName, branchId: device.branchId }}

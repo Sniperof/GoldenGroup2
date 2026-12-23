@@ -67,7 +67,7 @@ function fail(status: number, code: string, message: string, details?: unknown):
   throw new PossessionTransferError(status, code, message, details);
 }
 
-function readableBlockingTasks(context: AuthContext, tasks: Array<{ id: number; branch_id: number | null; task_type: string }>) {
+export function readableBlockingTasks(context: AuthContext, tasks: Array<{ id: number; branch_id: number | null; task_type: string }>) {
   const references = tasks.filter(task => canViewOpenTask(context, task.branch_id).allowed)
     .map(task => ({ id: Number(task.id), kind: 'task', taskType: task.task_type }));
   return { taskIds: references.map(task => task.id), references };
