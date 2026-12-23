@@ -41,11 +41,11 @@ test('offer selection remains explicitly optional in the visit-driven form', () 
   assert.match(form, /ربط أحد العروض المقبولة اختياري/);
 });
 
-test('a single accepted visit offer prefills the editable contract values automatically', () => {
+test('a single accepted visit offer prefills the contract and locks its terms (DEC-CT-26)', () => {
   assert.match(form, /visitCreationContext\.acceptedOfferCount !== 1/);
   assert.match(form, /visitCreationContext\.eligibleOffers\.length !== 1/);
   assert.match(form, /handleSelectOffer\(\{ \.\.\.onlyOffer, customerResponse: 'accepted', contractId: null \}\)/);
-  assert.match(form, /const isOfferLocked = false/);
+  assert.match(form, /const isOfferLocked = sourceTaskOfferId != null/);
 });
 
 test('web API exposes the typed visit creation-context endpoint', () => {

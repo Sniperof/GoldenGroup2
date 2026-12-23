@@ -36,6 +36,20 @@ import {
   loadContractCreationContext,
 } from '../services/contractCreationContextService.js';
 import {
+  assertContractMatchesOffer,
+  assertDraftPaymentsKeepOffer,
+  assertDraftScheduleKeepsOffer,
+  assertSigningTotal,
+  bindDraftToOfferTerms,
+  insertLineItems,
+  loadLineItems,
+  loadOfferTerms,
+  normalizeLineItems,
+  offerSigningTotal,
+  replaceDraftLineItems,
+  type OfferTerms,
+} from '../services/contractOfferLock.js';
+import {
   ContractCustomerLookupError,
   loadContractCustomerContext,
   searchContractCustomers,
@@ -1287,6 +1301,20 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     }
   }
 
+  // DEC-CT-26: a contract linked to an offer carries that offer's terms.
+  let offerTerms: OfferTerms | null = null;
+  if (c.sourceTaskOfferId) {
+    try {
+      offerTerms = await loadOfferTerms(pool, Number(c.sourceTaskOfferId), Number(c.customerId), c.sourceOpenTaskId);
+      assertContractMatchesOffer(c, offerTerms);
+    } catch (error) {
+      if (error instanceof ContractCreationContextError) {
+        return res.status(error.status).json({ error: error.message, code: error.code });
+      }
+      throw error;
+    }
+  }
+
   // Plan §3 — NID length guard (always, when provided).
   const nidCheck = normalizeNationalId(c.nationalId ?? c.buyerNationalId);
   if (!nidCheck.ok) {
@@ -1514,23 +1542,17 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
       throw new Error(`draft_contract_device_invariant_failed:${contractId}`);
     }
 
-    if (Array.isArray(c.lineItems) && c.lineItems.length > 0) {
-      for (const item of c.lineItems) {
-        await client.query(
-          `INSERT INTO contract_line_items
-            (contract_id, item_type, spare_part_id, description, quantity, unit_price, total_price)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-          [contract.id, item.itemType, item.sparePartId || null, item.description || null,
-           item.quantity || 1, item.unitPrice || 0, item.totalPrice || (item.quantity * item.unitPrice) || 0],
-        );
-      }
-    }
+    await insertLineItems(client, Number(contract.id), normalizeLineItems(c.lineItems));
 
-    if (Array.isArray(c.paymentEntries) && c.paymentEntries.length > 0) {
+    const signingEntries: any[] = Array.isArray(c.paymentEntries) ? c.paymentEntries : [];
+    if (signingEntries.length > 0 || offerTerms) {
       // USD down payment → the contract's rate (a new contract has no snapshot
       // yet, so today's rate; the confirmation below snapshots that same rate
       // and re-prices these entries if it ever differs).
-      const priced = await priceContractSigningEntries(client, null, c.paymentEntries);
+      const priced = await priceContractSigningEntries(client, null, signingEntries);
+      if (offerTerms && (c.saleSubtype || 'definitive') === 'definitive') {
+        assertSigningTotal(priced, offerSigningTotal(offerTerms));
+      }
       for (const entry of priced) {
         await insertContractSigningEntry(client, Number(contract.id), entry);
       }
@@ -1572,6 +1594,9 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     res.json({ ...mapContract(contract), dues: duesResult });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (err instanceof ContractCreationContextError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err instanceof FxRateMissingError) {
       return res.status(err.status).json({ error: err.message, code: err.code });
     }
@@ -1646,6 +1671,11 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
             c.sale_reference_number AS "saleReferenceNumber",
             c.sale_owner_id AS "saleOwnerId",
             c.service_branch_id AS "serviceBranchId",
+            c.device_model_name AS "deviceModelName", c.discount_id AS "discountId",
+            c.applied_device_discount_id AS "appliedDeviceDiscountId",
+            c.sale_subtype AS "saleSubtype", c.payment_type AS "paymentType",
+            c.base_price AS "basePrice", c.final_price AS "finalPrice",
+            c.down_payment AS "downPayment", c.installments_count AS "installmentsCount",
             COALESCE(d.installation_geo_unit_id, NULLIF(c.draft_device_payload->>'installationGeoUnitId', '')::int) AS "installationGeoUnitId"
        FROM contracts c
        LEFT JOIN installed_devices d ON d.contract_id = c.id
@@ -1666,9 +1696,11 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
       status: prevStatus,
     });
   }
+  const storedLineItems = await loadLineItems(pool, Number(req.params.id));
   let c: Record<string, any>;
   try {
     c = bindContractInputToExistingProvenance(req.body, existing[0]);
+    c = bindDraftToOfferTerms(c, existing[0], storedLineItems);
   } catch (error) {
     if (error instanceof ContractCreationContextError) {
       return res.status(error.status).json({ error: error.message, code: error.code });
@@ -1825,6 +1857,16 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
     }
   }
 
+  // Parts added by this edit must be sellable; those already on the draft stay.
+  const storedPartIds = new Set(storedLineItems.map(item => item.sparePartId));
+  const unavailableSpareParts = await findUnavailableSparePartsForNewCommercialUse(
+    pool,
+    collectContractSparePartIds(c.lineItems).filter((id: any) => !storedPartIds.has(Number(id))),
+  );
+  if (unavailableSpareParts.length > 0) {
+    return res.status(400).json(catalogUnavailablePayload('spare_part', unavailableSpareParts));
+  }
+
   const pgClient = await pool.connect();
   try {
     await pgClient.query('BEGIN');
@@ -1904,6 +1946,8 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
        req.params.id,
        serviceBranchIdToStore]
     );
+
+    await replaceDraftLineItems(pgClient, Number(req.params.id), c.lineItems);
 
     // وسم التجربة لزوم: التعديل قد يبدّل النوع الفرعي وهو ما زال مسودة.
     if (isTrialContract(c.saleSubtype)) {
@@ -2038,6 +2082,7 @@ router.post('/:id/payment-entries', requirePermission('contracts.edit'), async (
     // USD down payment → priced server-side at the contract's rate (snapshot
     // if the schedule is already confirmed, otherwise today's rate).
     const pricedEntries = await priceContractSigningEntries(pgClient, contractId, entries);
+    await assertDraftPaymentsKeepOffer(pgClient, contractId, pricedEntries);
     // D1: a draft re-save must not reset an unchanged entry (its received_at
     // and its reference rate). Existing rows whose content matches an incoming
     // entry are kept as they are; only the rest are deleted / inserted.
@@ -2075,6 +2120,9 @@ router.post('/:id/payment-entries', requirePermission('contracts.edit'), async (
     res.json({ success: true, kept: keptIds.size, inserted: toInsert.length });
   } catch (err) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof ContractCreationContextError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err instanceof FxRateMissingError) {
       return res.status(err.status).json({ error: err.message, code: err.code });
     }
@@ -2168,6 +2216,7 @@ router.post('/:id/installments', requirePermission('contracts.edit'), async (req
         status: contract.status,
       });
     }
+    await assertDraftScheduleKeepsOffer(pgClient, contractId, installments);
     // Confirmed installments are locked: we never delete or re-insert them.
     // We only replace the unconfirmed ones. Re-inserting a payload row whose
     // installment_number matches a surviving confirmed row would otherwise hit
@@ -2205,6 +2254,9 @@ router.post('/:id/installments', requirePermission('contracts.edit'), async (req
     res.json({ success: true });
   } catch (err) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof ContractCreationContextError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err instanceof FxRateMissingError) {
       return res.status(err.status).json({ error: err.message, code: err.code });
     }
