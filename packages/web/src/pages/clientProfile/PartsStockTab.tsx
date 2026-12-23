@@ -65,6 +65,7 @@ function sourceTypeLabel(type: string) {
   switch (type) {
     case 'contract': return 'عقد';
     case 'emergency_maintenance': return 'مهمة طارئة';
+    case 'device_installation': return 'مهمة تركيب';
     default: return type || 'غير محدد';
   }
 }

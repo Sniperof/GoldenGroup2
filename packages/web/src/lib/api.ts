@@ -1817,11 +1817,6 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data ?? {}),
       }),
-    toggleLineItemInstallation: (contractId: number, itemId: number, isInstalled: boolean) =>
-      request<any>(`/contracts/${contractId}/line-items/${itemId}/installation`, {
-        method: 'PUT',
-        body: JSON.stringify({ isInstalled }),
-      }),
     // DEC-CT-01 follow-up: approve / reject the draft → terminal transitions.
     approve: (contractId: number, body?: { closingEmployeeId?: number }) =>
       request<any>(`/contracts/${contractId}/approve`, {

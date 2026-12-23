@@ -1,6 +1,11 @@
 import express from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
+import { requirePermission } from '../middleware/permission.js';
+import { authorize } from '../services/authorizationService.js';
+
+// The same readers as the device page.
+const VIEW_PERMISSIONS = ['installed_devices.view', 'clients.devices.view', 'contracts.view_list'];
 
 const router = express.Router();
 router.use(requireAuth);
@@ -26,9 +31,15 @@ function mapPart(row: any) {
 }
 
 // GET /api/device-parts?deviceId=:id
-router.get('/', async (req, res) => {
-  const { deviceId } = req.query;
-  if (!deviceId) return res.status(400).json({ error: 'deviceId مطلوب' });
+router.get('/', requirePermission(...VIEW_PERMISSIONS), async (req, res) => {
+  const deviceId = Number(req.query.deviceId);
+  if (!Number.isInteger(deviceId) || deviceId <= 0) return res.status(400).json({ error: 'deviceId مطلوب' });
+
+  const { rows: [device] } = await pool.query('SELECT branch_id FROM installed_devices WHERE id = $1', [deviceId]);
+  if (!device) return res.status(404).json({ error: 'الجهاز غير موجود' });
+  if (!VIEW_PERMISSIONS.some(permission => authorize(req.authContext!, { permission, branchId: device.branch_id }).allowed)) {
+    return res.status(403).json({ error: 'غير مسموح' });
+  }
 
   const { rows } = await pool.query(
     `SELECT dip.*, ot.task_type

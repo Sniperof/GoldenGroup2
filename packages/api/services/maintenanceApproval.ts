@@ -53,6 +53,14 @@ export function validateAttempt(d:any){
   return {operational,editableParts,entries,installments,pCost};
 }
 
+/** How much of the handed-over part `p` (emergency_result_parts) later maintenance results in force mounted. */
+export const DELIVERED_PART_USED_SQL = `LEFT JOIN LATERAL (
+   SELECT sum((link->>'quantity')::numeric) qty FROM task_result_effects e
+   JOIN visit_task_results v ON v.id=e.visit_task_result_id AND v.reverted_at IS NULL
+   CROSS JOIN LATERAL jsonb_array_elements(e.payload->'detail'->'links') link
+   WHERE link->>'source'=p.id::text AND e.id=(SELECT max(x.id) FROM task_result_effects x WHERE x.visit_task_result_id=v.id AND x.effect_type=e.effect_type)
+ ) used ON true`;
+
 // Source and consumption are proven by active journal links, including other devices.
 export async function deliveryBalances(db:Pick<PoolClient,'query'>,taskId:number,lock:boolean){
  const {rows}=await db.query(`
@@ -65,12 +73,7 @@ export async function deliveryBalances(db:Pick<PoolClient,'query'>,taskId:number
  JOIN emergency_result_parts p ON p.open_task_id=origin.id
  JOIN spare_parts s ON s.id=p.spare_part_id
  JOIN visit_task_results r ON r.visit_task_id=p.visit_task_id AND r.reverted_at IS NULL
- LEFT JOIN LATERAL (
-   SELECT sum((link->>'quantity')::numeric) qty FROM task_result_effects e
-   JOIN visit_task_results v ON v.id=e.visit_task_result_id AND v.reverted_at IS NULL
-   CROSS JOIN LATERAL jsonb_array_elements(e.payload->'detail'->'links') link
-   WHERE link->>'source'=p.id::text AND e.id=(SELECT max(x.id) FROM task_result_effects x WHERE x.visit_task_result_id=v.id AND x.effect_type=e.effect_type)
- ) used ON true
+ ${DELIVERED_PART_USED_SQL}
  WHERE target.id=$1 AND p.execution_status='delivered_to_customer_stock'
  AND (origin.device_id=d.id OR s.compatible_device_ids @> jsonb_build_array(d.device_model_id))
  AND EXISTS(SELECT 1 FROM task_result_effects e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'detail'->'links') link

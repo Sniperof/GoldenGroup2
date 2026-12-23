@@ -1,131 +1,140 @@
-// Installed parts (accessories + maintenance parts).
-//
-// Two data sources coexist today:
-//   1. contract.lineItems       — the commercial line items (with is_installed toggle).
-//   2. /api/device-parts        — the historical record of parts mounted on the device.
-//
-// This section surfaces (1) for installation actions (we keep the toggle UX
-// from the legacy ContractsTab), and uses (2) for a separate "تاريخ القطع" sub-list.
+// What is mounted on the device and every part event behind it. The only source
+// is the device's own record, written by installation and maintenance results;
+// what the customer bought and has not mounted belongs to the customer's stock.
 
-import { alertDialog } from '../../../lib/dialogs';
-import { useState } from 'react';
-import { Loader2 } from '../../../components/ui/icons';
-import { PartCard } from '../../../components/devices/PartCard';
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import Badge from '../../../components/ui/Badge';
+import Tabs from '../../../components/ui/Tabs';
+import { Wrench } from '../../../components/ui/icons';
+import { currentDeviceParts, partEventDate, sortPartEvents, type DevicePartEvent } from '../../../lib/deviceParts';
 import { SectionShell } from './SectionShell';
-import { api } from '../../../lib/api';
-import { writeErrorMessage } from '../../../lib/uiErrors';
-import Button from '../../../components/ui/Button';
 
-const PART_EVENT_LABELS = new Map([
-  ['installed', 'تركيب قطعة'],
-  ['replaced', 'استبدال قطعة'],
-  ['removed', 'إزالة قطعة'],
-]);
-const PART_SERVICE_LABELS = new Map([
-  ['periodic', 'صيانة دورية'],
-  ['emergency', 'صيانة طارئة'],
-  ['accessory', 'ملحق'],
-]);
+const EVENT_LABELS: Record<string, string> = { installed: 'تركيب', replaced: 'تبديل', removed: 'إزالة' };
+const TYPE_LABELS: Record<string, { label: string; variant: 'info' | 'error' | 'neutral' }> = {
+  periodic: { label: 'دورية', variant: 'info' },
+  emergency: { label: 'طارئة', variant: 'error' },
+  accessory: { label: 'ملحق', variant: 'neutral' },
+};
+type TypeFilter = 'all' | 'periodic' | 'emergency' | 'accessory';
 
-interface Props {
-  contract: any | null;
-  deviceParts: any[];
-  onChanged?: () => void;
+const typeKey = (event: DevicePartEvent) => event.maintenanceType?.toLowerCase() ?? '';
+const partName = (event: DevicePartEvent) => event.partNameSnapshot || (event.sparePartId ? `قطعة #${event.sparePartId}` : 'قطعة بلا اسم');
+
+function fmtDate(event: DevicePartEvent) {
+  const value = partEventDate(event);
+  return value ? new Date(value).toLocaleDateString('ar-SY', { numberingSystem: 'latn' }) : '—';
 }
 
-export function InstalledPartsSection({ contract, deviceParts, onChanged }: Props) {
-  const [updatingId, setUpdatingId] = useState<number | null>(null);
+function TypeBadge({ event }: { event: DevicePartEvent }) {
+  const type = TYPE_LABELS[typeKey(event)];
+  return type ? <Badge size="sm" variant={type.variant}>{type.label}</Badge> : null;
+}
 
-  const lineItems = (contract?.lineItems ?? []).filter((li: any) => li.itemType !== 'device');
-  const installed = lineItems.filter((li: any) => !!li.isInstalled);
-  const pending   = lineItems.filter((li: any) => !li.isInstalled);
+function TaskLink({ event }: { event: DevicePartEvent }) {
+  if (!event.openTaskId) return null;
+  return (
+    <Link to={`/tasks/${event.openTaskId}`} className="shrink-0 text-xs font-bold text-sky-600 hover:underline">
+      المهمة #{event.openTaskId}
+    </Link>
+  );
+}
 
-  async function handleToggle(itemId: number, currentInstalled: boolean) {
-    if (!contract?.id) return;
-    setUpdatingId(itemId);
-    try {
-      await api.contracts.toggleLineItemInstallation(contract.id, itemId, !currentInstalled);
-      onChanged?.();
-    } catch (err) {
-      void alertDialog(writeErrorMessage(err, 'تعذّر تحديث حالة التركيب.'));
-    } finally {
-      setUpdatingId(null);
-    }
-  }
+interface Props {
+  /** null = the record could not be loaded. */
+  deviceParts: DevicePartEvent[] | null;
+}
+
+export function InstalledPartsSection({ deviceParts }: Props) {
+  const [filter, setFilter] = useState<TypeFilter>('all');
+  const events = useMemo(() => sortPartEvents(deviceParts ?? []), [deviceParts]);
+  const current = useMemo(() => currentDeviceParts(events), [events]);
+  const shown = filter === 'all' ? events : events.filter(event => typeKey(event) === filter);
 
   return (
-    <SectionShell
-      id="parts"
-      title="القطع والملحقات"
-      subtitle="حالة تركيب الملحقات وسجل القطع الفنية"
-    >
-      {/* Commercial parts (from contract.lineItems) */}
-      <div className="space-y-4">
-        <div>
-          <h4 className="text-xs font-black text-slate-500 mb-2">بانتظار التركيب ({pending.length})</h4>
-          {pending.length === 0 ? (
-            <p className="text-xs text-slate-400 italic">لا قطع بانتظار التركيب.</p>
-          ) : (
-            <div className="space-y-2">
-              {pending.map((it: any) => (
-                <div key={it.id} className="flex items-center gap-2">
-                  <PartCard item={it} contract={contract} installed={false} />
-                  <Button
-                    size="sm"
-                    onClick={() => handleToggle(it.id, false)}
-                    loading={updatingId === it.id}
-                  >
-                    ✓ تم التركيب
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
+    <SectionShell id="parts" title="القطع والملحقات" subtitle="المركّب على الجهاز وما طرأ عليه">
+      {deviceParts === null ? (
+        <p className="text-sm text-rose-600" role="alert">تعذّر تحميل قطع الجهاز. حدّث الصفحة وحاول مجدداً.</p>
+      ) : events.length === 0 ? (
+        <div className="py-6 text-center">
+          <Wrench className="mx-auto h-6 w-6 text-slate-300" />
+          <p className="mt-2 text-sm font-bold text-slate-600">لا قطع مسجّلة في النظام لهذا الجهاز</p>
+          <p className="mt-1 text-xs text-slate-400">
+            تظهر هنا القطع المركّبة في مهام التركيب والصيانة. قد تكون على الجهاز قطع رُكّبت قبل بدء التسجيل.
+          </p>
         </div>
-
-        <div>
-          <h4 className="text-xs font-black text-slate-500 mb-2">مركّبة ({installed.length})</h4>
-          {installed.length === 0 ? (
-            <p className="text-xs text-slate-400 italic">لا قطع مركّبة بعد.</p>
-          ) : (
-            <div className="space-y-2">
-              {installed.map((it: any) => (
-                <div key={it.id} className="flex items-center gap-2">
-                  <PartCard item={it} contract={contract} installed={true} />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleToggle(it.id, true)}
-                    disabled={updatingId === it.id}
-                  >
-                    تراجع
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Historical device-parts log (separate concern: emergency / replacement events) */}
-        {deviceParts?.length > 0 && (
-          <div className="pt-4 mt-4 border-t border-slate-100">
-            <h4 className="text-xs font-black text-slate-500 mb-2">سجل القطع الفنية ({deviceParts.length})</h4>
-            <ul className="space-y-1.5 text-xs text-slate-600">
-              {deviceParts.map(p => (
-                <li key={p.id} className="flex items-center gap-2">
-                  <span className="font-bold text-slate-700">{p.partNameSnapshot || `#${p.sparePartId}`}</span>
-                  <span className="text-slate-400">•</span>
-                  <span>{PART_SERVICE_LABELS.get(p.maintenanceType?.toLowerCase()) ?? '—'}</span>
-                  <span className="text-slate-400">•</span>
-                  <span>{PART_EVENT_LABELS.get(p.eventType) ?? 'حدث غير محدد'}</span>
-                  <span className="text-slate-400">•</span>
-                  <span>{p.eventDate ? new Date(p.eventDate).toLocaleDateString('ar-SY') : '—'}</span>
-                </li>
-              ))}
-            </ul>
+      ) : (
+        <div className="space-y-6">
+          <div>
+            <h4 className="text-sm font-bold text-slate-700">القطع على الجهاز ({current.length})</h4>
+            <p className="text-xs text-slate-400">بحسب آخر حدث مسجّل لكل قطعة</p>
+            {current.length === 0 ? (
+              <p className="mt-3 text-sm text-slate-500">كل القطع المسجّلة أُزيلت عن الجهاز.</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-slate-100">
+                {current.map(event => (
+                  <li key={event.id} className="flex items-center justify-between gap-3 py-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-800">{partName(event)}</span>
+                        {event.partCodeSnapshot && <bdi className="font-mono text-xs text-slate-400">{event.partCodeSnapshot}</bdi>}
+                        <TypeBadge event={event} />
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500">
+                        آخر حدث: {EVENT_LABELS[event.eventType] ?? 'غير محدد'} بتاريخ {fmtDate(event)}، الكمية {event.quantity ?? 1}
+                      </p>
+                    </div>
+                    <TaskLink event={event} />
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-        )}
-      </div>
+
+          <div className="border-t border-slate-100 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-slate-700">سجل القطع ({shown.length})</h4>
+              <Tabs<TypeFilter>
+                variant="pill"
+                activeKey={filter}
+                onChange={setFilter}
+                tabs={[
+                  { id: 'all', label: 'الكل' },
+                  { id: 'periodic', label: 'دورية' },
+                  { id: 'emergency', label: 'طارئة' },
+                  { id: 'accessory', label: 'ملحق' },
+                ]}
+              />
+            </div>
+            {shown.length === 0 ? (
+              <p className="mt-3 text-sm text-slate-500">لا قطع من هذا النوع في السجل.</p>
+            ) : (
+              <div className="mt-2 divide-y divide-slate-100">
+                {shown.map(event => (
+                  <details key={event.id} className="py-2.5">
+                    <summary className="cursor-pointer text-sm text-slate-700">
+                      <span className="text-xs text-slate-400">{fmtDate(event)}</span>
+                      <span className="mx-2">{EVENT_LABELS[event.eventType] ?? 'حدث غير محدد'}: <strong>{partName(event)}</strong></span>
+                      <TypeBadge event={event} />
+                    </summary>
+                    <div className="mt-2 flex items-start justify-between gap-3 ps-4 text-xs text-slate-500">
+                      <div className="space-y-1">
+                        <p>
+                          الكمية {event.quantity ?? 1}، القيمة{' '}
+                          {Number(event.lineTotal ?? 0).toLocaleString('ar-SY', { numberingSystem: 'latn' })} ل.س
+                        </p>
+                        {event.partCodeSnapshot && <p>الرمز: <bdi className="font-mono">{event.partCodeSnapshot}</bdi></p>}
+                        {event.notes && <p>{event.notes}</p>}
+                      </div>
+                      <TaskLink event={event} />
+                    </div>
+                  </details>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </SectionShell>
   );
 }

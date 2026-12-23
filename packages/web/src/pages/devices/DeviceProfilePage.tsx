@@ -38,6 +38,7 @@ import { PossessionHistorySection } from './sections/PossessionHistorySection';
 import { WarrantiesSection } from './sections/WarrantiesSection';
 import { ServiceAgreementsSection } from './sections/ServiceAgreementsSection';
 import { InstalledPartsSection } from './sections/InstalledPartsSection';
+import type { DevicePartEvent } from '../../lib/deviceParts';
 import { LinkedContractSection } from './sections/LinkedContractSection';
 import { FinancialSection } from './sections/FinancialSection';
 import { TasksSection } from './sections/TasksSection';
@@ -109,7 +110,7 @@ export default function DeviceProfilePage() {
   const [overview, setOverview] = useState<DeviceOverview | null>(null);
   const [contract, setContract] = useState<any | null>(null);
   const [warranties, setWarranties] = useState<any[]>([]);
-  const [parts, setParts] = useState<any[]>([]);
+  const [parts, setParts] = useState<DevicePartEvent[] | null>([]);
   const [possessionLog, setPossessionLog] = useState<DevicePossessionEntry[]>([]);
   const [currentPossession, setCurrentPossession] = useState<DevicePossessionEntry | null>(null);
   const [tasks, setTasks] = useState<any[]>([]);
@@ -134,7 +135,7 @@ export default function DeviceProfilePage() {
 
       setOverview(overviewR.status === 'fulfilled' ? overviewR.value : null);
       setWarranties(warrantiesR.status === 'fulfilled' ? warrantiesR.value : []);
-      setParts(partsR.status === 'fulfilled' ? partsR.value : []);
+      setParts(partsR.status === 'fulfilled' ? partsR.value : null);
       setPossessionLog(possessionR.status === 'fulfilled' ? possessionR.value : []);
       setCurrentPossession(currentR.status === 'fulfilled' ? currentR.value : null);
       setContract(contractR.status === 'fulfilled' ? contractR.value : null);
@@ -285,7 +286,7 @@ export default function DeviceProfilePage() {
           <TasksSection tasks={tasks} deviceId={deviceId} contractId={device.contractId} device={device} onTaskCreated={fetchAll} />
           <ProblemsHistorySection deviceId={deviceId} />
           <TechnicalHealthSection deviceId={deviceId} />
-          <InstalledPartsSection contract={contract} deviceParts={parts} onChanged={fetchAll} />
+          <InstalledPartsSection deviceParts={parts} />
         </>
       )}
 
