@@ -35,6 +35,7 @@ import {
   detectCandidateDuplicate,
 } from '../services/candidateDuplicateDetection.js';
 import { recomputeReferralSheetStats } from '../services/referralSheetStats.js';
+import { assertReferralSheetHasRoom } from '../services/referralSheetCapacity.js';
 import { assertGeoUnitInScope } from '../services/geoScopeService.js';
 import { resolveBranchForServiceGeoUnit } from '../services/serviceRequests/branchResolutionService.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal, type BranchViewGranted } from '../services/branchViewService.js';
@@ -1391,6 +1392,9 @@ router.post('/', requirePermission('candidates.create'), async (req, res) => {
 
     await db.query('BEGIN');
 
+    // A visit sheet's target count is a hard ceiling; checked under a lock on the sheet.
+    if (hasRequestedSheet) await assertReferralSheetHasRoom(db, requestedSheetId);
+
     // BR-2: the server owns duplicate detection. Anything the client sent in
     // duplicateFlag/duplicateType/duplicateReferenceId is ignored — it used to
     // be computed in the browser against whatever slice of the clients table it
@@ -1923,6 +1927,10 @@ router.put('/:id', requirePermission('candidates.edit'), async (req, res) => {
       Number(candidateId),
     );
     const previousSheetId = lockedCandidateRows[0].referralSheetId ?? null;
+    // Moving a name into a sheet counts as adding to it: same ceiling.
+    if (c.referralSheetId && String(c.referralSheetId) !== String(previousSheetId ?? '')) {
+      await assertReferralSheetHasRoom(db, Number(c.referralSheetId));
+    }
 
     await db.query(
       `UPDATE candidates SET first_name=$1, last_name=$2, nickname=$3, mobile=$4,

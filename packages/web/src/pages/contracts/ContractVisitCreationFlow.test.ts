@@ -9,8 +9,11 @@ const apiSource = readFileSync(new URL('../../lib/api.ts', import.meta.url), 'ut
 test('visit details gate the add-contract action through the server creation context', () => {
   assert.match(visitDetail, /api\.contracts\.getCreationContextForVisit\(visitId\)/);
   // DEF-050: the visit may hold several device demos; each opens its own contract.
-  assert.match(visitDetail, /setContractDemoTaskIds\(creationContext\.taskIds\)/);
-  assert.match(visitDetail, /contractDemoTaskIds\.includes\(Number\(task\.id\)\) && \(/);
+  assert.match(visitDetail, /\.then\(readContractDemoTasks, readContractContextRefusal\)/);
+  assert.match(visitDetail, /\? context\.contractDemoTaskIds/);
+  assert.match(visitDetail, /setContractDemoTaskIds\(demoTaskIds\)/);
+  assert.match(visitDetail, /const canCreateContract = contractDemoTaskIds\.includes\(Number\(task\.id\)\);/);
+  assert.match(visitDetail, /\{canCreateContract && \(/);
   assert.match(visitDetail, /navigate\(`\/contracts\/new\?visitId=\$\{visit\.id\}&visitTaskId=\$\{task\.id\}`\)/);
 });
 

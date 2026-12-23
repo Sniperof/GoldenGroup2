@@ -42,6 +42,7 @@ import {
 } from '../services/customerOwnership.js';
 import { createInstantVisit, getInstantVisitOptions, BookingError } from '../services/visitBooking.js';
 import { refreshVisitType } from '../services/visitClassification.js';
+import { ReferralSheetCapacityError, setVisitSheetTarget } from '../services/referralSheetCapacity.js';
 import { getOpenTaskLinkageIssue } from '../services/openTaskLinkagePolicy.js';
 import { loadVisitMaintenanceFinance } from '../services/visitMaintenanceFinance.js';
 import { attachReceivableUsdDues, getRateOn, getVisitCollectionDay } from '../services/fxRates.js';
@@ -1883,6 +1884,7 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
                 ttc.arabic_label, ttc.location_basis,
                 vtr.id AS result_id, vtr.final_decision, vtr.reason_code,
                 vtr.closing_notes, vtr.closed_at,
+                result_reason.value AS reason_label,
                 ot.reason,
                 gift_info.gift_name,
                 gift_info.approved_quantity,
@@ -1909,6 +1911,8 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
          FROM visit_tasks vt
          LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
+         -- reason_code holds a system_lists id for list-driven reasons, a fixed code otherwise.
+         LEFT JOIN system_lists result_reason ON result_reason.id::text = vtr.reason_code
          LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
          LEFT JOIN LATERAL (
            SELECT
@@ -1932,7 +1936,13 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
          ORDER BY vt.sequence_no`,
         [visitId, Array.from(HIDDEN_OPERATIONAL_TASK_TYPES)],
       ),
-      pool.query('SELECT * FROM visit_geo_logs WHERE visit_id = $1', [visitId]),
+      pool.query(
+        `SELECT vgl.*, missing.value AS location_missing_reason_label
+           FROM visit_geo_logs vgl
+           LEFT JOIN system_lists missing ON missing.id::text = vgl.location_missing_reason::text
+          WHERE vgl.visit_id = $1`,
+        [visitId],
+      ),
       pool.query('SELECT * FROM visit_sources WHERE visit_id = $1', [visitId]),
       // Station (VDP §3): geo unit of the contract-based task if any, else the
       // client's neighborhood — returned with its full ancestor hierarchy.
@@ -3163,7 +3173,9 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
 
 /**
  * PATCH /api/field-visits/:id/referral-sheet/target  (DEC-007 D41)
- * Updates target_candidates on the visit's referral_sheet.
+ * Updates target_candidates on the visit's referral_sheet. The count is the
+ * ceiling for the sheet's names, so it is open only while the visit is
+ * in progress or ended (D46), and is fixed from the first name entered.
  */
 router.patch('/:id/referral-sheet/target', requirePermission('field_visits.edit'), async (req, res) => {
   try {
@@ -3173,18 +3185,33 @@ router.patch('/:id/referral-sheet/target', requirePermission('field_visits.edit'
     if (!Number.isFinite(targetCandidates) || targetCandidates < 0) {
       return res.status(400).json({ error: 'targetCandidates يجب أن يكون رقماً ≥ 0' });
     }
-    const { rows } = await pool.query(
-      `UPDATE referral_sheets
-          SET target_candidates = $1
-        WHERE field_visit_id = $2
-        RETURNING id, target_candidates AS "targetCandidates"`,
-      [Math.floor(targetCandidates), visitId],
+    const { rows: visitRows } = await pool.query(
+      'SELECT branch_id, status FROM field_visits WHERE id = $1 LIMIT 1',
+      [visitId],
     );
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'لا توجد لائحة لهذه الزيارة' });
+    if (visitRows.length === 0) return res.status(404).json({ error: 'الزيارة غير موجودة' });
+    if (!canEditFieldVisit(getAuthContext(req), visitRows[0].branch_id).allowed) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
-    return res.json(rows[0]);
+    if (visitRows[0].status !== 'in_progress' && visitRows[0].status !== 'ended') {
+      return res.status(409).json({
+        error: `تعديل عدد الأسماء مسموح فقط خلال الزيارة أو بعد إنهائها وقبل اكتمالها (الحالة الحالية: «${visitStatusLabel(visitRows[0].status)}»)`,
+      });
+    }
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const sheet = await setVisitSheetTarget(db, visitId, Math.floor(targetCandidates));
+      await db.query('COMMIT');
+      return res.json(sheet);
+    } catch (err) {
+      await db.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      db.release();
+    }
   } catch (err: any) {
+    if (err instanceof ReferralSheetCapacityError) return res.status(err.status).json({ error: err.message, code: err.code });
     console.error('[field-visits] PATCH /:id/referral-sheet/target error:', err);
     res.status(500).json({ error: err?.message ?? 'فشل التحديث' });
   }
