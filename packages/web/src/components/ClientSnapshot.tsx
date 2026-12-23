@@ -175,7 +175,7 @@ export default function ClientSnapshot({ data }: { data: ClientSnapshotData }) {
         {!!data.referrers?.length && <table className="w-full table-fixed text-start text-xs">
           <thead className="bg-slate-50"><tr>{['اسم الوسيط','النوع','مصدر الوسيط'].map(title => <th className="p-2 text-start" key={title}>{title}</th>)}</tr></thead>
           <tbody>{data.referrers.map((r,i) => <tr key={i} className="border-t border-slate-100">
-            <td className="p-2 font-bold">{r.name || NA}</td><td className="p-2">{REFERRER_TYPE_LABELS[r.type ?? ""] || r.type || NA}</td><td className="p-2">{CHANNEL_LABELS[r.source ?? ""] || r.source || NA}</td>
+            <td className="p-2 font-bold">{r.name || NA}</td><td className="p-2">{REFERRER_TYPE_LABELS[r.type ?? ""] || (r.type ? 'وسيط غير محدد' : NA)}</td><td className="p-2">{CHANNEL_LABELS[r.source ?? ""] || (r.source ? 'مصدر غير محدد' : NA)}</td>
           </tr>)}</tbody>
         </table>}
       </div>

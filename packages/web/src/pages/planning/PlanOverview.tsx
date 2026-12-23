@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { teamDisplayName } from '../../lib/planningLabels';
 import { motion } from 'framer-motion';
 import {
   Activity,
@@ -214,7 +215,7 @@ export default function PlanOverview() {
         key: team.key,
         type: emergency ? 'solo' : 'team',
         typeName: team.teamTypeName || type?.name || (emergency ? 'فريق طوارئ' : 'فريق قياسي'),
-        label: team.teamLabel || team.key,
+        label: teamDisplayName(team.leadName === null ? null : team.teamLabel),
         crew: buildCrew(team, type, id => employeeById.get(id)),
         assignment: routeAssignments[`${date}_${team.key}`] || null,
       }];

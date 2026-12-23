@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { api, type MetricResponse } from '../../lib/api';
+import { readErrorMessage } from '../../lib/uiErrors';
 import KpiCard from './KpiCard';
 import type { ScopeState, WidgetDef } from './widgetRegistry';
 
@@ -37,7 +38,7 @@ export default function MetricWidget({ def, scope }: Props) {
           : await api.reports.metric(def.key, params);
         setData(res);
       } catch (err: any) {
-        setError(err?.message?.includes('403') ? 'غير مصرّح' : 'تعذّر التحميل');
+        setError(readErrorMessage(err, 'تعذّر تحميل المؤشر.'));
       } finally {
         setLoading(false);
         setRefreshing(false);

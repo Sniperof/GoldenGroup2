@@ -8,13 +8,21 @@ import type { ResultRevertTarget } from './resultRevertChannel.js';
 type Db=Pick<PoolClient,'query'>;
 export class MaintenanceReversalError extends Error {
   constructor(message:string, private readonly refs:MaintenanceBlocker[] = []){super(message)}
-  async publicMessage(db:Db,context:AuthContext){
-    let message=this.message;
-    for(const ref of this.refs){
-      const label=await visibleMaintenanceReference(db,context,ref);
-      if(label)message+=' · '+({visit:'زيارة',task:'مهمة',part:'تركيب',installment:'قسط',result:'نتيجة'})[ref.kind]+label;
+  async publicResponse(db: Db, context: AuthContext) {
+    const references: Array<MaintenanceBlocker & { taskType?: string }> = [];
+    let error = this.message;
+    for (const ref of this.refs) {
+      const label = await visibleMaintenanceReference(db, context, ref);
+      if (!label) continue;
+      error += ' · ' + ({ visit: 'زيارة', task: 'مهمة', part: 'تركيب', installment: 'قسط', result: 'نتيجة' })[ref.kind] + label;
+      if (ref.kind === 'task') {
+        const { rows: [task] } = await db.query('SELECT task_type FROM open_tasks WHERE id = $1', [ref.id]);
+        references.push({ ...ref, taskType: task?.task_type });
+      } else {
+        references.push(ref);
+      }
     }
-    return message;
+    return { error, message: this.message, references };
   }
   status=409;
   name='MaintenanceReversalError';

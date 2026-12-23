@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
+import { publicErrorText, readErrorMessage, writeErrorMessage } from '../lib/uiErrors';
 import { api, type ReportCatalogGroup, type ReportCatalogItem, type ReportFilterOptions, type TabularReportResponse, type TabularReportRunResponse } from '../lib/api';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
 import { GeoCascadeFields, useGeoCascade } from '../components/filters/GeoCascadeFilter';
@@ -428,6 +429,7 @@ export default function Reports() {
   const [filterOptions, setFilterOptions] = useState<ReportFilterOptions>(EMPTY_FILTER_OPTIONS);
   const [branches, setBranches] = useState<Array<{ id: number; name: string }>>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportedAt, setExportedAt] = useState<string | null>(null);
@@ -459,7 +461,7 @@ export default function Reports() {
       if (!active) return;
       setGroups(response.groups);
       setSelectedKey(response.groups[0]?.reports[0]?.key ?? null);
-    }).catch(error => toast.error(error instanceof Error ? error.message : 'فشل تحميل كتالوج التقارير'))
+    }).catch(error => { if (active) setCatalogError(readErrorMessage(error, 'تعذّر تحميل قائمة التقارير.')); })
       .finally(() => active && setCatalogLoading(false));
     api.branches.list().then(rows => active && setBranches(rows)).catch(() => undefined);
     return () => { active = false; };
@@ -492,7 +494,7 @@ export default function Reports() {
     })
       .then(response => active && setFilterOptions(normalizeReportFilterOptions(response)))
       .catch(error => {
-        if (active) toast.error(error instanceof Error ? error.message : 'فشل تحميل خيارات فلاتر التقرير');
+        if (active) toast.error(readErrorMessage(error, 'تعذّر تحميل خيارات التقرير.'));
       });
     return () => { active = false; };
   }, [selectedKey, selectedReport, effectiveBranchId, fromDate, toDate]);
@@ -509,7 +511,7 @@ export default function Reports() {
     setReportLoading(true);
     api.reports.tabularRun(data.runId, { page, limit: REPORT_PAGE_SIZE })
       .then(response => { if (active && response.status === 'completed') setData(response); })
-      .catch(error => active && toast.error(error instanceof Error ? error.message : 'فشل تحميل صفحة التقرير'))
+      .catch(error => active && toast.error(readErrorMessage(error, 'تعذّر تحميل صفحة التقرير.')))
       .finally(() => active && setReportLoading(false));
     return () => { active = false; };
   }, [page, data?.runId, data?.pagination.page, snapshotDirty]);
@@ -524,16 +526,16 @@ export default function Reports() {
           setRunState(response);
           if (response.status === 'completed') {
             setData(response); setPage(1); setReportLoading(false);
-            toast.success('اكتمل توليد لقطة التقرير');
+            toast.success('اكتمل توليد التقرير');
           } else if (response.status === 'failed') {
             setReportLoading(false);
-            toast.error(response.error || 'فشل توليد التقرير');
+            toast.error(publicErrorText(response.error) ?? 'تعذّر توليد التقرير.');
           }
         })
         .catch(error => {
           if (!active) return;
           setReportLoading(false);
-          toast.error(error instanceof Error ? error.message : 'تعذر متابعة حالة التقرير');
+          toast.error(readErrorMessage(error, 'تعذّر متابعة حالة التقرير.'));
         });
     }, 1_500);
     return () => { active = false; window.clearTimeout(timer); };
@@ -693,7 +695,7 @@ export default function Reports() {
         ])),
       });
       setRunState(response); setData(null); setGeneratedFilterFingerprint(filterFingerprint); setPage(1); toast.success('تمت إضافة التقرير إلى قائمة التوليد');
-    } catch (error) { setReportLoading(false); toast.error(error instanceof Error ? error.message : 'فشل بدء توليد التقرير'); }
+    } catch (error) { setReportLoading(false); toast.error(writeErrorMessage(error, 'تعذّر بدء توليد التقرير.')); }
   }
 
   async function exportReport() {
@@ -705,11 +707,12 @@ export default function Reports() {
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = result.filename;
       document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
       setExportedAt(result.exportedAt); toast.success('تم تصدير نفس لقطة التقرير إلى Excel');
-    } catch (error) { toast.error(error instanceof Error ? error.message : 'فشل تصدير التقرير'); }
+    } catch (error) { toast.error(readErrorMessage(error, 'تعذّر تصدير التقرير.')); }
     finally { setExporting(false); }
   }
 
   if (catalogLoading) return <div className="min-h-[60vh] flex items-center justify-center text-slate-500"><Loader2 className="w-6 h-6 animate-spin ml-2" /> جاري تحميل التقارير…</div>;
+  if (catalogError) return <div role="alert" className="max-w-3xl mx-auto mt-16 rounded-2xl border bg-white p-10 text-center">{catalogError}</div>;
   if (groups.length === 0) return <div className="max-w-3xl mx-auto mt-16 rounded-2xl border bg-white p-10 text-center"><ShieldCheck className="w-12 h-12 mx-auto text-slate-300 mb-4" /><h1 className="text-xl font-bold">لا توجد تقارير متاحة لحسابك</h1></div>;
 
   const columns = data?.report.columns ?? selectedReport?.columns ?? [];

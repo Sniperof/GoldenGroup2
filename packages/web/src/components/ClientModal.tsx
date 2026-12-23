@@ -760,9 +760,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
         }
 
         if (primaryDup) {
-            void alertDialog(primaryDup.restricted
-                ? `الرقم الأساسي (${primaryNumber}) مسجَّل مسبقاً لدى زبون خارج نطاق صلاحيتك. يجب اختيار رقم أساسي فريد.`
-                : `الرقم الأساسي (${primaryNumber}) مكرر عند الزبون: ${primaryDup.name} (كرقم ${primaryDup.contactPrimary ? 'أساسي' : 'ثانوي'}). يجب اختيار رقم أساسي فريد.`);
+            void alertDialog('الرقم الأساسي مسجّل مسبقاً. اختر رقماً أساسياً آخر لحفظ البيانات.');
             return;
         }
 
@@ -922,7 +920,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                             onClick={handleSave}
                             disabled={Boolean(primaryDup) || isSaving}
                             aria-busy={isSaving}
-                            title={primaryDup ? `الرقم الأساسي مكرر عند: ${primaryDup.name}` : undefined}
+                            title={primaryDup ? 'الرقم الأساسي مسجّل مسبقاً' : undefined}
                             className="px-5 py-2 rounded-lg text-white bg-sky-600 hover:bg-sky-500 shadow-lg shadow-sky-500/20 font-bold transition-all flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
                         >
                             <Save className="w-4 h-4" />
@@ -1081,7 +1079,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                                                     )}
 
                                                     <p className="text-xs text-slate-400">
-                                                        القائمة تعرض فقط الأدوار المصرح لها بالإسناد (clients.can_be_assigned).
+                                                        تضم القائمة الموظفين المؤهلين لإسناد الزبائن إليهم.
                                                     </p>
                                                 </div>
                                             )}
@@ -1146,12 +1144,6 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                                             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
                                             <div>
                                                 <span className="font-bold">الرقم الأساسي مكرر!</span>{' '}
-                                                {primaryDup.restricted ? (
-                                                    <>مسجَّل مسبقاً لدى زبون خارج نطاق صلاحيتك.</>
-                                                ) : (
-                                                    <>موجود عند الزبون: <strong>{primaryDup.name}</strong> كرقم{' '}
-                                                    {primaryDup.contactPrimary ? 'أساسي' : 'ثانوي'}.</>
-                                                )}
                                                 يجب تغيير الرقم الأساسي لحفظ البيانات.
                                             </div>
                                         </div>
@@ -1282,7 +1274,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                                                             : 'bg-amber-100 text-amber-700 border-amber-200'
                                                     }`}>
                                                         <AlertCircle className="w-3 h-3 shrink-0" />
-                                                        مكرر عند: {dup.name} (#{dup.id}) — رقم {dup.contactPrimary ? 'أساسي' : 'ثانوي'}
+                                                        الرقم مسجّل مسبقاً
                                                     </div>
                                                 )}
 

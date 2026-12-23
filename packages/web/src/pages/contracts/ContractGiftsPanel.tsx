@@ -454,7 +454,7 @@ export default function ContractGiftsPanel({ contract }: { contract: any }) {
           </div>
         )}
         <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-6 text-slate-600">
-          يُحفظ الوعد في <span dir="ltr" className="font-mono">gift_records</span> بحالة "وعد"، ويظهر مباشرة في تبويب المستفيد وصفحة إدارة الهدايا.
+          يظهر الوعد في تبويب المستفيد وصفحة إدارة الهدايا.
         </div>
       </Modal>
     </section>

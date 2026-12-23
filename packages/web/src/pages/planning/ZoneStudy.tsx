@@ -176,7 +176,7 @@ export default function ZoneStudy() {
 
                     {isFrozen ? (
                         <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700 border border-amber-200">
-                            <Lock className="w-3.5 h-3.5" /> snapshot مجمَّد ليوم سابق
+                            <Lock className="w-3.5 h-3.5" /> عرض محفوظ من يوم سابق
                         </span>
                     ) : (
                         <button
@@ -243,7 +243,7 @@ export default function ZoneStudy() {
                         <Loader2 className="w-6 h-6 animate-spin" />
                     </div>
                 ) : !snapshot ? (
-                    <div className="py-16 text-center text-slate-400 text-sm">لا snapshot محفوظ لهذا التاريخ.</div>
+                    <div className="py-16 text-center text-slate-400 text-sm">لا يوجد عرض محفوظ لهذا التاريخ.</div>
                 ) : zones.length === 0 ? (
                     <div className="py-16 text-center text-slate-400 text-sm">
                         {mode === 'auto'

@@ -338,7 +338,7 @@ export default function ManualSearchModal({
                                             <div className="flex items-center gap-2">
                                                 <span className="font-mono">{matchResult.client.phone}</span>
                                                 <span>•</span>
-                                                <span>ID: #{matchResult.client.id}</span>
+                                                <span>رقم الزبون {matchResult.client.id}</span>
                                             </div>
                                             <div>الفرع: {matchResult.client.branchName || '--'}</div>
                                             <div>المسند إليه: {matchResult.client.assignedUserName || '--'}</div>

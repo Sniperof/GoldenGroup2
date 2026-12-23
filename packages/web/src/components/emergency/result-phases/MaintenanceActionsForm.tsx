@@ -588,7 +588,7 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
         <h3 className="font-bold text-slate-800 text-base">توصيات وقطع الصيانة</h3>
         {(initialData || savedParts.length > 0) && (
           <Badge variant="success" size="sm">
-            {savedParts.length > 0 ? `${savedParts.length} قطعة محفوظة` : 'محفوظة ✓'}
+            {readOnly ? 'القطع والتوصيات المعتمدة' : 'تم حفظ القطع والتوصيات ضمن المسودة'}
           </Badge>
         )}
       </div>

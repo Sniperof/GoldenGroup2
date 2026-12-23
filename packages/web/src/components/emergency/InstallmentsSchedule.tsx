@@ -267,7 +267,11 @@ export default function InstallmentsSchedule({
         </div>
       )}
       {!disabled && rows.length > 0 && (
-        <p className="text-xs text-slate-600">لن تُنشأ الاستحقاقات قبل اعتماد نتيجة الصيانة.</p>
+        <p className="text-xs text-slate-600">
+          {draftConfirmed
+            ? 'تم تأكيد جدول الأقساط ضمن المسودة. لم تُنشأ الاستحقاقات بعد'
+            : 'تُنشأ الاستحقاقات عند اعتماد نتيجة الصيانة.'}
+        </p>
       )}
     </div>
   );

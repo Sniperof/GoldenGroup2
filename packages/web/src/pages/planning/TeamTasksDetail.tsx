@@ -3,14 +3,16 @@ import { useState, useMemo, useEffect } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-    ArrowRight, Users, User, Phone, MapPin, Clock, Calendar,
+    ArrowRight, Users, Phone, MapPin, Clock, Calendar,
     AlertTriangle, DollarSign, PhoneCall, RefreshCw, RotateCcw,
     CheckCircle2, XCircle, Shuffle, Ban, Filter,
     Route as RouteIcon, Zap, PhoneMissed, Loader2, Minus,
     Layers, Building2, Megaphone, Wrench
 } from '../../components/ui/icons';
 import { api } from '../../lib/api';
-import { OPEN_TASK_FAMILY_LABELS } from '@golden-crm/shared';
+import { isLockedTeam, OPEN_TASK_FAMILY_LABELS, type DaySchedule } from '@golden-crm/shared';
+import { useBranchContextStore } from '../../hooks/useBranchContextStore';
+import { teamDisplayName } from '../../lib/planningLabels';
 import Button from '../../components/ui/Button';
 
 /* ------------------------------------------------------------------ */
@@ -54,12 +56,6 @@ const teleStatusConfig: Record<TeleStatus, { label: string; icon: any; color: st
 /*  Mock Data                                                           */
 /* ------------------------------------------------------------------ */
 
-const teamNames: Record<string, { name: string; supervisor: string; technician: string }> = {
-    'team_0': { name: 'فريق ليلى أحمد', supervisor: 'ليلى أحمد', technician: 'أحمد علي' },
-    'team_1': { name: 'فريق عمر حسن', supervisor: 'عمر حسن', technician: 'محمد جاسم' },
-    'solo_0': { name: 'طوارئ: فاطمة نور', supervisor: '—', technician: 'فاطمة نور' },
-};
-
 const mockTeamTasks: TeamTask[] = [
     { id: 1, customerName: 'خالد السامرائي', mobile: '07701234567', taskType: 'emergency', taskDescription: 'عطل مضخة الماء', source: 'route', sourceLabel: 'مسار: المنصور', visitTime: '10:00', teleStatus: 'booked', priority: 'high' },
     { id: 2, customerName: 'نور الدين', mobile: '07709876543', taskType: 'periodic', taskDescription: 'صيانة دورية - تبديل فلاتر', source: 'route', sourceLabel: 'مسار: المنصور', visitTime: '11:30', teleStatus: 'booked', priority: 'medium' },
@@ -84,24 +80,35 @@ export default function TeamTasksDetail() {
     const [workScope, setWorkScope] = useState<any>(null);
     const [workScopeLoading, setWorkScopeLoading] = useState(false);
 
-    const teamInfo = teamNames[teamKey || 'team_0'] || teamNames['team_0'];
+    const branchId = useBranchContextStore(state => state.branchId);
+    const [daySchedule, setDaySchedule] = useState<{ key: string; data: DaySchedule } | null>(null);
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const planningDate = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+    const date = searchParams.get('date') || planningDate;
+    const scheduleKey = JSON.stringify([date, branchId]);
+    const schedule = daySchedule?.key === scheduleKey ? daySchedule.data : null;
+    const scheduledTeam = schedule?.teams.find(team => team.key === teamKey);
+    const team = scheduledTeam && !isLockedTeam(scheduledTeam) ? scheduledTeam : null;
+    const teamType = schedule?.teamTypes?.find(type => type.key === team?.teamType);
+
+    useEffect(() => {
+        let active = true;
+        api.schedules.get(date)
+            .then(data => { if (active) setDaySchedule({ key: scheduleKey, data }); })
+            .catch(() => { if (active) setDaySchedule(null); });
+        return () => { active = false; };
+    }, [date, scheduleKey]);
 
     // Load real work scope data alongside mock tasks
     useEffect(() => {
         if (!teamKey) return;
-        // Local calendar date (NOT UTC) — toISOString() is a day behind before the UTC offset.
-        const planningDate = (() => {
-          const d = new Date();
-          d.setDate(d.getDate() + 1);
-          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        })();
-        const date = searchParams.get('date') || planningDate;
         setWorkScopeLoading(true);
         api.workScopes.get(date, teamKey)
             .then(scope => setWorkScope(scope))
             .catch(() => setWorkScope(null))
             .finally(() => setWorkScopeLoading(false));
-    }, [teamKey, searchParams]);
+    }, [teamKey, date, branchId]);
 
     // Filter
     const filteredTasks = useMemo(() => {
@@ -150,12 +157,18 @@ export default function TeamTasksDetail() {
                         <Users className="w-5 h-5 text-white" />
                     </div>
                     <div className="flex-1">
-                        <h1 className="text-2xl font-bold text-slate-800">مهام {teamInfo.name}</h1>
-                        <div className="flex items-center gap-3 mt-0.5 text-xs text-slate-400">
-                            <span className="flex items-center gap-1"><User className="w-3 h-3" /> مشرف: <strong className="text-slate-600">{teamInfo.supervisor}</strong></span>
-                            <span className="text-slate-300">|</span>
-                            <span className="flex items-center gap-1"><User className="w-3 h-3" /> فني: <strong className="text-slate-600">{teamInfo.technician}</strong></span>
-                        </div>
+                        <h1 className="text-2xl font-bold text-slate-800">مهام الفريق</h1>
+                        <p className="text-sm font-bold text-slate-600">{teamDisplayName(team?.leadName === null ? null : team?.teamLabel)}</p>
+                        {team && teamType?.slots.map(slot => {
+                            const names = (team.members[slot.slotKey] ?? [])
+                                .map(id => schedule?.memberNames?.[String(id)])
+                                .filter(Boolean);
+                            return names.length > 0 && (
+                                <p key={slot.slotKey} className="mt-0.5 text-xs text-slate-500">
+                                    {slot.label} · {names.join('، ')}
+                                </p>
+                            );
+                        })}
                     </div>
 
                     {/* Stats Badges */}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CalendarClock, CircleCheck, CircleX, CreditCard, Loader2, Lock, Wallet } from '../../components/ui/icons';
 import { api, type ResultReasonInput } from '../../lib/api';
+import { readErrorMessage, writeErrorMessage } from '../../lib/uiErrors';
 import { createUiId } from '../../lib/uiId';
 import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
@@ -233,7 +234,7 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
         }
       } catch (error) {
         if (office) {
-          setError(error instanceof Error ? error.message : 'تعذر التحقق من مستحق القسط');
+          setError(readErrorMessage(error, 'تعذّر التحقق من المبلغ المستحق. حدّث بيانات القسط قبل تسجيل الدفعة'));
           return;
         }
       }
@@ -305,12 +306,16 @@ export default function InstallmentCollectionResultModal(props: CollectionModalP
       } else {
         await api.fieldVisits.recordTaskResult(visitId, taskId, body);
       }
-      onSaved();
-    } catch (e: any) {
-      setError(e?.message ?? 'فشل تسجيل نتيجة تسديد الذمة');
+    } catch (error) {
+      const uncertain = isPayment
+        ? 'تعذّر التأكد من تسجيل الدفعة. راجع سجل الدفعات قبل إعادة المحاولة'
+        : 'تعذّر التأكد من حفظ نتيجة التحصيل. راجع حالة المهمة قبل إعادة المحاولة.';
+      setError(writeErrorMessage(error, 'تعذّر تسجيل نتيجة التحصيل.', uncertain));
+      return;
     } finally {
       setSaving(false);
     }
+    onSaved();
   }
 
   return (

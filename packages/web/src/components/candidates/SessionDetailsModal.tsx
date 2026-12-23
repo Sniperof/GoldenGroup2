@@ -213,7 +213,7 @@ export default function ReferralSheetDetailsModal({ isOpen, onClose, sheetId }: 
                     <DataTable wrapperClassName="rounded-xl border border-slate-200">
                         <DataTable.Head className="sticky top-0 z-10 shadow-sm">
                             <DataTable.Row>
-                                <DataTable.Th className="w-16">ID</DataTable.Th>
+                                <DataTable.Th className="w-16">رقم الاسم</DataTable.Th>
                                 <DataTable.Th>الاسم المقترح</DataTable.Th>
                                 <DataTable.Th>أرقام التواصل</DataTable.Th>
                                 <DataTable.Th>العنوان</DataTable.Th>

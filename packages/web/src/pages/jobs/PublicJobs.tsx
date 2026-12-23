@@ -819,7 +819,7 @@ export default function PublicJobs() {
                                   setR('fullName', '');
                                 }}
                                 className={inputCls(!!fieldErrors.referrer_employeeId)}
-                                placeholder="Emp-ID"
+                                placeholder="رقم الموظف"
                               />
                               <Button type="button" onClick={handleEmployeeLookup}>جلب</Button>
                             </div>

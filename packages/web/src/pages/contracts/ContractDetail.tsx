@@ -1,4 +1,5 @@
 import ContextClientCard from '../../components/ContextClientCard';
+import { paymentMethodLabel, saleSubtypeLabel } from '../../lib/paymentLabels';
 import InstallmentBuyerIdentity, { SETTLE_LEGAL_FIELDS, seedSettleLegal } from './InstallmentBuyerIdentity';
 import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState } from 'react';
@@ -66,11 +67,6 @@ const OLD_DEVICE_CONDITION_LABELS: Record<string, string> = {
 const SALE_SOURCE_LABELS: Record<string, string> = {
   device_demo_task: 'مهمة عرض جهاز', app: 'التطبيق', social_media: 'وسائل التواصل الاجتماعي',
 };
-const METHOD_LABELS: Record<string, string> = {
-  cash: 'نقد', sham_cash: 'شام كاش', syriatel_cash: 'سيرياتيل كاش',
-  mtn_cash: 'MTN كاش', alharam: 'الهرم', bank_transfer: 'حوالة بنكية',
-  barter: 'مقايضة', usd_cash: 'دولار نقدي',
-};
 const AVATAR_BG: Record<string, string> = {
   Complete: 'bg-emerald-100 border-emerald-200',
   Partial:  'bg-amber-100 border-amber-200',
@@ -122,15 +118,6 @@ function settleLegalIssuesOf(values: Record<string, string>): Record<string, str
     }
   }
   return issues;
-}
-
-function saleSubtypeLabel(subtype: string) {
-  const map: Record<string, string> = {
-    definitive: 'عقد قطعي',
-    temporary: 'عقد مؤقت',
-    free: 'عقد مجاني',
-  };
-  return labelOf(map, subtype);
 }
 
 // ── UI Components ─────────────────────────────────────────────────────────────
@@ -1083,7 +1070,7 @@ export default function ContractDetail() {
             <CardTitle>💰 الملخص المالي</CardTitle>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4 text-sm">
-              {data.saleType && <LabelVal label="نوع البيع" value={labelOf(SALE_TYPE_LABELS, data.saleType)} />}
+              {data.saleType && <LabelVal label="نوع البيع" value={SALE_TYPE_LABELS[data.saleType] ?? 'نوع بيع غير محدد'} />}
               {data.saleType === 'tradein' && data.oldContractNumber && (
                 <LabelVal label="رقم العقد القديم" value={data.oldContractNumber} mono />
               )}
@@ -1314,7 +1301,7 @@ export default function ContractDetail() {
                     <span className="font-mono text-xs text-slate-400">{i + 1}</span>
                     <span className="font-mono text-xs text-slate-600">{fmtDateTime(e.receivedAt)}</span>
                     <span className={`text-xs font-bold ${isRefund ? 'text-red-600' : 'text-slate-600'}`}>{kind}</span>
-                    <span className="text-slate-700">{labelOf(METHOD_LABELS, e.method)}</span>
+                    <span className="text-slate-700">{paymentMethodLabel(e.method)}</span>
                     <span className="font-mono text-slate-700">
                       {e.method === 'barter'
                         ? <span className="text-purple-600 text-xs">{e.barterName}</span>
@@ -1472,7 +1459,7 @@ export default function ContractDetail() {
                         {isEmergency ? '⚡' : '🔧'}
                       </div>
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-slate-700 truncate">{t.taskLabel ?? t.taskType}</p>
+                        <p className="text-sm font-medium text-slate-700 truncate">{t.taskLabel?.trim() || 'نوع مهمة غير محدد'}</p>
                         {t.dueDate && <p className="text-xs text-slate-400 font-mono">{fmtDate(t.dueDate)}</p>}
                       </div>
                     </div>

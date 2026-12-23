@@ -7,6 +7,7 @@ import type { BranchCatalogItem, UserBranchAssignment } from '@golden-crm/shared
 import { trpc } from '../../lib/trpc';
 import type { RoleUser as TrpcRoleUser } from '../../lib/trpc-contract';
 import { usePermissions } from '../../hooks/usePermissions';
+import { readErrorMessage, writeErrorMessage } from '../../lib/uiErrors';
 import {
   ShieldCheck, Plus, Edit2, Trash2, Users, Key,
   ToggleLeft, ToggleRight, Save, Loader2, AlertTriangle,
@@ -41,7 +42,7 @@ function RoleModal({ role, onClose }: { role?: Role | null; onClose: () => void 
       if (isEdit) await updateRole(role!.id, { displayName, description, teamSlotType });
       else await createRole({ name, displayName, description, teamSlotType });
       onClose();
-    } catch (e: any) { setError(e.message ?? 'حدث خطأ'); }
+    } catch (error) { setError(writeErrorMessage(error, 'تعذّر حفظ التغييرات.')); }
     finally { setSaving(false); }
   }
 
@@ -64,20 +65,21 @@ function RoleModal({ role, onClose }: { role?: Role | null; onClose: () => void 
     >
         <div className="p-5 space-y-4">
           {error && <div className="flex items-center gap-2 text-xs text-red-600 bg-red-50 rounded-lg p-3"><AlertTriangle className="w-4 h-4 shrink-0" />{error}</div>}
-          {!isEdit && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">المعرف الداخلي <span className="text-red-500">*</span></label>
-              <input value={name} onChange={e => setName(e.target.value.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''))}
-                placeholder="مثال: branch_manager"
-                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400" />
-              <p className="text-xs text-slate-400 mt-1">حروف إنجليزية صغيرة وأرقام وشرطة سفلية فقط</p>
-            </div>
-          )}
           <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1.5">الاسم المعروض <span className="text-red-500">*</span></label>
             <input value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="مثال: مدير الفرع"
               className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400" />
           </div>
+          <details open={!isEdit} className="rounded-lg border border-slate-200 p-3">
+            <summary className="cursor-pointer text-xs font-semibold text-slate-600">إعدادات متقدمة</summary>
+            <label htmlFor="role-key" className="mt-2 block text-xs font-semibold text-slate-600 mb-1.5">
+              مفتاح الدور {!isEdit && <span className="text-red-500">*</span>}
+            </label>
+            <input id="role-key" value={name} readOnly={isEdit} dir="ltr"
+              onChange={e => setName(e.target.value.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''))}
+              className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400" />
+            {!isEdit && <p className="text-xs text-slate-400 mt-1">حروف إنجليزية صغيرة وأرقام وشرطة سفلية فقط</p>}
+          </details>
           <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1.5">الوصف</label>
             <textarea value={description} onChange={e => setDescription(e.target.value)} rows={3}
@@ -141,7 +143,7 @@ function RoleJobTasksModal({ role, onClose }: { role: Role; onClose: () => void 
         })));
       })
       .catch((err: any) => {
-        if (active) setError(err.message ?? 'تعذر تحميل المهام الوظيفية');
+        if (active) setError(readErrorMessage(err, 'تعذّر تحميل المهام الوظيفية.'));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -175,7 +177,7 @@ function RoleJobTasksModal({ role, onClose }: { role: Role; onClose: () => void 
       await fetchRoles();
       onClose();
     } catch (err: any) {
-      setError(err.message ?? 'تعذر حفظ المهام الوظيفية');
+      setError(writeErrorMessage(err, 'تعذّر حفظ المهام الوظيفية.'));
     } finally {
       setSaving(false);
     }
@@ -288,7 +290,7 @@ export function UserModal({ user, roles, onClose }: { user?: HrUser | null; role
         await createHrUser({ name, username, password, roleId: Number(roleId) });
       }
       onClose();
-    } catch (e: any) { setError(e.message ?? 'حدث خطأ'); }
+    } catch (error) { setError(writeErrorMessage(error, 'تعذّر حفظ التغييرات.')); }
     finally { setSaving(false); }
   }
 
@@ -390,7 +392,7 @@ function RoleUsersModal({ role, onClose }: { role: Role; onClose: () => void }) 
     setError('');
     trpc.roles.getRoleUsers.query({ roleId: role.id })
       .then(setUsers)
-      .catch((err: unknown) => setError((err as Error).message ?? 'تعذر تحميل المستخدمين'))
+      .catch((err: unknown) => setError(readErrorMessage(err, 'تعذّر تحميل المستخدمين.')))
       .finally(() => setLoading(false));
   }, [role.id]);
 
@@ -423,8 +425,7 @@ function RoleUsersModal({ role, onClose }: { role: Role; onClose: () => void }) 
       }
       footer={
         <p className="w-full text-xs text-slate-400">
-          الفروع الظاهرة مصدرها <code className="bg-slate-100 px-1 rounded">user_branch_assignments</code> وليس الدور.
-          الدور يحدد الصلاحيات فقط، والفروع تحدد أين تطبق.
+          تظهر الفروع المعيّنة لكل مستخدم.
         </p>
       }
     >
@@ -564,7 +565,7 @@ export function UserBranchAssignmentsModal({
       setAssignments(nextAssignments);
       setBranches(nextBranches);
     } catch (err: any) {
-      setError(err.message ?? 'تعذر تحميل فروع المستخدم');
+      setError(readErrorMessage(err, 'تعذّر تحميل فروع المستخدم.'));
     } finally {
       setLoading(false);
     }
@@ -588,7 +589,7 @@ export function UserBranchAssignmentsModal({
       setAssignments(nextAssignments);
       setSelectedBranchId('');
     } catch (err: any) {
-      setError(err.message ?? 'تعذر إسناد الفرع');
+      setError(writeErrorMessage(err, 'تعذّر إسناد الفرع.'));
     } finally {
       setSavingKey(null);
     }
@@ -606,7 +607,7 @@ export function UserBranchAssignmentsModal({
       });
       setAssignments(nextAssignments);
     } catch (err: any) {
-      setError(err.message ?? 'تعذر تعطيل الفرع');
+      setError(writeErrorMessage(err, 'تعذّر تعطيل الفرع.'));
     } finally {
       setSavingKey(null);
     }
@@ -625,7 +626,7 @@ export function UserBranchAssignmentsModal({
       });
       setAssignments(nextAssignments);
     } catch (err: any) {
-      setError(err.message ?? 'تعذر إعادة تفعيل الفرع');
+      setError(writeErrorMessage(err, 'تعذّر إعادة تفعيل الفرع.'));
     } finally {
       setSavingKey(null);
     }
@@ -643,7 +644,7 @@ export function UserBranchAssignmentsModal({
       });
       setAssignments(nextAssignments);
     } catch (err: any) {
-      setError(err.message ?? 'تعذر تعيين الفرع الأساسي');
+      setError(writeErrorMessage(err, 'تعذّر تعيين الفرع الأساسي.'));
     } finally {
       setSavingKey(null);
     }
@@ -839,7 +840,6 @@ function RolesTab() {
                       {role.isActive ? 'نشط' : 'معطّل'}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5 font-mono">{role.name}</p>
                   {role.description && <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">{role.description}</p>}
                 </div>
                 {!role.isSystem && !role.isProtected && (

@@ -1320,11 +1320,11 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
                     </label>
                     <div className="grid gap-3 md:grid-cols-2">
                       <label className="space-y-1.5">
-                        <span className="text-xs font-bold text-slate-500">Latitude</span>
+                        <span className="text-xs font-bold text-slate-500">خط العرض</span>
                         <input type="number" step="any" value={transferLat} onChange={(e) => setTransferLat(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
                       </label>
                       <label className="space-y-1.5">
-                        <span className="text-xs font-bold text-slate-500">Longitude</span>
+                        <span className="text-xs font-bold text-slate-500">خط الطول</span>
                         <input type="number" step="any" value={transferLng} onChange={(e) => setTransferLng(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
                       </label>
                     </div>

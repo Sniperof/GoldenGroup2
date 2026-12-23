@@ -1,4 +1,4 @@
-import { withRequestReference } from './requestReference';
+import { publicErrorText } from './uiErrors';
 
 /**
  * Callers that branch on the server's error code (e.g. a handoff that needs a
@@ -10,8 +10,9 @@ export function rethrowWithServerCode(error: any): never {
   if (payload && typeof payload.error === 'string') {
     error.code = payload.error;
     error.details = payload.details ?? null;
-    if (typeof payload.message === 'string' && payload.message.trim()) {
-      error.message = withRequestReference(payload.message, error.status ?? 0, error.requestId ?? null);
+    const message = publicErrorText(payload.message);
+    if (message && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 499) {
+      error.message = message;
     }
   }
   throw error;

@@ -3553,7 +3553,7 @@ router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visi
     });
   } catch (error) {
     if(error instanceof MaintenanceReversalError)
-      return res.status(error.status).json({error:await error.publicMessage(pool,getAuthContext(req))});
+      return res.status(error.status).json(await error.publicResponse(pool, getAuthContext(req)));
     if(error instanceof VisitResultRevertError) return res.status(error.status).json({error:error.message});
     console.error('[field-visits] revert chain failed', error);
     return res.status(500).json({ error: 'فشل تحميل سلسلة التراجع' });
@@ -3589,7 +3589,7 @@ router.post('/:visitId/tasks/:taskId/revert', requirePermission('field_visits.ed
   } catch (error: any) {
     await db.query('ROLLBACK');
     if(error instanceof MaintenanceReversalError)
-      return res.status(error.status).json({error:await error.publicMessage(db,authContext)});
+      return res.status(error.status).json(await error.publicResponse(db, authContext));
     if (error instanceof VisitResultRevertError || (Number.isInteger(error?.status) && /ReversalError$/.test(String(error?.name)))) {
       return res.status(error.status).json({ error: error.message });
     }

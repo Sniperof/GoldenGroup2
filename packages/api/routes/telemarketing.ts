@@ -795,7 +795,9 @@ async function buildAvailableTeamOptions(date: string | undefined, taskListRows:
     // old solo/team shape and its fixed caller count of 1 went with DEC-026.
     return {
       key,
-      label: teamDisplayLabel({ key, teamType }, leadName, team?.type?.name),
+      label: leadName?.trim()
+        ? teamDisplayLabel({ key, teamType }, leadName, team?.type?.name)
+        : 'اسم الفريق غير متاح',
     };
   });
 }

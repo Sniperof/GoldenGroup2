@@ -50,7 +50,7 @@ interface AppointmentSchedulerModalProps {
 
 function getTaskLabel(type: string | null): string {
     if (!type) return 'مهمة غير محددة';
-    return (OPEN_TASK_TYPE_LABELS as Record<string, string>)[type as OpenTaskType] || type;
+    return (OPEN_TASK_TYPE_LABELS as Record<string, string>)[type as OpenTaskType] || 'نوع مهمة غير محدد';
 }
 
 function getTomorrow(): string {

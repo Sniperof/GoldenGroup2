@@ -102,7 +102,7 @@ export default function ReferralSheetModal({ visitId, open, onClose, onSaved }: 
           </p>
 
           <Input
-            label="عدد الأسماء المستهدفة (target_candidates)"
+            label="عدد الأسماء المستهدفة"
             type="number"
             min={0}
             value={target}
