@@ -48,7 +48,7 @@
 
 ### 🔵 المستوى الثالث: Full ClientSnapshot
 
-> **الحالة:** ⏳ لم يُبدأ بعد | **موقع التوثيق:** [components/client-snapshot.md §المستوى الثالث](../components/client-snapshot.md#المستوى-الثالث-full-snapshot)
+> **الحالة:** ⏳ لم يُبدأ بعد | **موقع التوثيق:** [components/client-snapshot.md §المستوى الثالث](../components/client-snapshot.md#المستوى-الثالث-full-snapshot-للصفحات-التفصيلية)
 
 **الحقول الإضافية (فوق Standard):**
 - الجنس (`gender`)

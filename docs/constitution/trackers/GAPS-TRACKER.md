@@ -20,7 +20,7 @@
 | **التأثير** | بيتجاوز soft-delete mechanism — ممكن نضيع بيانات تاريخية + نكسر FK constraints |
 | **الحل المقترح** | عدّل `bulk-delete` ليعمل بنفس منطق الحذف الفردي: فحص العقود → إلغاء المهام المفتوحة → soft-delete |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [clients.md §9.1](../domains/clients.md#91-الثغرة-الأولى) |
+| **ملف الدستور** | [clients.md §9.1](../domains/clients.md#%EF%B8%8F-91-الثغرة-الأولى-تدمير-قواعد-الحذف-الناعم-في-مسار-الحذف-الجماعي-bulk-delete-hard-delete-bypass) |
 
 ### GAP-002: ASSIGNED scope blocked بالـ DB ⭐ عالية
 
@@ -44,7 +44,7 @@
 | **التأثير** | ممكن يتخزن نص غير رقمي → بيكسر الـ queries اللي بتحتاج joining مع `geo_units` |
 | **الحل المقترح** | ALTER TABLE → `INTEGER` + `FK → geo_units(id)` + `ON DELETE SET NULL` |
 | **الحالة** | ✅ محلول — `migrations/170_clients_geo_integer.sql` + `routes/clients.ts` |
-| **ملف الدستور** | [geo-units.md §9.1](../domains/geo-units.md#gap-003-محلول--تحويل-حقول-عناوين-الزبائن-من-varchar-إلى-integer-fk) |
+| **ملف الدستور** | [geo-units.md §9.1](../domains/geo-units.md#gap-003--محلول--تحويل-حقول-عناوين-الزبائن-من-varchar-إلى-integer-fk) |
 
 ### GAP-004: Stale single-ownership column 🟢 منخفضة
 
@@ -56,7 +56,7 @@
 | **التأثير** | تكرار بيانات + تخريب فهم المطورين الجدد |
 | **الحل المقترح** | `ALTER TABLE clients DROP COLUMN assigned_hr_user_id;` |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [clients.md §9.4](../domains/clients.md#94-الثغرة-الرابعة) |
+| **ملف الدستور** | [clients.md §9.4](../domains/clients.md#%EF%B8%8F-94-الثغرة-الرابعة-بقاء-الحقل-الإرثي-الفردي-للملكية-دون-استخدام-stale-single-ownership-column) |
 
 ### GAP-005: Missing CHECK constraints on enum-like fields 🟡 متوسطة
 
@@ -68,7 +68,7 @@
 | **التأثير** | ممكن يتخزن أي نص → بيعطل الـ UI والـ filtering |
 | **الحل المقترح** | `ALTER TABLE clients ADD CHECK (gender IN ('Male', 'Female'))` + `ADD CHECK (data_quality IN ('Complete', 'Partial', 'Minimal'))` |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [clients.md §9.5](../domains/clients.md#95-الثغرة-الخامسة) |
+| **ملف الدستور** | [clients.md §9.5](../domains/clients.md#%EF%B8%8F-95-الثغرة-الخامسة-غياب-قيود-الفحص-والتحقق-لقيم-الجنس-وجودة-البيانات-missing-enums-db-check-constraints) |
 
 ### GAP-006: Client cross-branch lookup missing ⭐ عالية — **جديد**
 
@@ -81,7 +81,7 @@
 | **الحل المقترح** | إضافة permission `clients.cross_branch_lookup` + endpoint `POST /api/clients/lookup` بيبحث بكل الفروع (read-only). أو: تعديل `GET /api/clients` ليدعم `?crossBranch=true` للمستخدمين المصرح لهم. |
 | **الحالة** | ⏳ مفتوحة — **بدّها قرار معماري** |
 | **ملف الدستور** | هاد الملف (GAP-006) |
-| **القرارات المطلوبة** | انظر [CROSS-REFERENCE.md § decision-needed](CROSS-REFERENCE.md#قرارات-معلقة) |
+| **القرارات المطلوبة** | انظر [DEC-001](../decisions/DEC-001-multi-branch-client-service.md) |
 
 ### GAP-007: Candidate detail view endpoint missing (No GET /api/candidates/:id) 🟡 متوسطة
 
@@ -93,7 +93,7 @@
 | **التأثير** | تضطر واجهة المستخدم الرسومية (Frontend) لجلب كامل قائمة المرشحين وتصفيتها محلياً لعرض التفاصيل، مما يسبب استهلاكاً ضخماً للبيانات ومخاطر تسريب أمني. |
 | **الحل المقترح** | إنشاء المسار `GET /api/candidates/:id` وربطه بالسياسة الأمنية المحددة واستعلام الحقول الفردية. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [candidates.md §9.1](../domains/candidates.md#91-الثغرة-الأولى) |
+| **ملف الدستور** | [candidates.md §9.1](../domains/candidates.md#-91-مسار-جلب-السجل-الفردي-للمرشح) |
 
 ### GAP-008: Status values mismatch between DB and Typescript Type 🟡 متوسطة
 
@@ -105,7 +105,7 @@
 | **التأثير** | حدوث أخطاء برمجية أو خطأ قاعدة بيانات `500` عند محاولة إرسال القيمة `Prospect` من الواجهة الأمامية لقاعدة البيانات. |
 | **الحل المقترح** | توحيد المسمى إما لـ `New` أو لـ `Prospect` بكافة طبقات التطبيق بالاتفاق مع مهندس النظام. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [candidates.md §9.2](../domains/candidates.md#92-الثغرة-الثانية) |
+| **ملف الدستور** | [candidates.md §9.2](../domains/candidates.md#%EF%B8%8F-92-الثغرة-الثانية-تعارض-قيم-الحالة-بين-قيد-قاعدة-البيانات-ونوع-التطبيق-البرمجي-status-values-mismatch) |
 
 ### GAP-009: ASSIGNED scope blocked by allowed_scopes on DB 🟡 متوسطة
 
@@ -129,7 +129,7 @@
 | **التأثير** | تكرار وتخزين بيانات غير مستخدمة ومربكة للمطورين في قاعدة البيانات. |
 | **الحل المقترح** | إسقاط العمود `owner_user_id` من جدول `candidates` والاعتماد بالكامل على جدول الجانكشن. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [candidates.md §9.4](../domains/candidates.md#94-الثغرة-الرابعة) |
+| **ملف الدستور** | [candidates.md §9.4](../domains/candidates.md#-94-مرحلة-انتقال-العمود-الإرثي-owner_user_id) |
 
 ### GAP-011: Missing DB check constraint on referral_confirmation_status 🟢 منخفضة
 
@@ -141,7 +141,7 @@
 | **التأثير** | إمكانية تخزين قيم عشوائية تالفة مما يسبب مشاكل في الفلترة وعرض الواجهة. |
 | **الحل المقترح** | إضافة قيد تحقق `CHECK (referral_confirmation_status IN ('Pending', 'Confirmed', 'Rejected'))` لجدول المرشحين. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [candidates.md §9.5](../domains/candidates.md#95-الثغرة-الخامسة) |
+| **ملف الدستور** | [candidates.md §9](../domains/candidates.md#9-الثغرات-والتضاربات-المكتشفة-gaps--contradictions) |
 
 ### GAP-012: Critical Missing Auth & Scopes on Dues Router ⭐ عالية — **جديد**
 
@@ -153,7 +153,7 @@
 | **التأثير** | إمكانية تسريب بيانات الذمم والديون لعامة الجمهور، أو قيام مهاجم خارجي بشطب وتعديل مديونيات العملاء والذمم المالية المستحقة وتخريب حسابات الشركة دون أي تتبع. |
 | **الحل المقترح** | إدراج برمجيات التحقق الوسطى `requireAuth` والتحقق من الصلاحيات والفرع المالي للطلب `requirePermission` وتصفية الديون حسب فرع الموظف بصرامة. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [contracts.md §9.1](../domains/contracts.md#91-الثغرة-الأولى) |
+| **ملف الدستور** | [contracts.md §9.1](../domains/contracts.md#gap-074-غياب-أمني-مطلق-وكامل-للتحقق-في-مسار-الديون--محلول) |
 
 ### GAP-013: Casing Mismatch in Payments Statuses 🟡 متوسطة — **جديد**
 
@@ -165,7 +165,7 @@
 | **التأثير** | وقوع أخطاء برمجية وحالات تعطل غير متوقعة (HTTP 500) عند قيام المطورين بالتحديث التلقائي لحالات الأقساط والديون نتيجة التضارب الفعلي في حالة الأحرف وعجز الفلترة. |
 | **الحل المقترح** | توحيد حالة أحرف القيم في قيد الفحص بالداتابيز لتتطابق تماماً في كلا الجدولين الفرعيين. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [contracts.md §9.2](../domains/contracts.md#92-الثغرة-الثانية) |
+| **ملف الدستور** | [contracts.md §9.2](../domains/contracts.md#%EF%B8%8F-92-الثغرة-الثانية-تعارض-حالة-الأحرف-لحالات-السداد-بين-جدول-الأقساط-والديون-casing-mismatch-in-payments-statuses) |
 
 ### GAP-014: Core Financial Entity Lacks Soft-Delete 🟡 متوسطة — **جديد**
 
@@ -177,7 +177,7 @@
 | **التأثير** | زوال أي أثر للتدقيق الجنائي المحاسبي، وإمكانية تخريب الحسابات والمقبوضات دون القدرة على استعادتها أو معرفة المسؤول عن الحذف. |
 | **الحل المقترح** | إضافة عمود `deleted_at` لجدول `contracts` وتحويل كافة مسارات الحذف إلى تحديث للراية وحجبه من الاستعلامات القياسية. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [contracts.md §9.3](../domains/contracts.md#93-الثغرة-الثالثة) |
+| **ملف الدستور** | [contracts.md §9.3](../domains/contracts.md#%EF%B8%8F-93-الثغرة-الثالثة-افتقار-الكيان-الأساسي-المالي-لنظام-الحذف-الناعم-core-financial-entity-lacks-soft-delete) |
 
 ### GAP-015: Missing Prices vs Sum of Payments Validation 🟡 متوسطة — **جديد**
 
@@ -189,7 +189,7 @@
 | **التأثير** | إمكانية إرسال وحفظ سجلات مالية تالفة أو مشوهة رياضياً (تفاوت الدفعة المقبوضة فعلياً عن الموثقة بالعقد) مما يخلق تعارضات وتقارير محاسبية غير متزنة بالصناديق. |
 | **الحل المقترح** | تطبيق فحص رياضي ومطابقة دقيقة للمبالغ المرسلة مع بنود الدفعات والأقساط بالـ Controller قبل الحفظ النهائي. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [contracts.md §9.4](../domains/contracts.md#94-الثغرة-الرابعة) |
+| **ملف الدستور** | [contracts.md §9.4](../domains/contracts.md#%EF%B8%8F-94-الثغرة-الرابعة-غياب-التحقق-من-مطابقة-المبالغ-المدفوعة-لقيم-الصفقة-missing-prices-vs-sum-of-payments-validation) |
 
 ### GAP-016: Ambiguous Payments Method Casing 🟢 منخفضة — **جديد**
 
@@ -201,7 +201,7 @@
 | **التأثير** | حدوث تعارض وازدواجية تشغيلية عند إعداد تقارير الخزنة والمقبوضات، وخطر تضارب البيانات في حال اختيار طريقة الدفع الأجنبية مع عملة محلية بالخطأ. |
 | **الحل المقترح** | قصر حقل `method` على وسيلة النقل المالي (`cash`, `bank`, `wallet`) وفصل العملة لتعتمد حصرياً على العمود الخاص بها. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [contracts.md §9.5](../domains/contracts.md#95-الثغرة-الخامسة) |
+| **ملف الدستور** | [contracts.md §9.5](../domains/contracts.md#%EF%B8%8F-95-الثغرة-الخامسة-تداخل-تصنيف-طريقة-الدفع-والعملات-المقبوضة-ambiguous-payments-method-casing) |
 
 ### GAP-017: Critical Legacy Permissions Mismatch ⭐ عالية — **جديد**
 
@@ -225,7 +225,7 @@
 | **التأثير** | تكرار غير مبرر للبيانات التشغيلية وحيرة المطورين الجدد في معرفة وتحديد الجداول المعتمدة حالياً للعمل. |
 | **الحل المقترح** | ترحيل كافة البيانات المتبقية بالجداول القديمة للكيان الجديد وإسقاط الجداول depolarized نهائياً. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [open-tasks.md §9.2](../domains/open-tasks.md#92-الثغرة-الثانية) |
+| **ملف الدستور** | [open-tasks.md §9.2](../domains/open-tasks.md#%EF%B8%8F-92-الثغرة-الثانية-تداخل-وتراكم-جداول-المهام-والزيارات-القديمة-legacy-database-duplications) |
 
 ### GAP-019: Central Operations Entity Lacks Soft-Delete 🟡 متوسطة — **جديد**
 
@@ -237,7 +237,7 @@
 | **التأثير** | زوال السجل التاريخي لأداء الفنيين والفرق وتدمير سجلات الأنشطة وتعديلات الدفعات والأجهزة التابعة أوتوماتيكياً وقسرياً (بسبب `ON DELETE CASCADE`) دون ترك أي أثر للتدقيق. |
 | **الحل المقترح** | إضافة عمود `deleted_at` للجدول الرئيسي وحجب المهام المحذوفة برمجياً بدلاً من شطبها فيزيائياً. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [open-tasks.md §9.3](../domains/open-tasks.md#93-الثغرة-الثالثة) |
+| **ملف الدستور** | [open-tasks.md §9.3](../domains/open-tasks.md#%EF%B8%8F-93-الثغرة-الثالثة-افتقار-الكيان-التشغيلي-الأهم-لنظام-الحذف-الناعم-lack-of-soft-delete-pattern) |
 
 ### GAP-020: Unverified Emergency Dues Confirmation 🟡 متوسطة — **جديد**
 
@@ -249,7 +249,7 @@
 | **التأثير** | إمكانية إرسال ذمم وديون تالفة أو متداخلة زمنياً والتأثير السلبي التلقائي على صناديق الفروع ومتابعات التحصيل الهاتفي. |
 | **الحل المقترح** | فرض فحص رياضي ومقارنة زمنية دقيقة لجدولة الأقساط في خوارزمية السيرفر قبل الـ Commit النهائي. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [open-tasks.md §9.4](../domains/open-tasks.md#94-الثغرة-الرابعة) |
+| **ملف الدستور** | [open-tasks.md §9.4](../domains/open-tasks.md#%EF%B8%8F-94-الثغرة-الرابعة-غياب-التحقق-من-صحة-وقيم-الدفعات-وجدولة-أقسام-الطوارئ-unverified-emergency-dues-confirmation) |
 
 ### GAP-021: Branch Context Inconsistency 🟡 متوسطة — **جديد**
 
@@ -261,7 +261,7 @@
 | **التأثير** | تعطل وإرباك حركة الفنيين وصعوبة تتبع المهام المتبادلة بين الفروع والمحافظات المختلفة. |
 | **الحل المقترح** | توحيد شروط التحقق والالتزام التام بقراءة فرع المهمة المعزول `open_tasks.branch_id` في جميع تقارير وجداول الإعداد والتحضير للفروع. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [open-tasks.md §9.5](../domains/open-tasks.md#95-الثغرة-الخامسة) |
+| **ملف الدستور** | [open-tasks.md §9.5](../domains/open-tasks.md#%EF%B8%8F-95-الثغرة-الخامسة-عدم-مطابقة-فرع-المهمة-لفرع-تسجيل-الزبون-الأصلي-branch-context-inconsistency) |
 
 ### GAP-022: Critical Missing Scopes on Contact Targets Router ⭐ عالية — **جديد**
 
@@ -273,7 +273,7 @@
 | **التأثير** | إمكانية تسريب بيانات المبيعات الحساسة للمنافسين أو التلاعب بخطة التوزيع اليومي للفرع دون إذن مسبق. |
 | **الحل المقترح** | فرض قيود التحقق من الصلاحيات (`requirePermission('telemarketing.lists.generate')`) على بوابات المزامنة والتحضير وتصفيتها جغرافياً بصرامة. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [telemarketing.md §9.1](../domains/telemarketing.md#91-الثغرة-الأولى) |
+| **ملف الدستور** | [telemarketing.md §9.1](../domains/telemarketing.md#-91-الثغرة-الأولى-غياب-أمني-كامل-للتحقق-بصلاحيات-أهداف-الاتصال-missing-branch-sync-auth-scopes-on-contact-targets) |
 
 ### GAP-023: PUT/PATCH Endpoints Missing for Telemarketing Appointments 🟡 متوسطة — **جديد**
 
@@ -285,7 +285,7 @@
 | **التأثير** | يؤدي الحذف وإعادة الحجز لإنشاء مواعيد جديدة بمعرفات جديدة، مما يؤدي لتخريب السجل التاريخي ومعدلات التحويل، وتوليد مهام ميدانية وزيارات مكررة أو orphaned بالخلفية. |
 | **الحل المقترح** | إنشاء مسار مخصص للتحديث `PUT /api/telemarketing/appointments/:id` للقيام بإعادة الجدولة وتحديث التاريخ/الشريحة وتعديل المهام والزيارات المرتبطة تلقائياً. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [telemarketing.md §9.2](../domains/telemarketing.md#92-الثغرة-الثانية) |
+| **ملف الدستور** | [telemarketing.md §9.2](../domains/telemarketing.md#-92-الثغرة-الثانية-انعدام-مسارات-التعديل-أو-التحديث-للمواعيد-المحجوزة-no-putpatch-endpoints-for-appointments) |
 
 ### GAP-024: Unconstrained and Unvalidated communication_method 🟢 منخفضة — **جديد**
 
@@ -297,7 +297,7 @@
 | **التأثير** | تشويه وتلف التقارير الإحصائية لنشاط مركز الاتصال واستهلاك القنوات، وتخريب الفلترة بالواجهات الرسومية. |
 | **الحل المقترح** | إضافة قيد تحقق `CHECK (communication_method IN ('phone', 'whatsapp', 'sms'))` للجدول مع ضبط التخزين التلقائي برمجياً. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [telemarketing.md §9.3](../domains/telemarketing.md#93-الثغرة-الثالثة) |
+| **ملف الدستور** | [telemarketing.md §9.3](../domains/telemarketing.md#-93-الثغرة-الثالثة-غياب-فحص-قيود-وسيلة-الاتصال-وتوحيدها-unconstrained-communication-method-values) |
 
 ### GAP-025: Perpetual NULL Snapshot for water_source 🟢 منخفضة — **جديد**
 
@@ -309,7 +309,7 @@
 | **التأثير** | إرسال بيانات ناقصة للفنيين الميدانيين حول نوع المياه المتاحة مما يربك العمل الميداني ويفقد حقل الـ snapshot قيمته التاريخية. |
 | **الحل المقترح** | تحديث الاستعلام المالي والبيانات المرجعية للعميل وقت الموعد لتسحب الحقل من موقعه الصحيح والمستقر بجدول الزبائن. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [telemarketing.md §9.4](../domains/telemarketing.md#94-الخراب-الرابع) |
+| **ملف الدستور** | [telemarketing.md §9.4](../domains/telemarketing.md#-94-الثغرة-الرابعة-تضارب-لقطات-خصائص-المياه-مع-الجدول-المحدث-للعملاء-water-source-snapshot-inconsistency) |
 
 ### GAP-026: Lack of Soft-Delete for Telemarketing Entities 🟡 متوسطة — **جديد**
 
@@ -321,7 +321,7 @@
 | **التأثير** | تدمير شامل وجارف للبيانات التاريخية والتدقيق الجنائي للأداء ونتائج العمل لفرق الكول سنتر بمرور الوقت مع حذف الحسابات. |
 | **الحل المقترح** | إدراج حقول `deleted_at` لكافة الجداول وتحويل مسارات الحذف لقصر استعلاماتها يدوياً لحفظ الأرشيف التشغيلي. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [telemarketing.md §9.5](../domains/telemarketing.md#95-الثغرة-الخامسة) |
+| **ملف الدستور** | [telemarketing.md §9.5](../domains/telemarketing.md#%EF%B8%8F-95-الثغرة-الخامسة-افتقار-الكيانات-والأنشطة-لنظام-الحذف-الناعم-central-telemarketing-lacks-soft-delete) |
 
 ### GAP-027: Critical Permission Naming Mismatch ✅ محلول
 
@@ -345,7 +345,7 @@
 | **التأثير** | حدوث أخطاء برمجية وحيرة المطورين الجدد عند البحث عن الحقل المزعوم. |
 | **الحل المقترح** | توضيح أن نتائج المهام الفنية والتشغيلية المعتمدة حالياً تعتمد بنسبة 100% على جداول النتائج التخصصية الملحقة بنظام Unified Result Pattern. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [field-visits.md §9.2](../domains/field-visits.md#92-الثغرة-الثانية) |
+| **ملف الدستور** | [field-visits.md §9.2](../domains/field-visits.md#gap-028-ثغرة-حقل-النتيجة-الوهمي-technical-contradiction---result_fields) |
 
 ### GAP-029: Lack of Direct Visit Creation Endpoint 🟡 متوسطة — ✅ **محلولة (Phase 4)**
 
@@ -369,7 +369,7 @@
 | **التأثير** | إدخال قيم عشوائية مختلفة وتلف جودة التقارير التقنية لأعطال الفلاتر. |
 | **الحل المقترح** | إضافة قيد تحقق `CHECK` لقصر الحقول على القيم المعتمدة بالواجهة الرسومية (مثل 'Good', 'Damaged', 'Disconnected'). |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [field-visits.md §9.4](../domains/field-visits.md#94-الثغرة-الرابعة) |
+| **ملف الدستور** | [field-visits.md §9.4](../domains/field-visits.md#gap-030-ضعف-التنسيق-والتحقق-من-حقول-التشخيص-unchecked-technical-diagnostics) |
 
 ### GAP-031: Lack of Automatic Candidate Generation from Name Collection 🟢 منخفضة — 🔄 **محلولة بنيوياً (Phase 6)**
 
@@ -393,7 +393,7 @@
 | **التأثير** | فقدان شامل وفوري للأثر الجنائي التاريخي للأعمال والقطع والذمم المالية وضرب تقارير التدقيق السنوية. |
 | **الحل المقترح** | إدراج حقول `deleted_at` لجميع جداول المهام والزيارات والتسويات، وقصر الحذف على تعديل حالة الراية. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [field-visits.md §9.6](../domains/field-visits.md#96-الثغرة-السادسة) |
+| **ملف الدستور** | [field-visits.md §9.6](../domains/field-visits.md#gap-032-انعدام-الحذف-الناعم-والتدمير-الجنائي-للبيانات-no-soft-delete-for-field-visits) |
 
 ### GAP-033: GPS Field Type Inconsistency and Lack of Boundary Checks 🟢 منخفضة — **جديد**
 
@@ -405,7 +405,7 @@
 | **التأثير** | تباين في دقة التحديد الجغرافي وقيم الإحداثيات بين التقارير التشغيلية وتقارير التوصيل المالي. |
 | **الحل المقترح** | توحيد نوع الحقول في جميع الجداول كـ `DECIMAL(10,8)` وفرض التحقق من الحدود الرياضية (-90 إلى 90 للخطوط العرضية) في كود الـ Controller. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [field-visits.md §9.7](../domains/field-visits.md#97-الثغرة-السابعة) |
+| **ملف الدستور** | [field-visits.md §9.7](../domains/field-visits.md#gap-033-عدم-الاتساق-الهيكلي-لإحداثيات-الـ-gps-gps-field-type-inconsistency) |
 
 ### GAP-034: Employee residence VARCHAR → dropped (Option B) 🟡 متوسطة — **محلول**
 
@@ -415,7 +415,7 @@
 | **الموقع** | `migrations/171_drop_employees_residence_text.sql` + `routes/adminApplications.ts` |
 | **الوصف** | حذف `employees.residence` النصي — الأعمدة `residence_*_id` (4 حقول INTEGER FK → geo_units) كانت موجودة بالفعل. بيانات اختبار فقط. |
 | **الحالة** | ✅ محلول — `migrations/171_drop_employees_residence_text.sql` |
-| **ملف الدستور** | [geo-units.md §9.2](../domains/geo-units.md#gap-034-محلول--option-b-حذف-employeesresidence-النصي) |
+| **ملف الدستور** | [geo-units.md §9.2](../domains/geo-units.md#gap-034--محلول--option-b-حذف-employeesresidence-النصي) |
 
 ### GAP-035: Missing CHECK constraints on level values 🟢 منخفضة — **محلول**
 
@@ -427,7 +427,7 @@
 | **التأثير** | إمكانية إدخال مستويات عشوائية تالفة (0، 5، أرقام سالبة). |
 | **الحل المقترح** | `ALTER TABLE geo_units ADD CONSTRAINT geo_units_level_check CHECK (level IN (1, 2, 3, 4));` |
 | **الحالة** | ✅ محلول — `migrations/168_geo_units_constraints.sql` |
-| **ملف الدستور** | [geo-units.md §9.3](../domains/geo-units.md#gap-035-غياب-قيد-التحقق-من-المستويات-الإدارية-no-level-validation-check) |
+| **ملف الدستور** | [geo-units.md §9.3](../domains/geo-units.md#gap-035--محلول--إضافة-check-constraint-على-level) |
 
 ### GAP-036: No parent-child level hierarchy validation 🟢 منخفضة — **محلول**
 
@@ -439,7 +439,7 @@
 | **التأثير** | تشويه كلي لهيكلية شجرة العناوين وعجز فلترة `geoScopeService`. |
 | **الحل المقترح** | فحص API: `parent.level = child.level - 1` مع رسائل خطأ واضحة. |
 | **الحالة** | ✅ محلول — `packages/api/routes/geoUnits.ts` (POST handler) |
-| **ملف الدستور** | [geo-units.md §9.4](../domains/geo-units.md#gap-036-غياب-التحقق-الهرمي-بين-الأب-والابن-no-parent-level-validation) |
+| **ملف الدستور** | [geo-units.md §9.4](../domains/geo-units.md#gap-036--محلول--فحص-هرمي-في-post-handler) |
 
 ### GAP-037: PUT/PATCH Endpoints Missing for Geo Units 🟡 متوسطة — **محلول**
 
@@ -451,7 +451,7 @@
 | **التأثير** | لتصحيح خطأ إملائي بسيط، يضطر الإداري لحذف الحي (Cascade) وإعادة إنشائه. |
 | **الحل المقترح** | إضافة `PUT /:id` لتعديل الاسم فقط + `GET /:id` للقراءة الفردية. |
 | **الحالة** | ✅ محلول — `packages/api/routes/geoUnits.ts` (GET /:id + PUT /:id) |
-| **ملف الدستور** | [geo-units.md §9.5](../domains/geo-units.md#gap-037-انعدام-مسارات-التحديث-وقراءة-العنصر-الفردي-بالـ-api) |
+| **ملف الدستور** | [geo-units.md §9.5](../domains/geo-units.md#gap-037--محلول--إضافة-get-id-وput-id) |
 
 ### GAP-038: Branches covered areas JSONB lacks referential integrity 🟡 متوسطة — **محلول**
 
@@ -463,7 +463,7 @@
 | **التأثير** | نطاقات فروع خاطئة → إمكانية رؤية بيانات فروع أخرى أو إخفاء بيانات مشروعة. |
 | **الحل المقترح** | جدول ربط `branch_geo_coverage (branch_id FK, geo_unit_id FK ON DELETE CASCADE)`. |
 | **الحالة** | ✅ محلول — `migrations/169_branch_geo_coverage_table.sql` + `geoScopeService.ts` + `branches.ts` |
-| **ملف الدستور** | [geo-units.md §9.6](../domains/geo-units.md#gap-038-تراجع-النزاهة-على-تغطية-الفروع-covered_geo_ids-bypass) |
+| **ملف الدستور** | [geo-units.md §9.6](../domains/geo-units.md#gap-038--محلول--استبدال-covered_geo_ids-jsonb-بجدول-branch_geo_coverage) |
 
 ### GAP-039: Dangerous recursive deletion cascade 🟡 متوسطة — **محلول**
 
@@ -475,7 +475,7 @@
 | **التأثير** | حذف محافظة واحدة = ضياع عشرات الأحياء + بيانات يتيمة بجدول العملاء. |
 | **الحل المقترح** | استبدال CASCADE بـ `ON DELETE RESTRICT` + معالجة خطأ 23503 بالـ API برسالة واضحة. |
 | **الحالة** | ✅ محلول — `migrations/168_geo_units_constraints.sql` + معالجة `23503` في DELETE handler |
-| **ملف الدستور** | [geo-units.md §9.7](../domains/geo-units.md#gap-039-خطورة-الحذف-المتتالي-التلقائي-dangerous-deletion-cascade) |
+| **ملف الدستور** | [geo-units.md §9.7](../domains/geo-units.md#gap-039--محلول--استبدال-cascade-بـ-restrict) |
 
 ### GAP-040: Legacy role string column duplication on hr_users 🟢 منخفضة — **جديد**
 
@@ -523,7 +523,7 @@
 | **التأثير** | عجز مسؤولي الأمان بالـ HQ عن معرفة من قام بمنح صلاحية إدارية خطيرة لموظف تشغيلي بالخارج ومتى تم ذلك. |
 | **الحل المقترح** | ربط عمليات تعديل الصلاحيات بجدول المراقبة العام `audit_logs` أو حقن سجل مخصص للتدقيق الأمني بالخلفية. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [permissions.md §9.7](../domains/permissions.md#gap-043-غياب-سجل-التدقيق-والمراقبة-على-تعديل-الصلاحيات) |
+| **ملف الدستور** | [permissions.md §9](../domains/permissions.md#9-الثغرات-والتضاربات-المكتشفة-gaps--contradictions) |
 
 ### GAP-044: allowed_scopes array silent application policy bypass 🟡 متوسطة — **جديد**
 
@@ -535,7 +535,7 @@
 | **التأثير** | إرباك الموظفين وتوقف العمليات التشخيصية في بيئات الفروع دون معرفة السبب في الحظر التلقائي بالواجهة الرسومية للشركة. |
 | **الحل المقترح** | توحيد مستويات التحقق الأمني بذكاء، وبذر النطاقات المدعومة بالـ DB بالتزامن مع السياسة الفعلية لكيانات الكود. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [permissions.md §9.8](../domains/permissions.md#gap-044-تعارض-فحوصات-الصلاحيات-بين-الداتابيز-والسياسة-البرمجية) |
+| **ملف الدستور** | [permissions.md §9](../domains/permissions.md#9-الثغرات-والتضاربات-المكتشفة-gaps--contradictions) |
 
 ### GAP-045: Lack of permission check on branches GET endpoints 🟡 متوسطة
 
@@ -546,7 +546,7 @@
 | **الوصف** | تكتفي مسارات القراءة واستعراض الفروع بالتحقق من تسجيل الدخول فقط `requireAuth` دون التحقق من صلاحية قراءة مخصصة للكيان. |
 | **التأثير** | يتيح لأي حساب تشغيلي مصرح له بالوصول (حتى الموظف الميداني البسيط) استعراض وقراءة عناوين وهواتف وتفاصيل ومصفوفة نطاق التغطية الجغرافية الكاملة لكافة فروع الشركة دون قيود. |
 | **الحالة** | ✅ محلول — `requirePermission('branches.view')` على GET / وGET /:id |
-| **ملف الدستور** | [branches.md §9.1](../domains/branches.md#gap-045-محلول--إضافة-branchesview-لمسارات-الاستعلام) |
+| **ملف الدستور** | [branches.md §9.1](../domains/branches.md#gap-045--محلول--إضافة-branchesview-لمسارات-الاستعلام) |
 
 ### GAP-046: No referential integrity on covered_geo_ids JSONB array 🟡 متوسطة
 
@@ -557,7 +557,7 @@
 | **الوصف** | يتم حفظ التغطية التشغيلية للفرع الجغرافي كـ JSONB Array دون فرض أي قيد مرجعي (Foreign Key) بجدول التقسيمات الجغرافية الرئيسي `geo_units`. |
 | **التأثير** | بقاء وتراكم معرفات لأحياء جغرافية يتيمة وتالفة عند مسح وحدات جغرافية. |
 | **الحالة** | ✅ محلول — `migrations/169_branch_geo_coverage_table.sql` (junction table مع CASCADE) |
-| **ملف الدستور** | [branches.md §9.2](../domains/branches.md#gap-046-محلول--استبدال-covered_geo_ids-jsonb-بجدول-branch_geo_coverage) |
+| **ملف الدستور** | [branches.md §9.2](../domains/branches.md#gap-046--محلول--استبدال-covered_geo_ids-jsonb-بجدول-branch_geo_coverage) |
 
 ### GAP-047: Lack of validation schema on contact_info JSONB structure 🟢 منخفضة — **جديد**
 
@@ -569,7 +569,7 @@
 | **التأثير** | إمكانية إدخال بيانات تالفة أو كائنات مشوهة بالداتابيز تؤدي لحدوث أخطاء فادحة وتوقف تام بالواجهات الأمامية للعملاء عند محاولة تفكيك وقراءة مصفوفة الفروع بالمتصفح. |
 | **الحل المقترح** | تطبيق فحص وتحقق صارم في السيرفر باستخدام Zod Schema للـ `contactInfo` المدخل بطلب الـ PUT/POST قبل ترحيل الحفظ بقاعدة البيانات. |
 | **الحالة** | ✅ محلول — `validateContactInfo()` في POST وPUT بـ `branches.ts` |
-| **ملف الدستور** | [branches.md §9.3](../domains/branches.md#gap-047-محلول--التحقق-من-بنية-contact_info-في-post-وput) |
+| **ملف الدستور** | [branches.md §9.3](../domains/branches.md#gap-047--محلول--التحقق-من-بنية-contact_info-في-post-وput) |
 
 ### GAP-048: Absence of audit log for branch changes 🟢 منخفضة — **جديد**
 
@@ -593,7 +593,7 @@
 | **التأثير** | إمكانية ترحيل سجلات وعمليات جديدة لفروع مغلقة مما يؤدي لضياع السجلات ميدانياً لغياب فرق العمل النشطة التابعة للفرع. |
 | **الحل المقترح** | تطبيق قيد فحص بالـ Controllers يحظر ترحيل السجلات الجديدة في حال لم تكن حالة الفرع المرجعي `active` بالداتابيز. |
 | **الحالة** | ✅ محلول — فحص branch.status قبل INSERT في clients + contracts + openTasks |
-| **ملف الدستور** | [branches.md §9.5](../domains/branches.md#gap-049-محلول--منع-إنشاء-سجلات-جديدة-لفرع-موقوف) |
+| **ملف الدستور** | [branches.md §9.5](../domains/branches.md#gap-049--محلول--منع-إنشاء-سجلات-جديدة-لفرع-موقوف) |
 
 ### GAP-050: Public Access على إدارة الأجهزة وقطع الغيار ⭐ حرجة — **جديد**
 
@@ -818,7 +818,7 @@ if (neighborhood) {
 | **التأثير** | إما يعطى مدير الفرع صلاحية كاملة (خطر أمني) أو لا يستطيع تعديل بياناته (عرقلة تشغيلية). |
 | **الحل المقترح** | إضافة `branches.edit` كصلاحية وسيطة تسمح بتعديل الاسم والعنوان والتواصل فقط. |
 | **الحالة** | ✅ محلول — `migrations/173_branches_edit_permission.sql` + `routes/branches.ts` |
-| **ملف الدستور** | [branches.md §6](../domains/branches.md#6-الصلاحيات-والأدوار) |
+| **ملف الدستور** | [branches.md §6](../domains/branches.md#6-صلاحيات-الوصول-permission-matrix) |
 
 ---
 
@@ -832,7 +832,7 @@ if (neighborhood) {
 | **التأثير** | حدوث مشاكل وتوقف مفاجئ في الـ API وقاعدة البيانات عند مقارنة الأرقام وظيفياً، وتعطل واجهات البحث. |
 | **الحل المقترح** | توحيد العمود بالكامل ليكون `BIGINT` وربطه بالمتسلسلة لضمان التوليد التلقائي الفريد. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [employees.md §9.1](../domains/employees.md#gap-067-type-conflict-in-employee-number-between-migrations-عالية-الخطورة) |
+| **ملف الدستور** | [employees.md §9.1](../domains/employees.md#-gap-067-type-conflict-in-employee-number-between-migrations-عالية-الخطورة) |
 
 ---
 
@@ -846,7 +846,7 @@ if (neighborhood) {
 | **التأثير** | إمكانية إدخال اسم فرع نصي لا يتطابق إطلاقاً مع معرف الفرع الفعلي للموظف، مما يتسبب بتشوش البيانات وفشل التقارير. |
 | **الحل المقترح** | إسقاط الحقل النصي `branch` من جدول الموظفين نهائياً والاعتماد الكلي على `branch_id`. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [employees.md §9.2](../domains/employees.md#gap-068-discrepancy-between-legacy-text-branch-and-branch_id-عالية-الخطورة) |
+| **ملف الدستور** | [employees.md §9.2](../domains/employees.md#-gap-068-discrepancy-between-legacy-text-branch-and-branch_id-عالية-الخطورة) |
 
 ---
 
@@ -860,7 +860,7 @@ if (neighborhood) {
 | **التأثير** | ضياع الهوية والبيانات التشغيلية التاريخية للموظفين السابقين في التقارير المجمعة وسجلات المراقبة (Audit Logs). |
 | **الحل المقترح** | إضافة حقل `deleted_at` وتفعيل الحذف الناعم (Soft Delete) بجميع مستودعات الموظفين. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [employees.md §9.3](../domains/employees.md#gap-069-missing-soft-delete-on-employees-متوسطة) |
+| **ملف الدستور** | [employees.md §9.3](../domains/employees.md#-gap-069-missing-soft-delete-on-employees-متوسطة) |
 
 ---
 
@@ -874,7 +874,7 @@ if (neighborhood) {
 | **التأثير** | بقاء تخصيصات الفروع نشطة للموظفين المعطلين بالداتابيز، مما يشوه تقارير الموارد البشرية وتوزيع الموظفين. |
 | **الحل المقترح** | كتابة trigger أو Hook يقوم بتحديث `user_branch_assignments.status = 'inactive'` تلقائياً عند تعطيل حساب الموظف. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [employees.md §9.4](../domains/employees.md#gap-070-status-desynchronization-in-user-branch-assignments-متوسطة) |
+| **ملف الدستور** | [employees.md §9.4](../domains/employees.md#-gap-070-status-desynchronization-in-user-branch-assignments-متوسطة) |
 
 ---
 
@@ -888,7 +888,7 @@ if (neighborhood) {
 | **التأثير** | إمكانية منح الموظف صلاحية محاسب أو مدير فرع بالدخول بينما هو فني بسيط بالمهام، مما يحدث ثغرات أمنية وتعارضاً بالصلاحيات. |
 | **الحل المقترح** | توحيد مرجعية الأدوار بالكامل والاعتماد المطلق على معرف الأدوار المربوط بالصلاحيات `role_id`. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [employees.md §9.5](../domains/employees.md#gap-071-operational-role-ambiguity-in-system-models-متوسطة) |
+| **ملف الدستور** | [employees.md §9.5](../domains/employees.md#-gap-071-operational-role-ambiguity-in-system-models-متوسطة) |
 
 ---
 
@@ -902,7 +902,7 @@ if (neighborhood) {
 | **التأثير** | عدم القدرة على تحديد المسؤول عن تعديل تواريخ مباشرة العمل أو تغيير العنوان الجغرافي للموظفين بشكل احتيالي. |
 | **الحل المقترح** | ربط عمليات التعديل والـ PUT للموظفين بجدول المراقبة العام `audit_logs` مع تسجيل القيم القديمة والجديدة. |
 | **الحالة** | ⏳ مفتوحة |
-| **ملف الدستور** | [employees.md §9.6](../domains/employees.md#gap-072-absence-of-audit-trails-for-employee-profile-changes-متوسطة) |
+| **ملف الدستور** | [employees.md §9.6](../domains/employees.md#-gap-072-lack-of-audit-trails-for-employee-profile-changes-مُغلقة-2026-10-12--dec-022) |
 
 ### GAP-073: Branch Access Check Missing on Sub-Resource GET Endpoints 🟢 منخفضة — **جديد**
 
