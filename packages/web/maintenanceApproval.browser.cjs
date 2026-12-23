@@ -153,8 +153,8 @@ if(!start&&mode!=='denied')sent.push({path:u.pathname,body:r.request().postDataJ
  for(const details of faultNames.slice(1))await fault(details).getByText('مُبلَّغ',{exact:true}).waitFor();
  await next();
  await page.getByRole('button',{name:'السابق'}).click();
- for(const details of faultNames){
-   await fault(details).getByText('مسودة',{exact:true}).waitFor();
+ for(const details of [...faultNames, 'Existing fault']){
+   if(details!=='Existing fault') await fault(details).getByText('مسودة',{exact:true}).waitFor();
    await fault(details).getByRole('button',{name:'تسجيل الإصلاح',exact:true}).click();
    await prompt(details).getByPlaceholder(mode==='periodic'?'ملاحظات (اختياري)':'ملاحظات الحلّ (اختياري)').fill('repair '+details);
    await prompt(details).getByRole('button',{name:'تأكيد الحلّ',exact:true}).click();
@@ -162,7 +162,7 @@ if(!start&&mode!=='denied')sent.push({path:u.pathname,body:r.request().postDataJ
  }
  if(sent.length)throw Error('Fault draft wrote before approval');
  const count=await fetch('http://127.0.0.1:'+process.env.FIXTURE_PORT+'/fixture-fault-count/'+(mode==='periodic'?11:10)).then(r=>r.json());
- if(count.n!==0)throw Error('Problem row written before final approval');
+ if(count.n!==1||count.unresolved!==1)throw Error('Problem row written before final approval');
  console.log('PASS independent fault drafts, defer/repair and back navigation',mode,faultNames.length);
  if(mode==='periodic'){
    // An agreement covers the visit fees, so use a separately billable part.
@@ -199,7 +199,7 @@ if(!start&&mode!=='denied')sent.push({path:u.pathname,body:r.request().postDataJ
  if(sent.length||!(await page.getByText('تكاليف الصيانة والقرار النهائي',{exact:true}).isVisible()))throw Error('Draft caused approval or closed');
  const beforeApproval=async()=>{
    const state=await fetch('http://127.0.0.1:'+process.env.FIXTURE_PORT+'/fixture-fault-count/'+(mode==='periodic'?11:10)).then(r=>r.json());
-   if(sent.length||state.n||state.installments||state.results)throw Error('Draft produced persisted effects');
+   if(sent.length||state.n!==1||state.unresolved!==1||state.installments||state.results)throw Error('Draft produced persisted effects');
  };
  await beforeApproval();
  console.log('PASS generate and draft did not approve',mode);
@@ -245,17 +245,17 @@ if(!start&&mode!=='denied')sent.push({path:u.pathname,body:r.request().postDataJ
    return r.json();
  },mode==='periodic'?11:10);
  if(!savedInstallments.confirmed||savedInstallments.installments.reduce((sum,i)=>sum+Number(i.amountSyp),0)!==expected||
-    savedResult.problems.length!==faultNames.length||savedResult.phases.costs.closingEmployeeId!==(mode==='periodic'?85:80))throw Error('Saved result mismatch '+JSON.stringify({savedInstallments,closer:savedResult.phases?.costs?.closingEmployeeId,problems:savedResult.problems?.length}));
+    savedResult.problems.length!==faultNames.length+1||savedResult.problems.some(p=>p.status!=='resolved')||savedResult.phases.costs.closingEmployeeId!==(mode==='periodic'?85:80))throw Error('Saved result mismatch '+JSON.stringify({savedInstallments,closer:savedResult.phases?.costs?.closingEmployeeId,problems:savedResult.problems?.length}));
  if(mode==='periodic'){
    await page.getByRole('button',{name:'Fixture reopen saved result'}).click();
    await page.getByText('تَطبيق الصيانة',{exact:true}).click();
    await page.getByRole('button',{name:/إجراء الصيانة/}).click();
-   for(const details of faultNames){await fault(details).getByText('محلول',{exact:true}).waitFor();if(await fault(details).getByText('مسودة',{exact:true}).count())throw Error('Saved problem still draft');}
+   for(const details of [...faultNames, 'Existing fault']){await fault(details).getByText('محلول',{exact:true}).waitFor();if(await fault(details).getByText('مسودة',{exact:true}).count())throw Error('Saved problem still draft');}
    await page.getByRole('button',{name:/تكاليف الصيانة والقرار/}).click();
    await page.getByText('جدول الأقساط مُعتمد — تم إنشاء الاستحقاقات',{exact:true}).waitFor();
    await page.getByLabel('موظف التسكير',{exact:true}).getByText('Extra branch closer',{exact:true}).waitFor();
    if(sent.length!==1)throw Error('Read-only reopen wrote');
-   console.log('PASS periodic result reopened: four saved faults, confirmed installments and closer');
+   console.log('PASS periodic result reopened: five saved faults, confirmed installments and closer');
  }
  console.log('PASS integrated',mode,sent[0].path);
 
