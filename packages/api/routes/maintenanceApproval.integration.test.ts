@@ -52,7 +52,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    CREATE TABLE installed_devices(id int,customer_id int,device_model_id int,status text);
    CREATE TABLE spare_parts(id int,compatible_device_ids jsonb,name text,code text,is_active bool DEFAULT true,deleted_at timestamptz);
    CREATE TABLE service_requests(id int,linked_open_task_id int,status text,closed_at timestamptz);
-   CREATE TABLE service_request_problems(id serial,open_task_id int);
+   CREATE TABLE service_request_problems(id bigserial,open_task_id int);
    CREATE TABLE service_agreements(id int,installed_device_id int,agreement_number text,status text,start_date date,end_date date,agreement_date date);
    CREATE TABLE open_task_periodic_payload(open_task_id int,commitment_status text,commitment_visit_date date,commitment_grace_days int,commitment_source text,commitment_classified_at timestamp,updated_at timestamp);
    CREATE TABLE open_tasks(id int primary key,task_type text,client_id int,device_id int,status text,branch_id int,priority text,expected_date date,contract_id int,em_pre_state_id int,em_post_state_id int,em_costs_id int,em_action_id int,source_service_request_id int,team_snapshot jsonb,created_at timestamptz default now(),maintenance_installment_id int,assigned_team_key text,assigned_for_date date);
@@ -683,6 +683,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
     browserApp.get('/fixture-fault-count/:id',async(req,res)=>{
       const count=await q(`SELECT
         (SELECT count(*)::int FROM service_request_problems WHERE open_task_id=$1) AS n,
+        (SELECT count(*)::int FROM service_request_problems WHERE open_task_id=$1 AND status IN ('reported','confirmed')) AS unresolved,
         (SELECT count(*)::int FROM emergency_installments WHERE open_task_id=$1) AS installments,
         (SELECT count(*)::int FROM visit_task_results r JOIN visit_tasks v ON v.id=r.visit_task_id WHERE v.source_open_task_id=$1) AS results`,[req.params.id]);
       res.json(count.rows[0]);
@@ -733,11 +734,12 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
       CREATE TABLE service_request_audit_log(service_request_id int,event_type text,event_payload jsonb,actor_user_id int,actor_role text,note text);
       INSERT INTO service_requests(id,linked_open_task_id,status,beneficiary_client_id) VALUES(45,10,'promoted',3),(46,11,'promoted',4);
       UPDATE open_tasks SET source_service_request_id=CASE id WHEN 10 THEN 45 ELSE 46 END WHERE id IN (10,11);
+      INSERT INTO service_request_problems(open_task_id,service_request_id,installed_device_id,problem_type_id,details,status,added_during_phase,created_by_user_id,creator_role_snapshot) SELECT id,source_service_request_id,device_id,45,'Existing fault',CASE WHEN id=10 THEN 'reported' ELSE 'confirmed' END,'intake',1,'operator' FROM open_tasks WHERE id IN (10,11);
     `);
     await runBrowser('visits');
     const savedFaults = await q("SELECT open_task_id,details,status,resolution_visit_task_id,no_resolve_reason,resolution_notes FROM service_request_problems ORDER BY open_task_id,details");
     assert.deepEqual(savedFaults.rows.map((r:any)=>[r.open_task_id,r.details,r.status,Number(r.resolution_visit_task_id),r.no_resolve_reason,r.resolution_notes]),
-      [[10,'Draft A','resolved',106,null,'repair Draft A'],[10,'Draft B','resolved',106,null,'repair Draft B'],[11,'Draft A','resolved',107,null,'repair Draft A'],[11,'Draft B','resolved',107,null,'repair Draft B'],[11,'Draft C','resolved',107,null,'repair Draft C'],[11,'Draft D','resolved',107,null,'repair Draft D']]);
+      [[10,'Draft A','resolved',106,null,'repair Draft A'],[10,'Draft B','resolved',106,null,'repair Draft B'],[10,'Existing fault','resolved',106,null,'repair Existing fault'],[11,'Draft A','resolved',107,null,'repair Draft A'],[11,'Draft B','resolved',107,null,'repair Draft B'],[11,'Draft C','resolved',107,null,'repair Draft C'],[11,'Draft D','resolved',107,null,'repair Draft D'],[11,'Existing fault','resolved',107,null,'repair Existing fault']]);
     assert.equal((await q("SELECT * FROM service_request_audit_log WHERE event_type='problem_added'")).rowCount,6);
     const periodicPlan=await q("SELECT amount_syp,confirmed FROM emergency_installments WHERE open_task_id=11");
     assert.ok(periodicPlan.rows.every(i=>i.confirmed));

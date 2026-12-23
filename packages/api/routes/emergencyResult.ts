@@ -716,7 +716,8 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
           ORDER BY created_at ASC`,
         [taskId],
       );
-      problems = problemsRes.rows;
+      // pg returns BIGSERIAL ids as strings; the wizard and approval require numeric ids.
+      problems = problemsRes.rows.map(problem => ({ ...problem, id: Number(problem.id) }));
       derivedOutcome = await computeDerivedOutcome(taskId);
     }
 
