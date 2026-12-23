@@ -11,6 +11,7 @@ const stageReversal = read('./installationActivationReversal.ts');
 const openTasksRoute = read('../routes/openTasks.ts');
 const collectionPage = read('../../web/src/pages/tasks/CollectionTaskDetail.tsx');
 const emergencyRoute = read('../routes/emergencyResult.ts');
+const maintenanceReversal = read('./maintenanceReversal.ts');
 const periodicTasks = read('./periodicMaintenanceTasks.ts');
 
 const between = (source: string, start: string, end: string) => {
@@ -64,28 +65,33 @@ test('collection: the task page no longer reverses a visit result, so it cannot 
   assert.match(actions.slice(actions.indexOf('task.collectionReversal')), /^task\.collectionReversal\?\.reversedAt\) \{\s*return <div[^>]*>تم عكس هذا التحصيل\.<\/div>;\s*\}\s*return null;/);
 });
 
-test('maintenance: an edit undoes what the previous decision created before the task turns active', () => {
+test('maintenance: a revert undoes what the previous decision created before the task turns active', () => {
   // The next periodic remembers the task whose «تمت» created it.
   const generate = between(periodicTasks, 'export async function generateNextPeriodicMaintenanceTask(', 'export async function createManualPeriodicMaintenanceTask(');
   assert.match(generate, /source_context_type, source_context_id[\s\S]*'periodic_result', \$8[\s\S]*completedPeriodicTaskId,\s*\],/);
 
-  const costs = between(emergencyRoute, "router.put('/:taskId/costs'", "router.put('/:taskId/parts'");
-  // The saved result is read under lock before it is overwritten.
-  assert.ok(costs.indexOf('FROM emergency_result_costs WHERE id = $1 FOR UPDATE') < costs.indexOf('UPDATE emergency_result_costs'));
-  const statusAt = costs.indexOf("UPDATE open_tasks SET status = $1 WHERE id = $2");
-  const before = costs.slice(0, statusAt);
-  // performed → other: the generated next periodic is cancelled first (unique active periodic per device).
-  assert.match(before, /previousDecision === 'performed' && finalDecision !== 'performed'[\s\S]*cancelUntouchedCreatedTask\([\s\S]*source_context_type = 'periodic_result' AND source_context_id = \$1/);
-  // needs_followup → other: the legacy follow-up is cancelled and unlinked.
-  assert.match(before, /previousFollowUpId != null && finalDecision !== 'needs_followup'[\s\S]*cancelUntouchedCreatedTask\([\s\S]*SET follow_up_task_id = NULL/);
+  // DEF-045: a saved result is never overwritten. It is reverted first, then approved again.
+  assert.doesNotMatch(emergencyRoute, /router\.put\('\/:taskId\/costs'/);
+  const approve = between(emergencyRoute, "router.post('/:taskId/approve'", 'recordMaintenanceMovement(');
+  assert.match(approve, /AND reverted_at IS NULL\) AS saved[\s\S]*FOR UPDATE OF vt,ot,fv/);
+  assert.match(approve, /locked\.saved[\s\S]{0,200}throw new ResultValidationError\([^)]*409\)/);
+  assert.match(approve, /if\(!prior\.rowCount\) throw new ResultValidationError\('يجب التراجع عن النتيجة أولاً',409\)/);
+  // A legacy follow-up link stops the approval instead of being dropped or duplicated.
+  assert.match(approve, /if\(prior\?\.follow_up_task_id[\s\S]{0,120}throw new ResultValidationError\([^)]*409\)/);
   // Another open periodic on the device is named, not a database error.
-  assert.match(before, /على الجهاز صيانة دورية مفتوحة أخرى/);
-  // A legacy link survives a re-save, but a follow-up cannot create a second emergency.
-  assert.match(costs.slice(statusAt), /if \(finalDecision === 'needs_followup'\) \{\s*followUpTaskId = previousFollowUpId;/);
-  assert.doesNotMatch(costs.slice(statusAt), /INSERT INTO open_tasks/);
+  const statusAt = approve.indexOf('UPDATE open_tasks SET status=$1');
+  assert.ok(statusAt > 0);
+  assert.match(approve.slice(0, statusAt), /على الجهاز صيانة دورية مفتوحة أخرى/);
+  // The approval opens no second task for a follow-up.
+  assert.doesNotMatch(approve, /INSERT INTO open_tasks/);
 
-  // Cancelled only while untouched; planned or in a visit, the edit is refused.
-  const helper = between(emergencyRoute, 'async function cancelUntouchedCreatedTask', '/**');
-  assert.match(helper, /if \(attempt \|\| !\['open', 'needs_follow_up'\]\.includes\(created\.status\)\) \{\s*throw new ResultValidationError\([\s\S]*409/);
-  assert.match(helper, /SET status = 'cancelled', cancellation_reason = \$2/);
+  // Reverting: the next periodic must be untouched, or the revert is refused.
+  const inspect = between(maintenanceReversal, 'export async function inspectMaintenance(', 'async function restore(');
+  assert.match(inspect, /if\(reverting&&created\.nextPeriodicTaskIds\.length\)[\s\S]*source_context_type='periodic_result' AND source_context_id=\$2 AND assigned_team_key IS NULL[\s\S]*NOT EXISTS\(SELECT 1 FROM visit_tasks[\s\S]*NOT EXISTS\(SELECT 1 FROM contact_target_open_tasks[\s\S]*blocked\('الصيانة الدورية التالية مرتبطة بإجراء'/);
+  // It is cancelled before the task turns active again (unique active periodic per device).
+  const reverse = maintenanceReversal.slice(maintenanceReversal.indexOf('export async function reverseMaintenance('));
+  const cancelAt = reverse.indexOf("UPDATE open_tasks SET status='cancelled',cancellation_reason=$2");
+  const restoreAt = reverse.indexOf("restore(db,'open_tasks'");
+  assert.ok(cancelAt > 0 && restoreAt > cancelAt);
+  assert.match(reverse.slice(cancelAt, restoreAt), /if\(!child\.rowCount\) throw new MaintenanceReversalError/);
 });

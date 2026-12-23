@@ -585,8 +585,8 @@ WHERE d.status = 'active'
 
 | الملف | العلاقة |
 |-------|---------|
-| [GAP-006](../trackers/GAPS-TRACKER.md#gap-006) | الثغرة الأساسية |
-| [GAP-021](../trackers/GAPS-TRACKER.md#gap-021) | تضارب `open_tasks.branch_id` vs `clients.branch_id` |
+| [GAP-006](../trackers/GAPS-TRACKER.md#gap-006-client-cross-branch-lookup-missing--عالية--جديد) | الثغرة الأساسية |
+| [GAP-021](../trackers/GAPS-TRACKER.md#gap-021-branch-context-inconsistency--متوسطة--جديد) | تضارب `open_tasks.branch_id` vs `clients.branch_id` |
 | [domains/clients.md](../domains/clients.md) | دستور الزبائن — يحتاج تحديث §6 |
 | [domains/installed-devices.md](../domains/installed-devices.md) | دستور الأجهزة — يحتاج توضيح `branch_id` |
 | [domains/open-tasks.md](../domains/open-tasks.md) | دستور المهام — يحتاج تحديث BR-1 |
