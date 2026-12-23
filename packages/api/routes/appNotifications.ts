@@ -19,6 +19,7 @@ import type { Request } from 'express';
 import { requireAppAuth } from '../middleware/appAuth.js';
 import pool from '../db.js';
 import { appError, sendAppError } from '../utils/appErrors.js';
+import { registerDeviceToken } from '../services/appNotifications/deviceRegistration.js';
 
 const router = Router();
 
@@ -157,6 +158,8 @@ router.get('/', requireAppAuth, async (req, res) => {
  *     description: >
  *       The user is identified by the bearer token, never by the body (§F.2).
  *       Idempotent: the app re-POSTs whenever token, user or locale changes.
+ *       Any other registration holding the same FCM token is removed, so a
+ *       changed `device_id` replaces the old row instead of adding a second.
  *     security: [{ bearerAuth: [] }]
  *     responses:
  *       200: { description: Registration stored }
@@ -179,28 +182,7 @@ router.post('/register-token', requireAppAuth, async (req, res) => {
 
     await client.query('BEGIN');
 
-    // A handset that changed hands: the previous account's row still points at
-    // this exact FCM token, so its pushes would land on a device that person no
-    // longer controls. FCM issues one token per app install, so a token seen
-    // under another account is always stale, never concurrent.
-    await client.query(
-      `DELETE FROM app_notification_registrations
-        WHERE fcm_token = $1 AND app_account_id <> $2`,
-      [token, appAccountId],
-    );
-
-    await client.query(
-      `INSERT INTO app_notification_registrations
-         (app_account_id, device_id, platform, fcm_token, locale)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (app_account_id, device_id) DO UPDATE
-         SET fcm_token  = EXCLUDED.fcm_token,
-             platform   = EXCLUDED.platform,
-             locale     = EXCLUDED.locale,
-             updated_at = NOW()`,
-      [appAccountId, deviceId, platform, token, locale],
-    );
-
+    await registerDeviceToken(client, { appAccountId, deviceId, platform, token, locale });
     await client.query('COMMIT');
     return res.json({ message: 'تم تسجيل رمز الجهاز بنجاح' });
   } catch (err) {
