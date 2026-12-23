@@ -1,3 +1,4 @@
+import { issueTaskResultReceipt } from '../services/resultReceipts.js';
 import { maintenanceClosers } from '../services/contractClosers.js';
 import { confirmRestoredOperation } from '../services/maintenanceDevice.js';
 import {getVisitTeamEmployeeIds} from '../policies/fieldVisitPolicy.js';
@@ -1468,6 +1469,7 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
         },
       });
 
+    await issueTaskResultReceipt(db, resultId);
     const visitCompletion=await checkAndCompleteVisit(context.visitId,recordedBy,db);
     await db.query('COMMIT');
     return res.json({resultId,costsId,taskStatus:newTaskStatus,visitCompletion,nextPeriodicTask,supersededPeriodicTask,directWorkshopRetrieval:directWorkshopRetrievalResult});

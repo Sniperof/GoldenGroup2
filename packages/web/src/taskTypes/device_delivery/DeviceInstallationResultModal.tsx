@@ -271,56 +271,6 @@ export default function DeviceInstallationResultModal({
   );
   const paymentGap = totalPaidSyp - partsTotal;
 
-  function printReceipt() {
-    const rows = parts.map((part) => {
-      const qty = Number(part.quantity) || 1;
-      const unit = part.source === 'customer_stock' ? 0 : Number(part.unit_price) || 0;
-      const total = unit * qty;
-      const sourceLabel = part.source === 'customer_stock' ? 'مدفوعة مسبقا / مخزون الزبون'
-        : part.source === 'company_stock' ? 'مخزون الشركة' : 'إدخال يدوي';
-      const placementLabel = part.placement_state === 'installed' ? 'مركبة' : 'مسلمة للمخزون';
-      return `<tr><td>${part.part_name || '-'}</td><td>${PART_TYPE_LABELS[part.maintenance_type] || '-'}</td><td>${sourceLabel}</td><td>${placementLabel}</td><td>${qty}</td><td>${formatSyp(unit)}</td><td>${formatSyp(total)}</td></tr>`;
-    }).join('');
-    const paymentRows = paymentEntries
-      .filter((entry) => entry.method && Number(entry.amountValue) > 0)
-      .map((entry, index) => {
-        const method = entry.method === 'hand' ? 'يد'
-          : entry.method === 'transfer' ? 'حوالة'
-            : entry.method === 'barter' ? 'مقايضة' : '-';
-        const detail = entry.method === 'barter'
-          ? entry.barterDescription || '-'
-          : entry.currency === 'usd'
-            ? `${entry.amountValue} $ × ${entry.exchangeRate || '-'}`
-            : `${entry.amountValue} ل.س`;
-        return `<tr><td>الدفعة ${index + 1}</td><td>${method}</td><td>${detail}</td><td>${formatSyp(paymentEntrySyp(entry))}</td></tr>`;
-      }).join('');
-    const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>وصل تركيب جهاز</title><style>
-      body{font-family:Arial,Tahoma,sans-serif;margin:28px;color:#0f172a} h1{font-size:22px;margin:0 0 6px} .muted{color:#64748b;font-size:12px}
-      .box{border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-top:14px} table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}
-      th,td{border:1px solid #e2e8f0;padding:8px;text-align:right} th{background:#f8fafc;color:#475569}.total{font-weight:800;font-size:15px}
-      .sign{display:flex;gap:36px;margin-top:28px}.sign div{flex:1;border-top:1px solid #cbd5e1;padding-top:8px;color:#475569}
-      @media print{button{display:none}}
-    </style></head><body>
-      <button onclick="window.print()">طباعة</button>
-      <h1>وصل تركيب جهاز</h1>
-      <div class="muted">المهمة #${taskId} · ${new Date().toLocaleString('ar-SY')}</div>
-      <div class="box"><strong>الزبون:</strong> ${task?.clientName || task?.client_name || '-'}<br><strong>العقد/الجهاز:</strong> ${task?.contractNumber || task?.contract_number || '-'} ${task?.deviceModelName || task?.device_model_name || ''}</div>
-      <div class="box"><strong>القطع</strong><table><thead><tr><th>القطعة</th><th>النوع</th><th>المصدر</th><th>المصير</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr></thead><tbody>${rows || '<tr><td colspan="7">لا توجد قطع</td></tr>'}</tbody></table></div>
-      <div class="box"><strong>الدفع</strong><table><thead><tr><th>البند</th><th>الطريقة</th><th>التفاصيل</th><th>القيمة</th></tr></thead><tbody>${paymentRows || '<tr><td colspan="4">لا توجد دفعات مسجلة</td></tr>'}</tbody></table></div>
-      <div class="box total">الإجمالي: ${formatSyp(partsTotal)}<br>المدفوع: ${formatSyp(totalPaidSyp)}<br>المتبقي: ${formatSyp(Math.max(0, partsTotal - totalPaidSyp))}</div>
-      ${invoiceNotes ? `<div class="box"><strong>ملاحظات الفاتورة:</strong><br>${invoiceNotes}</div>` : ''}
-      <div class="sign"><div>توقيع المستلم</div><div>توقيع الفني</div></div>
-    </body></html>`;
-    const receiptWindow = window.open('', '_blank');
-    if (!receiptWindow) {
-      setError('تعذر فتح نافذة الوصل. تحقق من إعدادات المتصفح.');
-      return;
-    }
-    receiptWindow.document.write(html);
-    receiptWindow.document.close();
-    receiptWindow.focus();
-  }
-
   async function submit() {
     setError(null);
     if (correction) {
@@ -703,13 +653,7 @@ export default function DeviceInstallationResultModal({
                     <div className="text-sm font-black text-slate-800">الدفع والوصل</div>
                     <div className="text-xs text-slate-500">خاص بالقطع المباعة أثناء التركيب. قطع مخزون الزبون تظهر بقيمة معدومة لأنها مدفوعة مسبقا.</div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={printReceipt}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-50"
-                  >
-                    طباعة وصل
-                  </button>
+
                 </div>
 
                 <div className="grid gap-3 md:grid-cols-2">

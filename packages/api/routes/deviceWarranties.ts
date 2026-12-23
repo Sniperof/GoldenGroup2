@@ -1,3 +1,4 @@
+import { issueOfficeMovementReceipt } from '../services/resultReceipts.js';
 import express from 'express';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -468,10 +469,11 @@ router.post('/:id/payments', requirePermission('contracts.edit'), async (req, re
         b.entryType ?? 'collection', installmentId,
       ],
     );
-    await recordGoldenWarrantyPaymentMovement(client, Number(rows[0].id), actorId);
+    const receiptMovementId = await recordGoldenWarrantyPaymentMovement(client, Number(rows[0].id), actorId);
     if (installmentId != null) {
       await client.query('SELECT recompute_warranty_installment_balance($1)', [installmentId]);
     }
+    await issueOfficeMovementReceipt(client, receiptMovementId, rows[0].method);
     await client.query('COMMIT');
     res.status(201).json(mapPayment(rows[0]));
   } catch (err) {

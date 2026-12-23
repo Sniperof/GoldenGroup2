@@ -1432,6 +1432,23 @@ export function withStatementFxReference(row: any): string {
   return ref ? `${stored} — ${ref.label}` : stored;
 }
 
+// Office-only receipts on the account statement; the original finance/customer
+// permissions still apply and no contact-only scope grants access to documents.
+router.get('/:id/account-receipts', requirePermission('clients.account_statement.view'), async (req,res)=>{
+  const context=getRequiredAuthContext(req);
+  const clientId=Array.isArray(req.params.id)?req.params.id[0]:req.params.id;
+  const subject=await loadClientSubject(clientId!);
+  if(!subject)return res.status(404).json({error:'الزبون غير موجود'});
+  const access=canViewClient(context,subject);
+  if(!access.allowed)return forbidClientAccess(res,access.reason);
+  const {rows}=await pool.query(`
+    SELECT rr.id,rr.receipt_number AS "receiptNumber",rr.issued_at AS "issuedAt",rr.voided_at AS "voidedAt",
+      rr.replaces_receipt_id AS "replacesReceiptId",rr.snapshot,rr.branch_id
+      FROM result_receipts rr WHERE rr.client_id=$1 AND rr.office_movement_id IS NOT NULL ORDER BY rr.id DESC`,[clientId]);
+  return res.set('Cache-Control','no-store').json(rows.filter(r=>authorize(context,{permission:'clients.account_statement.view',branchId:r.branch_id}).allowed)
+    .map(({branch_id,...document})=>document));
+});
+
 router.get('/:id/account-statement', requirePermission('clients.account_statement.view'), async (req, res) => {
   try {
     const authContext = getRequiredAuthContext(req);

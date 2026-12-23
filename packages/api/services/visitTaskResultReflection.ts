@@ -1,3 +1,4 @@
+import { issueTaskResultReceipt } from './resultReceipts.js';
 // ============================================================
 // visitTaskResultReflection.ts
 // ============================================================
@@ -2451,6 +2452,7 @@ async function applyGiftResult(
         detachedBooking,
       })],
     );
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, giftRecordIds, visitCompleted: completion.completed };
@@ -2824,6 +2826,7 @@ async function applyGoldenOfferResult(
         })],
       );
     }
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, visitCompleted: completion.completed, createdWarrantyIds };
@@ -3090,6 +3093,7 @@ async function applyGoldenCardResult(
         })],
       );
     }
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, visitCompleted: completion.completed, deliveredCount };
@@ -3605,6 +3609,7 @@ async function applyDeliveryResult(
       })],
     );
 
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -3953,6 +3958,7 @@ export async function applyDeviceInstallationResult(
       })],
     );
 
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -5680,6 +5686,8 @@ export async function applyDeviceReturnResult(
       before: stageBefore,
     });
 
+    await issueTaskResultReceipt(db, visitTaskResultId);
+
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -7121,6 +7129,7 @@ async function applyCollectionResult(
         detachedBooking,
       })],
     );
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');

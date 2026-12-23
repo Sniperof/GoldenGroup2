@@ -1,3 +1,4 @@
+import { issueOfficeMovementReceipt } from '../services/resultReceipts.js';
 // DEC-CT-02: service_agreements — independent from contracts.
 //
 // Covers third-party devices we service (no sale on our books). The schema
@@ -338,7 +339,8 @@ router.post('/:id/payments', requirePermission('contracts.edit'), async (req, re
   try {
     await client.query('BEGIN');
     const row = await insertPayment(client, Number(a.id), n.values, actorId);
-    await recordServiceAgreementPaymentMovement(client, Number(row.id), actorId);
+    const receiptMovementId = await recordServiceAgreementPaymentMovement(client, Number(row.id), actorId);
+    await issueOfficeMovementReceipt(client, receiptMovementId, row.method);
     await client.query('COMMIT');
     res.status(201).json(mapPayment(row));
   } catch (err) {

@@ -1536,6 +1536,7 @@ export const api = {
     delete: (id: number) => request<any>(`/employees/${id}`, { method: 'DELETE' }),
   },
   clients: {
+    accountReceipts: (id: number) => request<import('../components/tasks/ReceiptDocumentsModal').ReceiptDocument[]>(`/clients/${id}/account-receipts`),
     // branchId narrows a GLOBAL viewer to one branch (sent as X-Branch-Id, the
     // header the list endpoint reads); null/undefined lets the server scope.
     list: (branchId?: number | null) => request<any[]>(
@@ -2041,6 +2042,7 @@ export const api = {
     update: (id: number, data: any) => request<any>(`/emergency-tickets/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   },
   openTasks: {
+    receipts: (id: number) => request<import('../components/tasks/ReceiptDocumentsModal').ReceiptDocument[]>(`/open-tasks/${id}/receipts`),
     create: (data: any) => request<any>('/open-tasks', { method: 'POST', body: JSON.stringify(data) }),
     listByClient: (clientId: number) => request<any[]>(`/open-tasks/client/${clientId}`),
     listByDevice: (deviceId: number) => request<any[]>(`/open-tasks/device/${deviceId}`),

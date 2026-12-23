@@ -35,7 +35,7 @@ export default function EmergencyTaskDetail() {
       },
     ],
     indicator: (data: TaskDetailData) => <MaintenanceIndicator task={data.task} />,
-    headerActions: (data: TaskDetailData) => hasResultFor(data) && (
+    headerActions: (data: TaskDetailData) => hasResultFor(data) && !data.task.hasPostActivationResult && !data.task.hasIssuedReceipts && (
       <Button
         variant="secondary"
         size="sm"
