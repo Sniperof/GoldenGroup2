@@ -66,7 +66,7 @@ const STOCK_CTE = `
     -- Maintenance parts handed over without mounting, less what a later
     -- maintenance mounted from them.
     SELECT 3, p.id::bigint, 'emergency_maintenance', ot.id::text,
-           'مهمة طارئة #' || ot.id::text,
+           CASE ot.task_type WHEN 'periodic_maintenance' THEN 'مهمة دورية #' ELSE 'مهمة طارئة #' END || ot.id::text,
            COALESCE(vtr.closed_at::date::text, fv.scheduled_date::text, ot.updated_at::date::text),
            COALESCE('spare_part_' || p.spare_part_id::text, 'emergency_part_' || p.id::text),
            COALESCE(p.maintenance_type, 'Accessory'),
