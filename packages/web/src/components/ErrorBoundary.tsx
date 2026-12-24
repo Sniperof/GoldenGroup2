@@ -9,6 +9,8 @@ interface Props {
 
 interface BoundaryProps extends Props {
     onHome: () => void;
+    /** The current address; moving to another one clears a shown error. */
+    address: string;
 }
 
 interface State {
@@ -42,6 +44,14 @@ class RecoveryBoundary extends Component<BoundaryProps, State> {
 
     public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
         console.error('Uncaught rendering error:', error, errorInfo);
+    }
+
+    // Clears the error only. Keying the boundary by address instead would rebuild
+    // healthy pages, and lose their state, whenever they write to the URL.
+    public componentDidUpdate(prevProps: BoundaryProps, prevState: State) {
+        if (prevState.hasError && this.state.hasError && prevProps.address !== this.props.address) {
+            this.retry();
+        }
     }
 
     private retry = () => {
@@ -100,7 +110,7 @@ export function ErrorBoundary({ children }: Props) {
     const location = useLocation();
     const navigate = useNavigate();
     return (
-        <RecoveryBoundary key={location.pathname + location.search} onHome={() => navigate('/')}>
+        <RecoveryBoundary address={location.pathname + location.search} onHome={() => navigate('/')}>
             {children}
         </RecoveryBoundary>
     );
