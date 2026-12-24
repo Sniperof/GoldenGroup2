@@ -8,10 +8,13 @@ import { api } from '../../../lib/api';
 import { usePermissions } from '../../../hooks/usePermissions';
 import ServiceAgreementForm, {
   emptyServiceAgreementDraft,
+  serviceAgreementDraftError,
   serviceAgreementPayloadFromDraft,
   type ServiceAgreementDraft,
 } from '../../../components/devices/ServiceAgreementForm';
 import ServiceAgreementPaymentsModal from '../../../components/devices/ServiceAgreementPaymentsModal';
+import { alertDialog, confirmDialog } from '../../../lib/dialogs';
+import { agreementHasEnded, firstPeriodicNotice, maintenancePlanLabel } from '../../../lib/serviceAgreement';
 
 type Props = {
   device: any;
@@ -59,7 +62,7 @@ export function ServiceAgreementsSection({ device, onChanged }: Props) {
   useEffect(() => { fetchAgreements(); }, [fetchAgreements]);
 
   const activeAgreement = useMemo(
-    () => agreements.find((agreement) => agreement.status === 'active') ?? null,
+    () => agreements.find((agreement) => agreement.status === 'active' && !agreementHasEnded(agreement)) ?? null,
     [agreements],
   );
 
@@ -74,10 +77,12 @@ export function ServiceAgreementsSection({ device, onChanged }: Props) {
       setError('لا يمكن إنشاء اتفاق خدمة قبل اكتمال الزبون والفرع على الجهاز.');
       return;
     }
+    const draftError = serviceAgreementDraftError(draft);
+    if (draftError) { setError(draftError); return; }
     setSaving(true);
     setError('');
     try {
-      await api.serviceAgreements.create({
+      const saved = await api.serviceAgreements.create({
         ...serviceAgreementPayloadFromDraft(draft),
         customerId: Number(device.customerId),
         customerName: device.customerName || `#${device.customerId}`,
@@ -88,10 +93,34 @@ export function ServiceAgreementsSection({ device, onChanged }: Props) {
         externalDeviceNotes: device.externalDeviceNotes ?? null,
       });
       setOpen(false);
+      const notice = firstPeriodicNotice(saved?.firstPeriodic);
+      if (notice) void alertDialog(notice);
       await fetchAgreements();
       onChanged?.();
     } catch (err: any) {
       setError(err?.message || 'تعذر إنشاء اتفاق الخدمة.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function closeAgreement(agreement: any, status: 'completed' | 'cancelled') {
+    const message = status === 'completed'
+      ? 'إنهاء الاتفاقية؟ لا تُولَّد بعدها دوريات جديدة، ويبقى المتبقي من رسومها على الزبون. الدورية المفتوحة حالياً تبقى حتى تُلغيها.'
+      : 'إلغاء الاتفاقية؟ يُبطَل المتبقي غير المدفوع من رسومها، ولا يمكن التراجع. إن كان الزبون دفع، يمكنك إعادة المبلغ من «الدفعات». الدورية المفتوحة حالياً تبقى حتى تُلغيها.';
+    if (!await confirmDialog({
+      message,
+      confirmText: status === 'cancelled' ? 'إلغاء الاتفاقية' : 'إنهاء الاتفاقية',
+      cancelText: 'رجوع',
+      tone: status === 'cancelled' ? 'danger' : 'default',
+    })) return;
+    setSaving(true);
+    try {
+      await api.serviceAgreements.update(agreement.id, { status });
+      await fetchAgreements();
+      onChanged?.();
+    } catch (err: any) {
+      void alertDialog(err?.message || 'تعذر تحديث الاتفاقية.');
     } finally {
       setSaving(false);
     }
@@ -109,11 +138,11 @@ export function ServiceAgreementsSection({ device, onChanged }: Props) {
       key: 'status',
       label: 'الحالة',
       render: (agreement) => {
-        const status = STATUS_LABEL[agreement.status] ?? { label: labelOf({}, agreement.status), cls: 'bg-slate-100 text-slate-600' };
+        const status = agreementHasEnded(agreement) ? { label: 'منتهٍ', cls: 'bg-amber-100 text-amber-700' } : STATUS_LABEL[agreement.status] ?? { label: labelOf({}, agreement.status), cls: 'bg-slate-100 text-slate-600' };
         return <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${status.cls}`}>{status.label}</span>;
       },
     },
-    { key: 'maintenancePlan', label: 'الخطة', render: (agreement) => <span className="text-sm text-slate-700">{agreement.maintenancePlan || '—'}</span> },
+    { key: 'maintenancePlan', label: 'الخطة', render: (agreement) => <span className="text-sm text-slate-700">{maintenancePlanLabel(agreement)}</span> },
     { key: 'visitsCount', label: 'الزيارات', render: (agreement) => <span className="text-sm text-slate-700">{agreement.visitsCount ?? '—'}</span> },
     { key: 'startDate', label: 'البداية', render: (agreement) => <span className="text-sm text-slate-700">{fmt(agreement.startDate)}</span> },
     { key: 'endDate', label: 'النهاية', render: (agreement) => <span className="text-sm text-slate-700">{fmt(agreement.endDate)}</span> },
@@ -129,15 +158,39 @@ export function ServiceAgreementsSection({ device, onChanged }: Props) {
     {
       key: 'payments',
       label: '',
-      render: (agreement) => Number(agreement.feeSyp) > 0 ? (
-        <button
-          type="button"
-          onClick={() => setPaymentsFor(agreement)}
-          className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-sky-700 hover:bg-sky-50"
-        >
-          الدفعات
-        </button>
-      ) : null,
+      render: (agreement) => (
+        <div className="flex items-center gap-1.5">
+          {Number(agreement.feeSyp) > 0 && (
+            <button
+              type="button"
+              onClick={() => setPaymentsFor(agreement)}
+              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-sky-700 hover:bg-sky-50"
+            >
+              الدفعات
+            </button>
+          )}
+          {canEdit && agreement.status === 'active' && (
+            <>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => closeAgreement(agreement, 'completed')}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+              >
+                إنهاء
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => closeAgreement(agreement, 'cancelled')}
+                className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+              >
+                إلغاء
+              </button>
+            </>
+          )}
+        </div>
+      ),
     },
   ];
 

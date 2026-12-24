@@ -5,12 +5,17 @@ export * from './types/authorization.js';
 export * from './contracts/roles.js';
 export * from './telemarketingOutcomes.js';
 export * from './membraneEfficiency.js';
+export * from './maintenanceReadings.js';
 export * from './deviceTaskEligibility.js';
 export * from './taskResultPolicy.js';
 export * from './complaints.js';
 export * from './branchReach.js';
+export * from './permissionScopeSupport.js';
 export * from './appAccounts.js';
 export * from './zoneMapWire.js';
 export * from './fx.js';
 export * from './displayLabels.js';
 export * from './stationOrder.js';
+
+export * from "./maintenanceProblemOutcome.js";
+export * from "./deviceDiscountPrice.js";

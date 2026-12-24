@@ -20,14 +20,20 @@ export function normalizeServiceAgreementPayment(p: PaymentInput): { error: stri
     return { error: 'نوع الحركة غير صالح' };
   }
   const amountValue = Number(p.amountValue);
-  if (!Number.isFinite(amountValue) || amountValue < 0) return { error: 'amountValue غير صالح' };
-  const exchangeRate = p.exchangeRate != null && p.exchangeRate !== '' ? Number(p.exchangeRate) : null;
-  const amountSyp = p.amountSyp != null && p.amountSyp !== '' ? Number(p.amountSyp)
-    : p.method === 'barter' && p.barterValueSyp != null ? Number(p.barterValueSyp)
-    : (exchangeRate ? amountValue * exchangeRate : amountValue);
+  if (!Number.isFinite(amountValue) || amountValue < 0) return { error: 'مبلغ الدفعة غير صالح' };
+  const currency = String(p.method === 'usd_cash' ? 'USD' : p.currency ?? 'SYP').trim().toUpperCase();
+  if (!['SYP', 'USD'].includes(currency)) return { error: 'عملة الدفعة غير صالحة' };
+  const exchangeRate = currency === 'USD' ? Number(p.exchangeRate) : null;
+  if (exchangeRate != null && !(Number.isFinite(exchangeRate) && exchangeRate > 0)) {
+    return { error: 'سعر الصرف مطلوب للدفع بالدولار' };
+  }
+  // The SYP value is always derived here, never taken from the caller.
+  const amountSyp = Math.round((p.method === 'barter' && p.barterValueSyp != null && p.barterValueSyp !== ''
+    ? Number(p.barterValueSyp) : amountValue * (exchangeRate ?? 1)) * 100) / 100;
+  if (!Number.isFinite(amountSyp) || amountSyp <= 0) return { error: 'مبلغ الدفعة يجب أن يكون أكبر من صفر' };
   return {
     values: {
-      method: p.method, currency: p.currency ?? 'SYP', amountValue, exchangeRate, amountSyp,
+      method: p.method, currency, amountValue, exchangeRate, amountSyp,
       referenceNumber: p.referenceNumber ?? null, barterName: p.barterName ?? null,
       barterValueSyp: p.method === 'barter' ? amountSyp : (p.barterValueSyp ?? null),
       transferCompanyId: p.transferCompanyId ?? null, receivedByEmployeeId: p.receivedByEmployeeId ?? null,
@@ -41,11 +47,11 @@ export async function insertServiceAgreementPayment(db: any, agreementId: number
     `INSERT INTO service_agreement_payments
        (agreement_id, method, currency, amount_value, exchange_rate, amount_syp,
         reference_number, barter_name, barter_value_syp, transfer_company_id,
-        received_by_employee_id, notes, entry_type)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+        received_by_employee_id, notes, entry_type, submission_key)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
     [agreementId, v.method, v.currency, v.amountValue, v.exchangeRate, v.amountSyp,
      v.referenceNumber, v.barterName, v.barterValueSyp, v.transferCompanyId,
-     v.receivedByEmployeeId ?? actorId, v.notes, v.entryType],
+     v.receivedByEmployeeId ?? actorId, v.notes, v.entryType, v.submissionKey ?? null],
   );
   return rows[0];
 }

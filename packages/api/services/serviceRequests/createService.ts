@@ -1,6 +1,6 @@
 import { maintenanceAddress, resolveBranchForServiceGeoUnit } from './branchResolutionService.js';
 import type { AuthContext } from '@golden-crm/shared';
-import { authorize, resolveListAccessScope } from '../authorizationService.js';
+import { authorize, defaultWriteBranchId, resolveListAccessScope } from '../authorizationService.js';
 // ============================================================
 // serviceRequests/createService.ts
 // ============================================================
@@ -170,11 +170,31 @@ function validateMandatory(
 
 const MAX_REF_RETRIES = 3;
 
+// Request types where the intermediary role does not apply (name nomination
+// shows the requester as the intermediary of every nominated name itself).
+const NO_REFERRER_TYPES = new Set(['golden_warranty', 'agent_license', 'name_nomination', 'account_creation']);
+
+/**
+ * Staff intake (office, telemarketer, client page): a registered client who
+ * asks for a service for another client is that request's intermediary, as
+ * the app's «مقدم الطلب هو الوسيط» mode does (DEC-016). Applied when the
+ * staff surface named no intermediary; the mobile app keeps its own choice.
+ */
+export function withRequesterAsReferrer(input: CreateServiceRequestInput): CreateServiceRequestInput {
+  if (input.channel === 'mobile_app') return input;
+  if (NO_REFERRER_TYPES.has(input.requestType ?? 'emergency_maintenance')) return input;
+  if (input.requesterClientId == null || input.beneficiaryClientId == null) return input;
+  if (Number(input.requesterClientId) === Number(input.beneficiaryClientId)) return input;
+  if (input.referrerClientId != null || input.referrerUserId != null || input.referrerExternal != null) return input;
+  return { ...input, referrerClientId: input.requesterClientId };
+}
+
 export async function createServiceRequest(
-  input: CreateServiceRequestInput,
+  rawInput: CreateServiceRequestInput,
   db?: PoolClient,
   operator?: AuthContext,
 ): Promise<ServiceResult<CreatedServiceRequest>> {
+  let input = withRequesterAsReferrer(rawInput);
   const validation = validateMandatory(input);
   if (validation.ok !== true) {
     return validation as ServiceResult<CreatedServiceRequest>;
@@ -204,7 +224,9 @@ export async function createServiceRequest(
           branchResolutionReason: device.branch_id ? 'installed_device_branch' : 'device_branch_missing',
           branchResolutionGeoUnitId: geoId };
       } else {
-        const coverage = await resolveBranchForServiceGeoUnit(geoId, tx.client);
+        // A tie between equally near branches goes to the employee's own branch.
+        const coverage = await resolveBranchForServiceGeoUnit(geoId, tx.client,
+          { preferBranchId: operator ? defaultWriteBranchId(operator) : null });
         input = { ...input, branchId: coverage.branchId, branchResolutionStatus: coverage.status,
           branchResolutionReason: coverage.reason, branchResolutionGeoUnitId: geoId,
           deviceSource: 'external_device', contractId: null };
@@ -214,7 +236,14 @@ export async function createServiceRequest(
         if ((input.branchId == null && resolveListAccessScope(operator, permission).scope !== 'GLOBAL')
           || !authorize(operator, { permission, branchId: input.branchId, assignedUserId: null }).allowed) {
           await rollbackTx(tx);
-          return { ok: false, code: 'service_request_subject_forbidden' };
+          return {
+            ok: false,
+            code: 'service_request_subject_forbidden',
+            details: {
+              reason: input.branchId == null ? 'branch_unresolved' : 'branch_out_of_scope',
+              branchResolutionStatus: input.branchResolutionStatus ?? null,
+            },
+          };
         }
       }
     }

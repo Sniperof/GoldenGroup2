@@ -1,3 +1,5 @@
+import ReceiptDocumentsModal from '../../components/tasks/ReceiptDocumentsModal';
+import { useContactRead } from '../../lib/contactRead';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, FileSearch, ReceiptText } from '../../components/ui/icons';
 import { Link, useNavigate } from 'react-router-dom';
@@ -64,6 +66,7 @@ function StatementSkeleton() {
 }
 
 export function AccountStatementTab({ client }: Props) {
+  const contact = useContactRead();
   const navigate = useNavigate();
   const today = useMemo(() => new Date(), []);
   const [from, setFrom] = useState(() => toInputDate(shiftMonths(today, -6)));
@@ -74,6 +77,7 @@ export function AccountStatementTab({ client }: Props) {
   const [viewMode, setViewMode] = useState<'due' | 'total'>('due');
   const [data, setData] = useState<AccountStatementResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // «ذمم بلا مهمة تحصيل» for this client — one small call; silently hidden when
   // the viewer lacks tasks.collection.view or the call fails.
@@ -82,6 +86,7 @@ export function AccountStatementTab({ client }: Props) {
   useEffect(() => {
     let active = true;
     setUncovered(null);
+    if (contact) return;
     api.uncoveredReceivables.summary({ clientId: client.id })
       .then(s => { if (active) setUncovered({ count: s.total.count, amountSyp: s.total.amountSyp }); })
       .catch(() => { /* no permission / not available → no indicator */ });
@@ -94,7 +99,7 @@ export function AccountStatementTab({ client }: Props) {
 
     setLoading(true);
     setError(null);
-    api.clients.getAccountStatement(client.id, { from, to, types: selectedTypes, view: viewMode })
+    api.clients.getAccountStatement(client.id, { from, to, types: selectedTypes, view: viewMode }, contact)
       .then(result => {
         if (active) setData(result);
       })
@@ -261,6 +266,9 @@ export function AccountStatementTab({ client }: Props) {
           {error}
         </div>
       )}
+
+      {!contact && <div className="flex justify-start"><button type="button" className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700" onClick={()=>setReceiptsOpen(true)}><ReceiptText className="h-4 w-4"/> وصولات القبض المكتبي</button></div>}
+      {receiptsOpen && <ReceiptDocumentsModal source="client" id={client.id} onClose={()=>setReceiptsOpen(false)}/>}
 
       <SmartTable<AccountStatementEntry>
         title="كشف الحساب"

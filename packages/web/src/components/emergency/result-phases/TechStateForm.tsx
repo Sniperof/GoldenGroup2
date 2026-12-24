@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, Loader2, Save } from '../../ui/icons';
-import { evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
+import { maintenanceNotesRequired, evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
 import { api, type EmergencyResultContext } from '../../../lib/api';
 import DSSelect from '../../ui/Select';
 import Card from '../../ui/Card';
@@ -205,8 +205,11 @@ export default function TechStateForm({ phase, taskId, resultContext, initialDat
     }
     setSaving(true); setError('');
     try {
-      const save = phase === 'pre' ? api.emergencyResult.savePreState : api.emergencyResult.savePostState;
-      await save(taskId, buildPayload(), resultContext);
+      const payload=buildPayload();
+      if(maintenanceNotesRequired(payload)&&!payload.additionalNotes?.trim())
+        throw new Error('عند نقص أي قراءة يجب توضيح السبب في الملاحظات');
+      if(!resultContext.draft) throw new Error('المسودة غير متاحة');
+      resultContext.draft[phase==='pre'?'preState':'postState']=payload;
       onSaved();
       if (andNext && onNext) onNext();
     } catch (err: any) { setError(err.message || 'فشل الحفظ'); }
@@ -220,7 +223,7 @@ export default function TechStateForm({ phase, taskId, resultContext, initialDat
       {/* Header */}
       <div className="px-5 py-3.5 border-b border-slate-100 bg-rose-50/50 flex items-center justify-between">
         <h3 className="font-bold text-slate-800 text-base">{title}</h3>
-        {initialData && <Badge variant="success" size="sm">محفوظة ✓</Badge>}
+        {initialData && <Badge variant="success" size="sm">{readOnly?'محفوظة':'في المسودة'} ✓</Badge>}
       </div>
 
       {/* Comparison strip (post phase only) */}

@@ -1,3 +1,5 @@
+import {inspectMaintenance,isMaintenance} from './maintenanceReversal.js';
+import {readingKeys,validateReading} from './maintenanceApproval.js';
 // ============================================================
 // resultCorrection.ts — simple correction of a recorded result (DEC-023 D17)
 // ============================================================
@@ -57,6 +59,7 @@ const technicalNotes = (table: string): FieldDef => ({
 
 /** D17 by task type. `reading` marks the types whose journal names a reading. */
 export const CORRECTABLE_RESULT_FIELDS: Record<string, { fields: FieldDef[]; reading?: boolean }> = {
+  emergency_maintenance:{fields:[]}, periodic_maintenance:{fields:[]},
   installment_collection: { fields: [notes({ table: 'visit_task_installment_collection_results', column: 'notes' })] },
   device_delivery: {
     fields: [
@@ -146,6 +149,7 @@ async function loadResult(db: Db, openTaskId: number, resultId: number, lock: bo
 }
 
 export interface CorrectionAuthorizer {
+  maintenance?:(db:Db,visitId:number,lock:boolean)=>Promise<boolean>;
   /** field_visits.edit_results on the visit branch. */
   visit: (branchId: number) => boolean;
   /** The office key that records this task type, in the task branch. */
@@ -156,6 +160,8 @@ export interface CorrectionAuthorizer {
 async function assertCorrectable(db: Db, result: LoadedResult, authorizer: CorrectionAuthorizer, lock: boolean) {
   if (result.channel === 'field_visit') {
     if (result.visitId == null) throw new ResultCorrectionError('النتيجة غير مرتبطة بزيارة', 404);
+    if(isMaintenance(result.taskType)&&!await authorizer.maintenance?.(db,result.visitId,lock))
+      throw new ResultCorrectionError('الزيارة خارج نطاق صلاحيتك',403);
     const state = await loadVisitEditState(db, result.visitId, lock);
     if (state && !authorizer.visit(state.branchId)) {
       throw new ResultCorrectionError('ليست لديك صلاحية تعديل نتائج زيارات هذا الفرع', 403);
@@ -378,6 +384,12 @@ export async function describeResultCorrection(
   if (!spec) throw new ResultCorrectionError('لا توجد حقول قابلة للتصحيح البسيط لهذا النوع — استخدم التراجع');
   let blockedReason: string | null = null;
   try { await assertCorrectable(db, result, authorizer, false); } catch (error) { blockedReason = (error as Error).message; }
+  if(isMaintenance(result.taskType)){
+    let fields:any[]=[];
+    if(!blockedReason)try{fields=(await maintenanceFields(db,result,false)).fields.map(({section,column,...publicField})=>publicField)}
+    catch(e){blockedReason=(e as Error).message}
+    return {resultId,taskType:result.taskType,channel:result.channel,allowed:!blockedReason,blockedReason,fields,reading:null,saved:null};
+  }
   const fields = [];
   for (const field of spec.fields) {
     fields.push({ key: field.key, label: field.label, kind: field.kind, options: field.options ?? null,
@@ -410,6 +422,10 @@ export async function correctTaskResult(
   if (!spec) throw new ResultCorrectionError('لا توجد حقول قابلة للتصحيح البسيط لهذا النوع — استخدم التراجع');
   await assertCorrectable(db, result, input.authorizer, true);
 
+  if(isMaintenance(result.taskType)){
+    if(input.reading) throw new ResultCorrectionError('حدد مرحلة القراءة',400);
+    return correctMaintenance(db,result,input.changes??{},why,input.userId);
+  }
   const changes = input.changes ?? {};
   const unknown = Object.keys(changes).filter(key => !spec.fields.some(field => field.key === key));
   if (unknown.length > 0) {
@@ -495,4 +511,78 @@ export async function correctTaskResult(
     resultId: result.id,
     corrected: edits.map(edit => edit.field.key).concat(readingEdit ? ['reading'] : []),
   };
+}
+const maintenanceLabels=['نوع المصدر','عيار المصدر','ضغط المياه','كاسر الضغط','عيار الحنفية','ضغط المضخة','عيار الخرج','عيار الدخل','التدفق','حجم الكأس','ترانس التعقيم','لمبة التعقيم','سليفة التعقيم','عيار الهاي برشر','لو برشر','عيار الخزان','نوع القسام','ترانس المضخة','صباب الخامسة','التوصيلة','الملاحظات'];
+async function maintenanceFields(db:Db,r:LoadedResult,lock:boolean){
+  if(r.channel!=='field_visit')throw new ResultCorrectionError('سياق زيارة الصيانة مطلوب');
+  let state;
+  try {state=await inspectMaintenance(db,r.openTaskId,r.id,lock,false)}
+  catch(e){throw new ResultCorrectionError((e as Error).message)}
+  const {before,after,created,detail}=state;
+  const fields:Array<{key:string;label:string;value:string|null;kind:'text';section:string;column:string}>=[];
+  function field(section:string,column:string,label:string){
+    const value=after[section][column];
+    fields.push({key:section+'.'+column,label,value:value==null?null:String(value),kind:'text',section,column});
+  }
+  if(after.action&&!detail.operational) field('action','technician_notes','ملاحظات الفني');
+  if(after.costs&&!detail.operational){
+    field('costs','invoice_notes','ملاحظات الفاتورة الوصفية');
+    if(!detail.refusal&&!created.workshopRetrievals.length&&!created.followUpTaskIds.length&&
+       !['cancelled','not_performed'].includes(detail.decision)) field('costs','closing_notes','ملاحظات الإغلاق');
+  }
+  if(!detail.operational&&!['completed','closed','cancelled'].includes(after.task.status)){
+    for(const phase of ['pre','post']){
+      const k=phase+'State',row=after[k];
+      if(!row||row.id===before[k]?.id||row.phase!==phase||Number(row.open_task_id)!==r.openTaskId||
+         Number(row.installed_device_id)!==Number(after.task.device_id)||row.voided_at)continue;
+      [...readingKeys,'additionalNotes'].forEach((key,i)=>field(k,TECH_STATE_COLUMN_MAP[key],(phase==='pre'?'قبل · ':'بعد · ')+maintenanceLabels[i]));
+    }
+  }
+  return {fields,state};
+}
+
+async function correctMaintenance(db:PoolClient,r:LoadedResult,changes:Record<string,unknown>,why:string,user:number){
+ const {fields,state}=await maintenanceFields(db,r,true);
+ const payload=structuredClone(state.row.payload);
+ const edits=[];
+ for(const [key,value] of Object.entries(changes)){
+    const f=fields.find(x=>x.key===key);
+    if(!f)throw new ResultCorrectionError('الحقل محمي أو مجمد، لا يمكن تصحيحه مباشرة',400);
+    const next=clean(value)||null;
+    if(same(next,f.value))continue;
+    payload.after[f.section][f.column]=next;
+    edits.push({...f,next});
+ }
+ if(!edits.length)throw new ResultCorrectionError('لا يوجد تغيير للحفظ',400);
+ await db.query("SELECT set_config('app.change_context','result_correction',true),set_config('app.change_reason',$1,true)",[why]);
+ const tables:Record<string,string>={action:'emergency_maintenance_actions',costs:'emergency_result_costs',preState:'device_technical_states',postState:'device_technical_states'};
+ for(const section of Object.keys(tables)){
+   const changesHere=edits.filter(e=>e.section===section);
+   if(!changesHere.length)continue;
+   const row=payload.after[section];
+   if(section.endsWith('State')){
+     const b=readingToCamel(row);
+     try{validateReading(b)}catch(e){throw new ResultCorrectionError((e as Error).message,400)}
+     const check=evaluateMembraneEfficiency(b.membraneInputTds,b.membraneOutputTds);
+     if(check.status==='invalid')throw new ResultCorrectionError(membraneEfficiencyIssueMessage(check.issue),400);
+   }
+   const cols=changesHere.map((e,i)=>e.column+'=$'+(i+2));
+   const changed=await db.query(`UPDATE ${tables[section]} t SET ${cols.join(',')} WHERE id=$1 AND to_jsonb(t)=$${cols.length+2}::jsonb RETURNING to_jsonb(t) updated`,
+     [row.id,...changesHere.map(e=>e.next),JSON.stringify(state.after[section])]);
+   if(!changed.rowCount)throw new ResultCorrectionError('تغيّرت البيانات أثناء التصحيح');
+   payload.after[section]=changed.rows[0].updated;
+ }
+ for(const e of edits){
+   if(e.column==='closing_notes'){
+     const changed=await db.query('UPDATE visit_task_results SET closing_notes=$2 WHERE id=$1 AND closing_notes IS NOT DISTINCT FROM $3',[r.id,e.next,e.value]);
+     if(!changed.rowCount)throw new ResultCorrectionError('ملاحظات الإغلاق غير متطابقة');
+   }
+   await db.query(`INSERT INTO task_activity_log(task_id,event_type,performed_by,old_value,new_value,reason,reference_id,tx_id,source,context)
+    VALUES($1,'result_corrected',$2,$3,$4,$5,$6,txid_current(),'app','result_correction')`,
+   [r.openTaskId,user,e.label+' '+(e.value??'—'),e.label+' '+(e.next??'—'),why,r.id]);
+ }
+ await db.query('UPDATE visit_task_results SET updated_at=now() WHERE id=$1',[r.id]);
+ payload.correction={previousEffect:state.row.effect,user,why,keys:edits.map(e=>e.key)};
+ await db.query('INSERT INTO task_result_effects(visit_task_result_id,effect_type,payload) VALUES ($1,$2,$3::jsonb)',[r.id,r.taskType,JSON.stringify(payload)]);
+ return {resultId:r.id,corrected:edits.map(e=>e.key)};
 }

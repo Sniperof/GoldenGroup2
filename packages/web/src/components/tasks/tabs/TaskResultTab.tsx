@@ -3,7 +3,9 @@
 // attempt (visits and office results) as a vertical timeline.
 // A visit result is read-only here and is edited from its visit (DEC-023 D1);
 // only an office result carries its revert on this page (DEC-027 §3).
-import type { ComponentType, ReactNode } from 'react';
+import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { api } from '../../../lib/api';
+import { publicErrorText } from '../../../lib/uiErrors';
 import { Link } from 'react-router-dom';
 import {
   Ban, CheckCircle2, ChevronLeft, CircleDashed, Clock, Footprints, Info, Link2, RotateCcw, Store, XCircle,
@@ -67,6 +69,43 @@ function derivedOutcome(finalDecision: string | null, task: any, preOffers: any[
   return 'غير مسجلة بعد';
 }
 
+const REASON_CATALOG: Record<string, Record<string, string>> = {
+  emergency_maintenance: { rescheduled: 'emergency_maintenance_reschedule_reasons', cancelled: 'emergency_cancelled_reason' },
+  periodic_maintenance: { rescheduled: 'periodic_maintenance_reschedule_reasons', cancelled: 'visit_cancellation_reasons' },
+  device_activation: { activation_failed: 'device_activation_failure_reasons', device_issue: 'device_activation_reschedule_reasons' },
+  device_delivery: { rescheduled: 'device_delivery_reschedule_reasons', delivery_failed: 'device_delivery_failure_reasons' },
+  device_disconnection: { rescheduled: 'device_disconnection_reschedule_reasons', disconnection_failed: 'device_disconnection_failure_reasons' },
+  device_installation: { installation_incomplete: 'installation_incomplete_reason', refused_installation: 'installation_refusal_reason' },
+  device_checkup: { reschedule: 'device_checkup_reschedule_reasons', customer_refused_checkup: 'device_checkup_refusal_reasons' },
+  device_retrieval: { reschedule: 'device_retrieval_reschedule_reasons', customer_refused_retrieval: 'device_retrieval_refusal_reasons' },
+  device_return: { reschedule: 'device_return_reschedule_reasons', customer_refused_return: 'device_return_refusal_reasons' },
+  device_transfer: { reschedule: 'device_transfer_reschedule_reasons', customer_refused_transfer: 'device_transfer_refusal_reasons' },
+  installment_collection: { paid_partial: 'collection_partial_payment_reasons', rescheduled: 'collection_reschedule_reasons', refused_to_pay: 'collection_refusal_reasons' },
+  golden_warranty_offer: { rescheduled: 'golden_offer_followup_reasons', cancelled: 'golden_offer_rejection_reasons' },
+  golden_warranty_card_delivery: { rescheduled: 'golden_card_followup_reasons', cancelled: 'golden_card_rejection_reasons' },
+};
+
+function LastAttemptReason({ category, code, label }: { category?: string; code?: string; label?: string }) {
+  const [lookup, setLookup] = useState<{ category: string; code: string; label?: string }>();
+  useEffect(() => {
+    if (!category || !code || label) return;
+    let active = true;
+    api.systemLists.getItemsByCode(category)
+      .then(items => {
+        if (!active) return;
+        const reason = /^\d+$/.test(code)
+          ? items.find(item => String(item.id) === code)
+          : items.find(item => item.value === code);
+        setLookup({ category, code, label: publicErrorText(reason?.metadata?.label) ?? publicErrorText(reason?.value) });
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [category, code, label]);
+
+  const configuredLabel = lookup?.category === category && lookup?.code === code ? lookup?.label : null;
+  return <span className="text-rose-700">{label ?? configuredLabel ?? publicErrorText(code) ?? 'سبب غير محدد'}</span>;
+}
+
 export interface TaskResultTabProps {
   task: any;
   hasResult: boolean;
@@ -77,9 +116,11 @@ export interface TaskResultTabProps {
   rendererProps?: Partial<TaskResultRendererProps>;
   /** Actions on the result from the task type — office revert only (§3.5). */
   resultActions?: ReactNode;
+  /** The type's own sections, e.g. the faults of a maintenance. */
+  resultSections?: ReactNode;
 }
 
-export default function TaskResultTab({ task, hasResult, attempts = [], ResultRenderer, rendererProps, resultActions }: TaskResultTabProps) {
+export default function TaskResultTab({ task, hasResult, attempts = [], ResultRenderer, rendererProps, resultActions, resultSections }: TaskResultTabProps) {
   const taskType = task.taskType ?? task.task_type;
   const statusLabel = labelOf(OPEN_TASK_STATUS_LABELS, task.status);
   const isTerminal = TERMINAL_STATUSES.has(task.status);
@@ -185,7 +226,15 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
             {lastAttempt && (
               <Field label="موعد آخر محاولة" value={`${formatDate(lastAttempt.scheduledDate ?? lastAttempt.closedAt)}${lastAttempt.scheduledTime ? ` · ${String(lastAttempt.scheduledTime).slice(0, 5)}` : ''}`} />
             )}
-            {(detail?.reasonCode || lastAttempt) && <Field label="سبب آخر محاولة" value={detail?.reasonCode ? <span className="text-rose-700">{detail.reasonCode}</span> : null} />}
+            {(detail?.reasonCode || detail?.reasonLabel || lastAttempt) && (
+              <Field label="سبب آخر محاولة" value={detail?.reasonCode || detail?.reasonLabel ? (
+                <LastAttemptReason
+                  category={REASON_CATALOG[taskType]?.[detail.finalDecision]}
+                  code={detail.reasonCode ?? undefined}
+                  label={publicErrorText(detail.reasonLabel)}
+                />
+              ) : null} />
+            )}
             {cancelledBeforeScheduling && <Field label="سبب الإلغاء" value={<span className="text-rose-700">{task.cancellationReason ?? '—'}</span>} />}
             {supersession?.byOpenTaskId && (
               <Field label="مهمة التغطية" value={
@@ -198,6 +247,8 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
           {resultActions}
         </div>
       </SectionShell>
+
+      {resultSections}
 
       <SectionShell id="attempts" title="محاولات التنفيذ" subtitle="كل زيارة أو نتيجة من المكتب محاولة مستقلة؛ آخر نتيجة فعّالة تنعكس على المهمة">
         {attempts.length > 0 ? (

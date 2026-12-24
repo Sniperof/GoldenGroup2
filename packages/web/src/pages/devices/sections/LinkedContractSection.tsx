@@ -2,7 +2,8 @@
 // We surface only the legal/commercial header — the deep contract view
 // remains accessible via the "صفحة العقد" link.
 
-import { CONTRACT_STATUS_LABELS, labelOf } from '@golden-crm/shared';
+import { CONTRACT_STATUS_LABELS } from '@golden-crm/shared';
+import { saleSubtypeLabel } from '../../../lib/paymentLabels';
 import { ExternalLink, FileText } from '../../../components/ui/icons';
 import { Link } from 'react-router-dom';
 import { SectionShell } from './SectionShell';
@@ -42,7 +43,7 @@ export function LinkedContractSection({ contract }: Props) {
       </SectionShell>
     );
   }
-  const st = CONTRACT_STATUS_LABEL[contract.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, contract.status) };
+  const st = CONTRACT_STATUS_LABEL[contract.status] ?? { cls: 'bg-slate-100 text-slate-600', label: 'حالة غير محددة' };
 
   return (
     <SectionShell
@@ -114,7 +115,7 @@ export function LinkedContractSection({ contract }: Props) {
         </div>
         <div>
           <div className="text-xs text-slate-400 font-bold mb-1">نوع البيع</div>
-          <div className="font-semibold text-slate-700">{contract.saleSubtype ?? '—'}</div>
+          <div className="font-semibold text-slate-700">{saleSubtypeLabel(contract.saleSubtype)}</div>
         </div>
       </div>
     </SectionShell>

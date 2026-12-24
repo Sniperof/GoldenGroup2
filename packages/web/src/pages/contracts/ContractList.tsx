@@ -11,6 +11,7 @@ import BranchScopeIndicator from '../../components/BranchScopeIndicator';
 import type { Contract } from '../../lib/types';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
+import { deviceModelName } from '../../lib/deviceModelLabel';
 import { usePermissions } from '../../hooks/usePermissions';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
@@ -171,7 +172,7 @@ export default function ContractList() {
     }, []);
     useEffect(() => {
         api.deviceModels.list({ activeOnly: true })
-            .then((rows) => setDeviceModelOptions((rows as any[]).map((m) => ({ id: m.id, name: m.name ?? m.modelName ?? String(m.id) }))))
+            .then((rows) => setDeviceModelOptions((rows as any[]).map((m) => ({ id: m.id, name: deviceModelName(m) }))))
             .catch(() => setDeviceModelOptions([]));
     }, []);
 

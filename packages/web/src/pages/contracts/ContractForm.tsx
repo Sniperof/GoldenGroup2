@@ -17,7 +17,7 @@ import type { VisitContractCreationContext } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import { useCurrentUsdRate } from '../../hooks/useCurrentUsdRate';
-import { labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { deviceDiscountPrice, labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
 import MapPicker from '../../components/MapPicker';
 import GeoSmartSearch, { buildPath as buildGeoPath, pathToSelection as geoPathToSelection, isInstallationGeoSelected, deepestGeoId } from '../../components/GeoSmartSearch';
 import type { GeoSelection } from '../../components/GeoSmartSearch';
@@ -257,6 +257,11 @@ export default function ContractForm() {
     const visitCreationId = rawVisitCreationId && /^\d+$/.test(rawVisitCreationId) && Number(rawVisitCreationId) > 0
         ? Number(rawVisitCreationId)
         : null;
+    // DEF-050: the device-demo task the contract comes from (a visit may hold several).
+    const rawVisitTaskCreationId = !isEdit ? searchParams.get('visitTaskId') : null;
+    const visitTaskCreationId = rawVisitTaskCreationId && /^\d+$/.test(rawVisitTaskCreationId) && Number(rawVisitTaskCreationId) > 0
+        ? Number(rawVisitTaskCreationId)
+        : null;
     const currentUser = useAuthStore(s => s.user);
     const hasPermission = useAuthStore(s => s.hasPermission);
     const getPermissionScope = useAuthStore(s => s.getPermissionScope);
@@ -296,11 +301,11 @@ export default function ContractForm() {
     const [detailedVisits, setDetailedVisits] = useState<any[]>([]);
     const [selectedTask, setSelectedTask] = useState<any | null>(null);
     const [selectedOffer, setSelectedOffer] = useState<any | null>(null);
-    // Derived — always false to allow full editing/additional parts per user request
-    const isOfferLocked = false;
-
     const [sourceOpenTaskId, setSourceOpenTaskId] = useState<number | null>(null);
     const [sourceTaskOfferId, setSourceTaskOfferId] = useState<number | null>(null);
+    // DEC-CT-26: the linked offer's terms (device, discount, items, payment type,
+    // schedule) are read-only. The server enforces the same rule.
+    const isOfferLocked = sourceTaskOfferId != null;
     const [saleReferenceNumber, setSaleReferenceNumber] = useState<string | null>(null);
     const [selectedOfferVisitId, setSelectedOfferVisitId] = useState<string | null>(null);
     const [selectedOfferTaskId, setSelectedOfferTaskId] = useState<string | null>(null);
@@ -317,7 +322,7 @@ export default function ContractForm() {
             return;
         }
         const creationContextRequest = visitCreationId
-            ? api.contracts.getCreationContextForVisit(visitCreationId)
+            ? api.contracts.getCreationContextForVisit(visitCreationId, visitTaskCreationId)
             : Promise.resolve(null);
 
         creationContextRequest
@@ -508,6 +513,8 @@ export default function ContractForm() {
                     // Signature the device line-item sync effect waits for before
                     // arming, so it preserves the restored items on initial load.
                     restoredLineItemSigRef.current = `${c.deviceModelId || ''}|${restoredDiscountId ? Number(restoredDiscountId) : ''}`;
+                    restoredBasePriceRef.current = Number(c.basePrice);
+                    restoredDevicePriceRef.current = c.lineItems?.find((li: any) => li.itemType === 'device')?.unitPrice ?? null;
 
                     // Plan §2.3 — warranty months/visits. The device-change effect
                     // (zeroing logic below) is now opt-out on initial load so this
@@ -586,7 +593,7 @@ export default function ContractForm() {
                 setLoadError(err?.message ?? 'تعذّر تجهيز نموذج العقد');
             })
             .finally(() => setLoading(false));
-    }, [isEdit, editId, rawVisitCreationId, visitCreationId, hasPermission]);
+    }, [isEdit, editId, rawVisitCreationId, visitCreationId, visitTaskCreationId, hasPermission]);
 
     // ─── 1. Customer & Legal ───
     const [customerSearch, setCustomerSearch] = useState('');
@@ -708,7 +715,9 @@ export default function ContractForm() {
     // locally; a persisted one is unconfirmed on the server (draft only, refused
     // when an installment has payments) — the next save + confirm takes today's rate.
     const handleUnconfirmSchedule = async () => {
-        if (!await confirmDialog('إلغاء تأكيد جدول الأقساط؟ سيُفتح الجدول للتعديل ويُلغى سعر الصرف المثبَّت، ويُثبَّت سعر اليوم عند التأكيد من جديد.')) return;
+        if (!await confirmDialog(isOfferLocked
+            ? 'تحديث سعر الصرف؟ يُلغى السعر المثبَّت، ويُثبَّت سعر اليوم عند تأكيد الجدول من جديد. مبالغ الأقساط بالليرة وتواريخها لا تتغير.'
+            : 'إلغاء تأكيد جدول الأقساط؟ سيُفتح الجدول للتعديل ويُلغى سعر الصرف المثبَّت، ويُثبَّت سعر اليوم عند التأكيد من جديد.')) return;
         if (persistedInstallmentsConfirmed && isEdit && editId) {
             setUnconfirming(true);
             try {
@@ -828,17 +837,20 @@ export default function ContractForm() {
     // has settled, then arm it to respond normally to genuine user changes.
     const lineItemSyncArmedRef = useRef<boolean>(!isEdit);
     const restoredLineItemSigRef = useRef<string | null>(isEdit ? null : '');
+    const restoredBasePriceRef = useRef<number | null>(null);
+    const restoredDevicePriceRef = useRef<number | null>(null);
     useEffect(() => {
-        if (isOfferLocked) return;
+        // A saved linked contract keeps its items; a new one is priced below from the offer.
+        if (isOfferLocked && isEdit) return;
         if (!lineItemSyncArmedRef.current) {
             // Restore hasn't applied yet — leave line items untouched.
             if (restoredLineItemSigRef.current === null) return;
             const currentSig = `${deviceModelId}|${selectedDiscountId}`;
-            // Restored values are now in effect → arm without rebuilding (preserve
-            // the saved items). If they already differ, the user changed something
-            // first, so arm and fall through to sync.
-            lineItemSyncArmedRef.current = true;
+            // Same device and discount as saved: keep the saved price, however often
+            // this effect re-runs (the discount list loads later, and the catalog
+            // price may have changed since). Arm only on a real change.
             if (currentSig === restoredLineItemSigRef.current) return;
+            lineItemSyncArmedRef.current = true;
         }
         if (saleSubtype === 'free') {
             // Free-sale / gift contracts keep the selected device informational only.
@@ -852,12 +864,14 @@ export default function ContractForm() {
         }
         
         let devicePrice = 0;
-        if (selectedOffer && deviceModelId === selectedOffer.deviceModelId && String(selectedDiscountId) === String(selectedOffer.appliedDeviceDiscountId || '')) {
+        if (isEdit && restoredDevicePriceRef.current != null && restoredLineItemSigRef.current === `${deviceModelId}|${selectedDiscountId}`) {
+            devicePrice = Number(restoredDevicePriceRef.current);
+        } else if (selectedOffer && deviceModelId === selectedOffer.deviceModelId && String(selectedDiscountId) === String(selectedOffer.appliedDeviceDiscountId || '')) {
             devicePrice = Number(selectedOffer.totalAmount) || 0;
         } else {
             const disc = deviceDiscounts.find(d => d.id === Number(selectedDiscountId));
             devicePrice = disc
-                ? Math.round(selectedDevice.basePrice * (1 - disc.percentage / 100))
+                ? deviceDiscountPrice(Number(selectedDevice.basePrice), Number(disc.percentage)).netPrice
                 : selectedDevice.basePrice;
         }
 
@@ -865,7 +879,7 @@ export default function ContractForm() {
             const nonDevice = prev.filter((i: LineItem) => i.itemType !== 'device');
             return [{ itemType: 'device' as const, description: selectedDevice.nameAr || selectedDevice.name, quantity: 1, unitPrice: devicePrice }, ...nonDevice];
         });
-    }, [selectedDevice, selectedDiscountId, deviceDiscounts, isOfferLocked, saleSubtype, selectedOffer, deviceModelId]);
+    }, [selectedDevice, selectedDiscountId, deviceDiscounts, isOfferLocked, isEdit, saleSubtype, selectedOffer, deviceModelId]);
 
     // ─── Effect: auto-populate legal fields from selected customer ───
     // Plan §2 — In edit mode the buyer info was frozen on the contract and
@@ -1013,7 +1027,9 @@ export default function ContractForm() {
     }, [selectedCustomer, visitCreationContext, isEdit]);
 
     const availableOffers = useMemo(() => {
-        if (!selectedTask) return [];
+        // A gift contract has no price, so it cannot carry a priced offer. A saved
+        // contract's source is fixed, so an edit cannot link one either.
+        if (!selectedTask || isEdit || saleSubtype === 'free') return [];
         const taskOffers = getTaskOffers(selectedTask);
         if (taskOffers.length > 0) return taskOffers.filter(isAcceptedUnlinkedOffer);
 
@@ -1024,7 +1040,7 @@ export default function ContractForm() {
         if (!matchingVisit) return [];
         const offers = getOffersForVisit(matchingVisit, selectedTask.id);
         return offers.filter(isAcceptedUnlinkedOffer);
-    }, [selectedTask, detailedVisits]);
+    }, [selectedTask, detailedVisits, isEdit, saleSubtype]);
 
     const handleSelectOffer = useCallback((offer: any) => {
         if (!offer) return;
@@ -1134,17 +1150,30 @@ export default function ContractForm() {
 
     // A visit with exactly one accepted, still-unlinked offer has no ambiguity:
     // apply it immediately so the device, price, payment method and payment plan
-    // are prefilled. The imported values remain editable (`isOfferLocked=false`).
+    // are prefilled, then locked (`isOfferLocked`) as long as the offer is linked.
     // If the task has more than one accepted offer, the supervisor must choose.
     const autoAppliedVisitOfferRef = useRef<number | null>(null);
     useEffect(() => {
-        if (!visitCreationContext || selectedOffer) return;
+        if (!visitCreationContext || selectedOffer || saleSubtype === 'free') return;
         if (visitCreationContext.acceptedOfferCount !== 1 || visitCreationContext.eligibleOffers.length !== 1) return;
         const onlyOffer = visitCreationContext.eligibleOffers[0];
         if (autoAppliedVisitOfferRef.current === Number(onlyOffer.id)) return;
         autoAppliedVisitOfferRef.current = Number(onlyOffer.id);
         handleSelectOffer({ ...onlyOffer, customerResponse: 'accepted', contractId: null });
-    }, [visitCreationContext, selectedOffer, handleSelectOffer]);
+    }, [visitCreationContext, selectedOffer, saleSubtype, handleSelectOffer]);
+
+    // The locked schedule counts from the contract date, so it follows that date
+    // until the contract is saved.
+    useEffect(() => {
+        if (isEdit || !isOfferLocked) return;
+        const start = new Date(contractDate);
+        if (Number.isNaN(start.getTime())) return;
+        setInstallmentDrafts(prev => prev.map(inst => {
+            const due = new Date(start);
+            due.setMonth(due.getMonth() + inst.installmentNumber);
+            return { ...inst, dueDate: due.toISOString().slice(0, 10) };
+        }));
+    }, [contractDate, isEdit, isOfferLocked]);
 
     const handleResetOffer = useCallback(() => {
         setSelectedOffer(null);
@@ -1568,7 +1597,9 @@ export default function ContractForm() {
             // لتوصيف ما سُلّم فعلاً — لكنها بلا أثر مالي قبل الشراء.
             const isNoFinancialObligations = isFreeSale || isTemporarySale;
             const isNoInitialPayments = isFreeSale || isTemporarySale;
-            const finalBasePrice = isNoFinancialObligations ? 0 : (selectedDevice?.basePrice || 0);
+            const sameSavedSelection = isEdit && restoredLineItemSigRef.current === `${deviceModelId}|${selectedDiscountId}`;
+            const importedBase = selectedOffer && deviceModelId === selectedOffer.deviceModelId && Number(selectedDiscountId || 0) === Number(selectedOffer.appliedDeviceDiscountId || 0) ? selectedOffer.basePrice : null;
+            const finalBasePrice = isNoFinancialObligations ? 0 : (sameSavedSelection && restoredBasePriceRef.current != null ? restoredBasePriceRef.current : (importedBase ?? selectedDevice?.basePrice ?? 0));
             const finalPriceVal = isNoFinancialObligations ? 0 : grandTotal;
             const finalPaymentType = isNoInitialPayments ? 'cash' : paymentType;
             const finalInstallmentsCount = (isNoInitialPayments || paymentType === 'cash') ? 0 : installmentDrafts.length;
@@ -1592,7 +1623,10 @@ export default function ContractForm() {
                 sourceVisit: visitCreationContext
                     ? `field_visit:${visitCreationContext.visitId}`
                     : (saleSource === 'device_demo_task' ? (sourceTaskId.trim() || null) : null),
-                ...(visitCreationContext ? { sourceVisitId: visitCreationContext.visitId } : {}),
+                ...(visitCreationContext ? {
+                    sourceVisitId: visitCreationContext.visitId,
+                    sourceVisitTaskId: visitCreationContext.deviceDemoTask.visitTaskId,
+                } : {}),
                 discountId: (isNoFinancialObligations || !selectedDiscountId) ? null : Number(selectedDiscountId),
                 appliedDeviceDiscountId: (isNoFinancialObligations || !selectedDiscountId) ? null : Number(selectedDiscountId),
                 paymentType: finalPaymentType,
@@ -1730,13 +1764,15 @@ export default function ContractForm() {
         invoiceNotes, lineItems, geoSelection, effectiveServiceBranchId, detailedAddress, mapPosition, fatherNameOverride,
         nationalIdOverride, saleSubtype, selectedReferrerIds, sourceOpenTaskId, sourceTaskOfferId, saleReferenceNumber, giftPromises,
         selectedOfferVisitId, selectedOfferTaskId, noClosingReasonId, saleOwnerId, navigate, visitCreationContext,
-        warrantyMonths, warrantyVisits, deliveryDate, installationDate,
+        warrantyMonths, warrantyVisits, deliveryDate, installationDate, selectedOffer,
         buyerBirthDate, buyerGender, buyerMotherName, buyerNationalIdRegistry,
         buyerNationalIdIssuedBy, buyerNationalIdIssueDate, buyerNationalIdBox,
     ]);
 
     const handleSaleSubtypeChange = (subtype: 'definitive' | 'temporary' | 'free') => {
         setSaleSubtype(subtype);
+        // A paying subtype keeps the imported payment plan.
+        if (selectedOffer && saleSubtype === 'definitive' && subtype === 'definitive') return;
         setPaymentEntries([]);
         setConfirmedEntries(new Set());
         setEntryErrors({});
@@ -1748,6 +1784,10 @@ export default function ContractForm() {
         if (subtype === 'free') {
             setSelectedDiscountId('');
             setLineItems([]);
+            if (selectedOffer) handleResetOffer();
+            autoAppliedVisitOfferRef.current = null;
+        } else if (selectedOffer) {
+            handleSelectOffer(selectedOffer);
         }
     };
 
@@ -1921,7 +1961,7 @@ export default function ContractForm() {
                         </div>
                     </div>
                     <div className="flex items-center gap-2">
-                        {!visitCreationContext && (
+                        {!visitCreationContext && !(isEdit && isOfferLocked) && (
                             <button onClick={handleReset} className="flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm font-medium transition-colors">
                                 <RotateCcw className="w-4 h-4" /><span>إعادة تعيين</span>
                             </button>
@@ -2397,6 +2437,14 @@ export default function ContractForm() {
                                     <Lock className="w-4 h-4 text-sky-500" />
                                 </div>
                             </div>
+                        ) : isEdit && isOfferLocked ? (
+                            <div className="border-t border-slate-100 pt-4">
+                                <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 flex items-center gap-2 text-sky-800">
+                                    <Monitor className="w-4 h-4 text-sky-600" />
+                                    <p className="flex-1 text-xs font-bold">مصدر البيع: عرض مسبق من مهمة عرض الجهاز #{sourceOpenTaskId ?? '—'}</p>
+                                    <Lock className="w-4 h-4 text-sky-500" />
+                                </div>
+                            </div>
                         ) : (
                         <div className="grid grid-cols-2 gap-4 border-t border-slate-100 pt-4">
                             <Field label="مصدر البيع السريع">
@@ -2475,7 +2523,7 @@ export default function ContractForm() {
 
                         {/* Two-Step Verification Wizard */}
                         <AnimatePresence>
-                            {saleSource === 'device_demo_task' && selectedCustomer && (
+                            {saleSource === 'device_demo_task' && selectedCustomer && !(isEdit && isOfferLocked) && (
                                 <motion.div
                                     initial={{ height: 0, opacity: 0 }}
                                     animate={{ height: 'auto', opacity: 1 }}
@@ -2513,8 +2561,8 @@ export default function ContractForm() {
                                                     value={selectedTask ? String(selectedTask.id) : ''}
                                                     onChange={(v) => {
                                                         const task = clientTasks.find(t => String(t.id) === v);
+                                                        if (selectedOffer) handleResetOffer();
                                                         setSelectedTask(task || null);
-                                                        setSelectedOffer(null);
                                                         setSourceTaskId(task ? String(task.id) : '');
                                                     }}
                                                     placeholder="اختر المهمة..."
@@ -2570,7 +2618,7 @@ export default function ContractForm() {
                                                                     </div>
                                                                     {o.saleReferenceNumber && (
                                                                         <span className="text-xs bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-mono">
-                                                                            Ref: {o.saleReferenceNumber}
+                                                                            رقم مرجع البيع {o.saleReferenceNumber}
                                                                         </span>
                                                                     )}
                                                                 </button>
@@ -2589,22 +2637,24 @@ export default function ContractForm() {
                 {/* ═══════════════════════════════════════════════════════ */}
                 {/* 3. DEVICE & LOCATION                                    */}
                 {/* ═══════════════════════════════════════════════════════ */}
-                {selectedOffer && (
+                {isOfferLocked && (
                     <div className="flex items-center justify-between gap-3 bg-sky-50/80 border border-sky-300 rounded-xl p-4 shadow-sm mb-4">
                         <div className="flex items-center gap-2 text-sky-800">
-                            <span className="p-1.5 rounded-lg bg-sky-500 text-white animate-pulse">✨</span>
+                            <span className="p-1.5 rounded-lg bg-sky-500 text-white"><Lock className="w-4 h-4" /></span>
                             <div>
-                                <p className="text-xs font-bold">تم تعبئة بيانات العقد تلقائياً من العرض المقبول (البيانات قابلة للتعديل والزيادة بحرية)</p>
-                                <p className="text-xs text-sky-600 mt-0.5">تم استيراد مواصفات الجهاز، السعر، وجدولة الدفعات بنجاح. يمكنك تعديلها وإضافة قطع إضافية.</p>
+                                <p className="text-xs font-bold">العقد مرتبط بعرض مسبق، وشروط العرض مقفلة</p>
+                                <p className="text-xs text-sky-600 mt-0.5">لا يمكن تعديل نوع الجهاز أو الحسم أو البنود أو طريقة الدفع أو الأقساط. باقي البيانات قابلة للتعديل.</p>
                             </div>
                         </div>
-                        <button
-                            type="button"
-                            onClick={handleResetOffer}
-                            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white border border-sky-300 text-sky-700 hover:bg-sky-50 text-xs font-bold transition-all shadow-sm"
-                        >
-                            <span>إعادة تعيين العرض</span>
-                        </button>
+                        {!isEdit && (
+                            <button
+                                type="button"
+                                onClick={handleResetOffer}
+                                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white border border-sky-300 text-sky-700 hover:bg-sky-50 text-xs font-bold transition-all shadow-sm"
+                            >
+                                <span>إلغاء ربط العرض</span>
+                            </button>
+                        )}
                     </div>
                 )}
                 <Section title="الجهاز وعنوان التركيب" icon={Monitor} badge={
@@ -2647,16 +2697,25 @@ export default function ContractForm() {
                                         placeholder="بدون حسم"
                                         ariaLabel="الحسم"
                                         className="w-full"
-                                        options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map((d: any) => ({ value: String(d.id), label: `${d.label} — ${d.percentage}%` }))]}
+                                        options={[{ value: '', label: 'بدون حسم' }, ...(selectedDiscountId && !deviceDiscounts.some(d => Number(d.id) === Number(selectedDiscountId)) ? [{ value: String(selectedDiscountId), label: selectedOffer?.discountPercentage != null ? 'الحسم المحفوظ — ' + selectedOffer.discountPercentage + '%' : 'الحسم المحفوظ' }] : []), ...deviceDiscounts.map((d: any) => ({ value: String(d.id), label: `${d.label} — ${d.percentage}%` }))]}
                                     />
                                     {selectedDiscountId && (() => {
                                         const disc = deviceDiscounts.find(d => d.id === Number(selectedDiscountId));
-                                        if (!disc) return null;
-                                        const discPrice = Math.round(selectedDevice.basePrice * (1 - disc.percentage / 100));
+                                        const imported = selectedOffer && deviceModelId === selectedOffer.deviceModelId && Number(selectedDiscountId) === Number(selectedOffer.appliedDeviceDiscountId);
+                                        const restored = isEdit && restoredDevicePriceRef.current != null &&
+                                            restoredLineItemSigRef.current === String(deviceModelId) + '|' + String(selectedDiscountId);
+                                        if (!disc && !imported && !restored) return null;
+                                        const current = disc ? deviceDiscountPrice(Number(selectedDevice.basePrice), Number(disc.percentage)) : null;
+                                        const net = imported ? Number(selectedOffer.totalAmount) : restored ? Number(restoredDevicePriceRef.current) : current!.netPrice;
+                                        const amount = imported ? selectedOffer.discountAmount : restored
+                                            ? (restoredBasePriceRef.current != null && disc && deviceDiscountPrice(restoredBasePriceRef.current, Number(disc.percentage)).netPrice === net
+                                                ? restoredBasePriceRef.current - net : null)
+                                            : current?.discountAmount;
                                         return (
-                                            <p className="text-xs text-emerald-600 mt-1">
-                                                السعر بعد الحسم: <strong className="font-mono">{String(discPrice)} ل.س</strong>
-                                            </p>
+                                            <div className="text-xs text-emerald-600 mt-1 space-y-1">
+                                                <p>{imported ? 'سعر العرض المقبول:' : 'السعر بعد الحسم:'} <strong className="font-mono">{String(net)} ل.س</strong></p>
+                                                {amount != null && <p>قيمة الحسم <strong>{amount} ل.س</strong></p>}
+                                            </div>
                                         );
                                     })()}
                                 </Field>
@@ -2691,8 +2750,8 @@ export default function ContractForm() {
                                                     <span className="text-sm font-medium text-slate-700">{item.description}</span>
                                                 </td>
                                                 <td className="px-3 py-2.5 w-16">
-                                                    {item.itemType === 'device' ? (
-                                                        <span className="text-sm text-slate-600">1</span>
+                                                    {item.itemType === 'device' || isOfferLocked ? (
+                                                        <span className="text-sm text-slate-600">{item.quantity}</span>
                                                     ) : (
                                                         <input type="number" min={1} value={item.quantity}
                                                             onChange={e => setLineItems(prev => prev.map((li, i) => i === idx ? { ...li, quantity: Math.max(1, parseInt(e.target.value) || 1) } : li))}
@@ -2700,7 +2759,7 @@ export default function ContractForm() {
                                                     )}
                                                 </td>
                                                 <td className="px-3 py-2.5 w-28">
-                                                    {item.itemType === 'device' ? (
+                                                    {item.itemType === 'device' || isOfferLocked ? (
                                                         <span className="text-sm font-mono text-slate-700">{String(item.unitPrice)}</span>
                                                     ) : (
                                                         <input type="number" min={0} value={item.unitPrice}
@@ -2712,7 +2771,7 @@ export default function ContractForm() {
                                                     {String(item.quantity * item.unitPrice)}
                                                 </td>
                                                 <td className="px-3 py-2.5 text-center">
-                                                    {item.itemType !== 'device' && (
+                                                    {item.itemType !== 'device' && !isOfferLocked && (
                                                         <button type="button" onClick={() => setLineItems(prev => prev.filter((_, i) => i !== idx))}
                                                             className="text-red-500 hover:text-red-700 transition-colors">
                                                             <Trash2 className="w-3.5 h-3.5" />
@@ -2737,7 +2796,7 @@ export default function ContractForm() {
                                 </div>
                             )}
                             {/* Add buttons — two-step accessory flow */}
-                            <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 space-y-2">
+                            {!isOfferLocked && <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 space-y-2">
                                 {compatibleSpareParts.length > 0 && (
                                     <div className="flex gap-2 items-center">
                                         {/* Step 1: category */}
@@ -2777,7 +2836,7 @@ export default function ContractForm() {
                                     className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors">
                                     + إضافة رسوم خدمة
                                 </button>
-                            </div>
+                            </div>}
                         </div>
                     )}
 
@@ -2926,7 +2985,7 @@ export default function ContractForm() {
                         <div className="flex gap-3">
                             <button type="button"
                                 disabled={hasConfirmedPayments || isOfferLocked}
-                                title={hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : isOfferLocked ? 'مغلق تلقائياً من العرض' : ''}
+                                title={isOfferLocked ? 'مقفل لأن العقد مرتبط بعرض مسبق' : hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : ''}
                                 onClick={() => { setPaymentType('cash'); setInstallmentDrafts([]); setInstallmentsConfirmed(false); setPersistedInstallmentsConfirmed(false); }}
                                 className={`flex-1 flex items-center justify-center gap-2.5 px-4 py-4 rounded-xl border-2 transition-all ${paymentType === 'cash'
                                     ? 'bg-emerald-50 border-emerald-300 text-emerald-700 shadow-sm'
@@ -2935,7 +2994,7 @@ export default function ContractForm() {
                             </button>
                             <button type="button"
                                 disabled={hasConfirmedPayments || isOfferLocked}
-                                title={hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : isOfferLocked ? 'مغلق تلقائياً من العرض' : ''}
+                                title={isOfferLocked ? 'مقفل لأن العقد مرتبط بعرض مسبق' : hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : ''}
                                 onClick={() => setPaymentType('installment')}
                                 className={`flex-1 flex items-center justify-center gap-2.5 px-4 py-4 rounded-xl border-2 transition-all ${paymentType === 'installment'
                                     ? 'bg-amber-50 border-amber-300 text-amber-700 shadow-sm'
@@ -2943,7 +3002,7 @@ export default function ContractForm() {
                                 <CreditCard className="w-5 h-5" /><span className="text-sm font-bold">أقساط</span>
                             </button>
                         </div>
-                        {hasConfirmedPayments && (
+                        {hasConfirmedPayments && !isOfferLocked && (
                             <p className="text-xs text-slate-400 text-center">
                                 يوجد دفعات مؤكدة — احذفها أولاً لتغيير نوع الدفع
                             </p>
@@ -2955,20 +3014,20 @@ export default function ContractForm() {
                                 <div className="flex gap-2">
                                     <button type="button"
                                         disabled={hasConfirmedPayments || isOfferLocked}
-                                        title={hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : isOfferLocked ? 'مغلق تلقائياً من العرض' : ''}
+                                        title={isOfferLocked ? 'مقفل لأن العقد مرتبط بعرض مسبق' : hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : ''}
                                         onClick={() => setHasDownPayment(true)}
                                         className={`flex-1 py-2 rounded-lg border-2 text-xs font-bold transition-all ${hasDownPayment ? 'bg-sky-50 border-sky-300 text-sky-700' : 'border-slate-200 text-slate-500'} ${(hasConfirmedPayments || isOfferLocked) ? 'opacity-50 cursor-not-allowed' : ''}`}>
                                         نعم
                                     </button>
                                     <button type="button"
                                         disabled={hasConfirmedPayments || isOfferLocked}
-                                        title={hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : isOfferLocked ? 'مغلق تلقائياً من العرض' : ''}
+                                        title={isOfferLocked ? 'مقفل لأن العقد مرتبط بعرض مسبق' : hasConfirmedPayments ? 'يوجد دفعات مؤكدة — احذفها أولاً' : ''}
                                         onClick={() => { setHasDownPayment(false); setPaymentEntries([]); setConfirmedEntries(new Set()); setEntryErrors({}); }}
                                         className={`flex-1 py-2 rounded-lg border-2 text-xs font-bold transition-all ${!hasDownPayment ? 'bg-slate-100 border-slate-300 text-slate-700' : 'border-slate-200 text-slate-500'} ${(hasConfirmedPayments || isOfferLocked) ? 'opacity-50 cursor-not-allowed' : ''}`}>
                                         لا
                                     </button>
                                 </div>
-                                {hasConfirmedPayments && (
+                                {hasConfirmedPayments && !isOfferLocked && (
                                     <p className="text-xs text-slate-400 text-center mt-1">
                                         يوجد دفعات مؤكدة — احذفها أولاً لتغيير الإجابة
                                     </p>
@@ -2981,14 +3040,17 @@ export default function ContractForm() {
                             <div className="space-y-3">
                                 <div className="flex items-center justify-between">
                                     <span className="text-xs font-semibold text-slate-600">{paymentType === 'cash' ? 'الدفعات' : 'الدفعة الأولى'}</span>
-                                    {!isOfferLocked && (
-                                        <button type="button"
-                                            onClick={() => setPaymentEntries(prev => [...prev, newPaymentEntry()])}
-                                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 text-xs font-bold hover:bg-sky-100 transition-colors">
-                                            <Plus className="w-3.5 h-3.5" /> إضافة دفعة
-                                        </button>
-                                    )}
+                                    <button type="button"
+                                        onClick={() => setPaymentEntries(prev => [...prev, newPaymentEntry()])}
+                                        className="flex items-center gap-1 px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 text-xs font-bold hover:bg-sky-100 transition-colors">
+                                        <Plus className="w-3.5 h-3.5" /> إضافة دفعة
+                                    </button>
                                 </div>
+                                {isOfferLocked && (
+                                    <p className="text-xs text-slate-500">
+                                        يمكن تغيير وسيلة الدفع أو تقسيمها، ويبقى المجموع {formatPrice(paymentType === 'cash' ? grandTotal : grandTotal - totalInstallmentSyp)} كما في العرض.
+                                    </p>
+                                )}
 
                                 {paymentEntries.map((entry, idx) => (
                                     <div key={idx} className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
@@ -3014,18 +3076,16 @@ export default function ContractForm() {
                                                         <span className="text-xs text-slate-500 mr-2">{entry.barterName} — {String(Number(entry.barterValueSyp))} ل.س</span>
                                                     )}
                                                 </div>
-                                                {!isOfferLocked && (
-                                                    <div className="flex gap-1.5 shrink-0">
-                                                        <button type="button" onClick={() => unconfirmEntry(idx)}
-                                                            className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-50 transition-colors">
-                                                            <Edit2 className="w-3.5 h-3.5" />
-                                                        </button>
-                                                        <button type="button" onClick={() => deleteEntry(idx)}
-                                                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors">
-                                                            <Trash2 className="w-3.5 h-3.5" />
-                                                        </button>
-                                                    </div>
-                                                )}
+                                                <div className="flex gap-1.5 shrink-0">
+                                                    <button type="button" onClick={() => unconfirmEntry(idx)}
+                                                        className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-50 transition-colors">
+                                                        <Edit2 className="w-3.5 h-3.5" />
+                                                    </button>
+                                                    <button type="button" onClick={() => deleteEntry(idx)}
+                                                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors">
+                                                        <Trash2 className="w-3.5 h-3.5" />
+                                                    </button>
+                                                </div>
                                             </div>
                                         ) : (
                                             /* ── Edit mode ── */
@@ -3188,11 +3248,11 @@ export default function ContractForm() {
                                             disabled={installmentsConfirmed || isOfferLocked}
                                             ariaLabel="عدد الأقساط"
                                             className="w-full"
-                                            options={[3, 6, 9, 12, 18, 24].map(n => ({ value: String(n), label: `${n} أقساط` }))}
+                                            options={[...new Set([3, 6, 9, 12, 18, 24, Number(installmentCount) || 6])].sort((a, b) => a - b).map(n => ({ value: String(n), label: `${n} أقساط` }))}
                                         />
                                     </Field>
                                     <div className="flex items-end">
-                                        <button type="button" onClick={generateInstallments} disabled={grandTotal <= 0 || installmentsConfirmed || (hasDownPayment && totalPaidSyp <= 0)}
+                                        <button type="button" onClick={generateInstallments} disabled={isOfferLocked || grandTotal <= 0 || installmentsConfirmed || (hasDownPayment && totalPaidSyp <= 0)}
                                             className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 border-dashed border-amber-300 text-amber-600 hover:bg-amber-50 transition-all text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed">
                                             <Calculator className="w-4 h-4" /> توليد الجدول
                                         </button>
@@ -3245,7 +3305,7 @@ export default function ContractForm() {
                                                     <tr key={idx} className="hover:bg-slate-50/40">
                                                         <td className="px-3 py-2 text-slate-400 text-xs">{inst.installmentNumber}</td>
                                                         <td className="px-3 py-2">
-                                                            {installmentsConfirmed
+                                                            {installmentsConfirmed || isOfferLocked
                                                                 ? <span className="text-sm text-slate-700">{inst.dueDate}</span>
                                                                 : <DateField value={inst.dueDate}
                                                                     onChange={v => setInstallmentDrafts(prev => prev.map((d, i) => i === idx ? { ...d, dueDate: v } : d))}
@@ -3253,7 +3313,7 @@ export default function ContractForm() {
                                                             }
                                                         </td>
                                                         <td className="px-3 py-2">
-                                                            {installmentsConfirmed
+                                                            {installmentsConfirmed || isOfferLocked
                                                                 ? <span className="text-sm font-mono font-bold text-slate-800">{formatPrice(Number(inst.amountSyp))}</span>
                                                                 : <input type="number" min={0} value={inst.amountSyp}
                                                                     onChange={e => setInstallmentDrafts(prev => prev.map((d, i) => i === idx ? { ...d, amountSyp: e.target.value, amountUsd: undefined } : d))}
@@ -3261,7 +3321,7 @@ export default function ContractForm() {
                                                             }
                                                         </td>
                                                         {scheduleShowsUsd && <td className="px-3 py-2">
-                                                            {installmentsConfirmed
+                                                            {installmentsConfirmed || isOfferLocked
                                                                 ? <span className="text-sm font-mono text-blue-700" dir="ltr">
                                                                     {inst.serverAmountUsd != null
                                                                         ? inst.serverAmountUsd.toFixed(2)
@@ -3278,7 +3338,8 @@ export default function ContractForm() {
                                                                     className="w-24 text-sm border border-blue-200 rounded px-2 py-1 focus:outline-none focus:border-blue-400 font-mono disabled:bg-slate-50" dir="ltr" />
                                                             }
                                                         </td>}
-                                                        {!installmentsConfirmed && (
+                                                        {!installmentsConfirmed && isOfferLocked && <td />}
+                                                        {!installmentsConfirmed && !isOfferLocked && (
                                                             <td className="px-3 py-2">
                                                                 <button type="button" onClick={() => setInstallmentDrafts(prev => prev.filter((_, i) => i !== idx).map((d, i) => ({ ...d, installmentNumber: i + 1 })))}
                                                                     className="text-red-400 hover:text-red-600">
@@ -3320,10 +3381,10 @@ export default function ContractForm() {
                                                 {contractUsdRate != null && persistedInstallmentsConfirmed && (
                                                     <span className="text-xs font-bold text-blue-700 mr-2">سعر العقد: {contractUsdRate.toLocaleString('ar-SY')} ل.س / $</span>
                                                 )}
-                                                {!isOfferLocked && (
+                                                {(!isOfferLocked || contractUsdRate != null) && (
                                                     <button type="button" onClick={handleUnconfirmSchedule} disabled={unconfirming}
                                                         className="mr-3 text-xs font-bold text-rose-600 hover:text-rose-800 underline disabled:opacity-50">
-                                                        {unconfirming ? 'جارٍ…' : 'إلغاء تأكيد الجدول'}
+                                                        {unconfirming ? 'جارٍ…' : isOfferLocked ? 'تحديث سعر الصرف' : 'إلغاء تأكيد الجدول'}
                                                     </button>
                                                 )}
                                             </div>
@@ -3491,7 +3552,7 @@ export default function ContractForm() {
                     </label>
                 </div>
                 <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-6 text-slate-600">
-                    هذا وعد داخل نموذج العقد للمعاينة فقط. عند ربط قاعدة البيانات سيحفظ كسجل `gift_records` مع مصدر عقدي.
+                    يُسجَّل وعد الهدية عند اعتماد العقد.
                 </div>
             </Modal>
         </div>

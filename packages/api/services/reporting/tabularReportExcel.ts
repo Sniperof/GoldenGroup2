@@ -15,8 +15,35 @@ interface StreamingExcelReportMetadata extends ExcelReportMetadata {
   rowCount: number;
 }
 
+const REPORT_TIME_ZONE = 'Asia/Damascus';
+const ROAD_DISTANCE_KEY = 'roadDistanceMeters';
+const NUMERIC_TYPES = new Set<TabularReportColumn['type']>(['integer', 'decimal', 'percent']);
+const NUMBER_FORMATS: Partial<Record<TabularReportColumn['type'], string>> = {
+  integer: '#,##0',
+  decimal: '#,##0.00',
+  // Snapshots hold 0–100, so the sign is literal text: Excel's own % would multiply by 100.
+  percent: '0.0"%"',
+  datetime: 'yyyy-mm-dd hh:mm',
+  date: 'yyyy-mm-dd',
+};
+const WALL_CLOCK = new Intl.DateTimeFormat('en-US', {
+  timeZone: REPORT_TIME_ZONE, hourCycle: 'h23',
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+});
+
+/** Company-local clock reading of an instant, held in the UTC fields that Excel cells are written from. */
+function toReportWallClock(instant: Date): Date {
+  const part = Object.fromEntries(WALL_CLOCK.formatToParts(instant).map(item => [item.type, Number(item.value)]));
+  return new Date(Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second));
+}
+
+/**
+ * Excel cells carry no zone and ExcelJS writes a Date's UTC fields, so the returned
+ * Date holds the reading to display in UTC. A local-midnight Date would be written as
+ * the day before on any server east of Greenwich.
+ */
 export function parseExcelReportTemporalValue(value: unknown, type: 'date' | 'datetime'): Date | null {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : new Date(value.getTime());
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : toReportWallClock(value);
   if (typeof value !== 'string') return null;
   const text = value.trim();
   if (!text) return null;
@@ -26,13 +53,93 @@ export function parseExcelReportTemporalValue(value: unknown, type: 'date' | 'da
       const year = Number(match[1]);
       const month = Number(match[2]);
       const day = Number(match[3]);
-      const date = new Date(year, month - 1, day);
-      if (date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day) return date;
+      const date = new Date(Date.UTC(year, month - 1, day));
+      if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) return date;
       return null;
     }
   }
-  const date = new Date(text);
-  return Number.isNaN(date.getTime()) ? null : date;
+  // A timestamp without a zone is already a wall-clock reading.
+  const hasNoZone = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text);
+  const date = new Date(hasNoZone ? `${text.replace(' ', 'T')}Z` : text);
+  if (Number.isNaN(date.getTime())) return null;
+  return hasNoZone ? date : toReportWallClock(date);
+}
+
+/** PostgreSQL numerics reach the snapshot as text; Excel must get a number or it cannot sum the column. */
+export function excelReportCellValue(row: object, column: TabularReportColumn): ExcelJS.CellValue {
+  const value = (row as Record<string, unknown>)[column.key];
+  if (value == null) return null;
+  if (column.type === 'date' || column.type === 'datetime') {
+    return parseExcelReportTemporalValue(value, column.type) ?? (value as ExcelJS.CellValue);
+  }
+  if (NUMERIC_TYPES.has(column.type)) {
+    const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+    if (typeof number !== 'number' || !Number.isFinite(number)) return value as ExcelJS.CellValue;
+    if (column.key !== ROAD_DISTANCE_KEY) return number;
+    // The snapshot keeps metres under a kilometre title; the page converts the same way.
+    return number > 0 ? number / 1000 : null;
+  }
+  if (column.type === 'link' && typeof value === 'string' && value) return { text: 'فتح الموقع', hyperlink: value };
+  return value as ExcelJS.CellValue;
+}
+
+function styleDataRow(row: ExcelJS.Row, columns: TabularReportColumn[]): void {
+  row.eachCell((cell, columnIndex) => {
+    const column = columns[columnIndex - 1];
+    cell.alignment = {
+      horizontal: NUMERIC_TYPES.has(column.type) || column.type === 'link' ? 'center' : 'right',
+      vertical: 'middle',
+      wrapText: column.type === 'text',
+    };
+    const format = column.key === ROAD_DISTANCE_KEY ? '#,##0.000' : NUMBER_FORMATS[column.type];
+    if (format) cell.numFmt = format;
+  });
+}
+
+/** Button columns open a page in the CRM and mean nothing in a file. */
+function exportableColumns(columns: TabularReportColumn[]): TabularReportColumn[] {
+  return columns.filter(column => column.key !== 'showDetails');
+}
+
+function hasHeaderGroups(columns: TabularReportColumn[]): boolean {
+  return columns.some(column => column.headerGroup);
+}
+
+function styleHeaderCell(cell: ExcelJS.Cell, color: string): void {
+  cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: color } };
+  cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+}
+
+/**
+ * Writes the column titles, preceded by a section row when the report has sections:
+ * without it, a report that repeats the same titles per section is unreadable.
+ * Returns the row number of the column titles.
+ */
+function writeHeader(sheet: ExcelJS.Worksheet, columns: TabularReportColumn[]): number {
+  const grouped = hasHeaderGroups(columns);
+  if (grouped) {
+    let from = 0;
+    columns.forEach((column, index) => {
+      const title = column.headerGroup ?? '';
+      if (index + 1 < columns.length && (columns[index + 1].headerGroup ?? '') === title) return;
+      if (index > from) sheet.mergeCells(4, from + 1, 4, index + 1);
+      const cell = sheet.getCell(4, from + 1);
+      cell.value = title;
+      styleHeaderCell(cell, 'FF0F172A');
+      from = index + 1;
+    });
+  }
+  const headerRowNumber = grouped ? 5 : 4;
+  const header = sheet.getRow(headerRowNumber);
+  header.values = columns.map(column => column.titleAr);
+  header.eachCell(cell => styleHeaderCell(cell, 'FF1E3A5F'));
+  sheet.autoFilter = { from: { row: headerRowNumber, column: 1 }, to: { row: headerRowNumber, column: columns.length } };
+  return headerRowNumber;
+}
+
+function reportTime(date: Date): string {
+  return date.toLocaleString('ar-SY', { timeZone: REPORT_TIME_ZONE });
 }
 
 export async function buildTabularReportExcel(
@@ -41,13 +148,13 @@ export async function buildTabularReportExcel(
   metadata: ExcelReportMetadata,
 ): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
-  const columns = metadata.columns ?? definition.columns;
+  const columns = exportableColumns(metadata.columns ?? definition.columns);
   workbook.creator = 'Golden CRM';
   workbook.created = metadata.generatedAt;
   workbook.modified = metadata.generatedAt;
 
   const worksheet = workbook.addWorksheet('التقرير', {
-    views: [{ rightToLeft: true, state: 'frozen', ySplit: 4 }],
+    views: [{ rightToLeft: true, state: 'frozen', ySplit: hasHeaderGroups(columns) ? 5 : 4 }],
     properties: { defaultRowHeight: 21 },
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
@@ -69,49 +176,30 @@ export async function buildTabularReportExcel(
   const meta = worksheet.getCell(3, 1);
   const scopeLabel = metadata.scope === 'GLOBAL' ? 'كل الفروع' : metadata.scope === 'BRANCH' ? 'نطاق الفروع' : 'السجلات المسندة';
   const exportedAt = metadata.exportedAt ?? metadata.generatedAt;
-  meta.value = `النطاق: ${scopeLabel} | وقت التوليد: ${metadata.generatedAt.toLocaleString('ar-SY')} | وقت التصدير: ${exportedAt.toLocaleString('ar-SY')} | عدد الصفوف: ${rows.length}`;
+  meta.value = `النطاق: ${scopeLabel} | وقت التوليد: ${reportTime(metadata.generatedAt)} | وقت التصدير: ${reportTime(exportedAt)} | عدد الصفوف: ${rows.length}`;
   meta.font = { name: 'Arial', size: 9, color: { argb: 'FF64748B' } };
   meta.alignment = { horizontal: 'right', vertical: 'middle' };
 
-  const headerRow = worksheet.getRow(4);
-  headerRow.values = columns.map(column => column.titleAr);
+  const headerRowNumber = writeHeader(worksheet, columns);
+  const headerRow = worksheet.getRow(headerRowNumber);
   headerRow.height = 28;
   headerRow.eachCell(cell => {
-    cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     cell.border = { bottom: { style: 'medium', color: { argb: 'FF0F766E' } } };
   });
 
   for (const row of rows) {
-    const excelRow = worksheet.addRow(columns.map(column => {
-      const value = (row as Record<string, unknown>)[column.key];
-      if (column.type === 'datetime') return parseExcelReportTemporalValue(value, 'datetime') ?? value ?? null;
-      if (column.type === 'date') return parseExcelReportTemporalValue(value, 'date') ?? value ?? null;
-      if (column.type === 'link' && typeof value === 'string') return { text: 'فتح الموقع', hyperlink: value };
-      return value ?? null;
-    }));
-    excelRow.eachCell((cell, columnIndex) => {
-      const column = columns[columnIndex - 1];
+    const excelRow = worksheet.addRow(columns.map(column => excelReportCellValue(row, column)));
+    styleDataRow(excelRow, columns);
+    excelRow.eachCell(cell => {
       cell.font = { name: 'Arial', size: 10, color: { argb: 'FF0F172A' } };
-      cell.alignment = {
-        horizontal: column.type === 'integer' || column.type === 'decimal' || column.type === 'link' ? 'center' : 'right',
-        vertical: 'middle',
-        wrapText: column.type === 'text',
-      };
       cell.border = { bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } } };
-      if (column.type === 'integer') cell.numFmt = '#,##0';
-      if (column.type === 'decimal') cell.numFmt = '#,##0.00';
-      if (column.type === 'datetime') cell.numFmt = 'yyyy-mm-dd hh:mm';
-      if (column.type === 'date') cell.numFmt = 'yyyy-mm-dd';
     });
   }
 
   columns.forEach((column, index) => {
     worksheet.getColumn(index + 1).width = column.width;
   });
-  worksheet.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: columns.length } };
-  worksheet.pageSetup.printTitlesRow = '1:4';
+  worksheet.pageSetup.printTitlesRow = `1:${headerRowNumber}`;
   worksheet.pageSetup.margins = { left: 0.25, right: 0.25, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 };
 
   const bytes = await workbook.xlsx.writeBuffer();
@@ -124,9 +212,10 @@ export async function writeTabularReportExcelFile(
   metadata: StreamingExcelReportMetadata,
   filename: string,
 ): Promise<void> {
-  const columns = metadata.columns ?? definition.columns;
+  const columns = exportableColumns(metadata.columns ?? definition.columns);
   const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ filename, useStyles: true, useSharedStrings: false });
-  const maxDataRowsPerSheet = 1_048_572;
+  // Excel's 1,048,576 rows minus the title rows, including the optional section row.
+  const maxDataRowsPerSheet = 1_048_571;
   let sheetNumber = 0;
   let dataRowsInSheet = 0;
   let worksheet: ExcelJS.Worksheet;
@@ -134,7 +223,7 @@ export async function writeTabularReportExcelFile(
   const createSheet = () => {
     sheetNumber += 1;
     const sheet = workbook.addWorksheet(sheetNumber === 1 ? 'التقرير' : `التقرير ${sheetNumber}`, {
-      views: [{ rightToLeft: true, state: 'frozen', ySplit: 4 }],
+      views: [{ rightToLeft: true, state: 'frozen', ySplit: hasHeaderGroups(columns) ? 5 : 4 }],
       properties: { defaultRowHeight: 21 },
     });
     sheet.mergeCells(1, 1, 1, columns.length);
@@ -147,16 +236,9 @@ export async function writeTabularReportExcelFile(
     sheet.getCell(2, 1).value = definition.descriptionAr;
     sheet.mergeCells(3, 1, 3, columns.length);
     const exportedAt = metadata.exportedAt ?? metadata.generatedAt;
-    sheet.getCell(3, 1).value = `وقت التوليد: ${metadata.generatedAt.toLocaleString('ar-SY')} | وقت التصدير: ${exportedAt.toLocaleString('ar-SY')} | عدد الصفوف: ${metadata.rowCount}`;
-    const header = sheet.addRow(columns.map(column => column.titleAr));
-    header.eachCell(cell => {
-      cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
-      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    });
-    header.commit();
+    sheet.getCell(3, 1).value = `وقت التوليد: ${reportTime(metadata.generatedAt)} | وقت التصدير: ${reportTime(exportedAt)} | عدد الصفوف: ${metadata.rowCount}`;
     columns.forEach((column, index) => { sheet.getColumn(index + 1).width = column.width; });
-    sheet.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: columns.length } };
+    sheet.getRow(writeHeader(sheet, columns)).commit();
     dataRowsInSheet = 0;
     return sheet;
   };
@@ -168,21 +250,8 @@ export async function writeTabularReportExcelFile(
         worksheet.commit();
         worksheet = createSheet();
       }
-      const excelRow = worksheet.addRow(columns.map(column => {
-        const value = (row as Record<string, unknown>)[column.key];
-        if (column.type === 'datetime') return parseExcelReportTemporalValue(value, 'datetime') ?? value ?? null;
-        if (column.type === 'date') return parseExcelReportTemporalValue(value, 'date') ?? value ?? null;
-        if (column.type === 'link' && typeof value === 'string') return { text: 'فتح الموقع', hyperlink: value };
-        return value ?? null;
-      }));
-      excelRow.eachCell((cell, columnIndex) => {
-        const column = columns[columnIndex - 1];
-        cell.alignment = { horizontal: column.type === 'integer' || column.type === 'decimal' || column.type === 'link' ? 'center' : 'right', vertical: 'middle', wrapText: column.type === 'text' };
-        if (column.type === 'integer') cell.numFmt = '#,##0';
-        if (column.type === 'decimal') cell.numFmt = '#,##0.00';
-        if (column.type === 'datetime') cell.numFmt = 'yyyy-mm-dd hh:mm';
-        if (column.type === 'date') cell.numFmt = 'yyyy-mm-dd';
-      });
+      const excelRow = worksheet.addRow(columns.map(column => excelReportCellValue(row, column)));
+      styleDataRow(excelRow, columns);
       excelRow.commit();
       dataRowsInSheet += 1;
     }

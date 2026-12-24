@@ -13,6 +13,7 @@
 //
 // Cancellation/completion use the same vocabulary as contracts
 // (DEC-CT-01 mirror): draft / active / cancelled / completed / discarded.
+// The rules (allowed states, money limits) live in services/serviceAgreementLifecycle.ts.
 
 import { Router } from 'express';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
@@ -22,11 +23,13 @@ import { requirePermission } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
 import {
   recordServiceAgreementCancellation,
-  recordServiceAgreementPaymentMovement,
   reverseServiceAgreementPaymentMovement,
-  syncServiceAgreementMovements,
 } from '../services/financialMovements.js';
-import { insertServiceAgreementPayment as insertPayment, mapServiceAgreementPayment as mapPayment, normalizeServiceAgreementPayment as normalizePayment } from '../services/serviceAgreementPayments.js';
+import { mapServiceAgreementPayment as mapPayment } from '../services/serviceAgreementPayments.js';
+import {
+  activateAgreement, addAgreementPayment, agreementPaidSyp, agreementRefusal, assertAgreementTransition,
+  completeEndedAgreements, createServiceAgreement, lockAgreement, parseAgreementTerms, parseSigningPayments,
+} from '../services/serviceAgreementLifecycle.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -125,84 +128,52 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
 router.post('/', requirePermission('contracts.edit'), async (req, res) => {
   const b = req.body ?? {};
   const actorId = (req as any).user?.id ?? null;
-  const installedDeviceIdRaw = b.installedDeviceId ?? b.installed_device_id ?? null;
-  const installedDeviceId = installedDeviceIdRaw == null || installedDeviceIdRaw === '' ? null : Number(installedDeviceIdRaw);
-
-  if (!b.customerId || !b.customerName || !b.agreementDate) {
-    return res.status(400).json({ error: 'customerId و customerName و agreementDate حقول مطلوبة' });
+  const rawDeviceId = b.installedDeviceId ?? b.installed_device_id ?? null;
+  const installedDeviceId = rawDeviceId == null || rawDeviceId === '' ? null : Number(rawDeviceId);
+  const customerId = Number(b.customerId);
+  if (!Number.isInteger(customerId) || customerId <= 0 || !b.agreementDate) {
+    return res.status(400).json({ error: 'الزبون وتاريخ الاتفاق حقلان مطلوبان' });
   }
   const status = b.status ?? 'active';
-  if (!ALLOWED_STATUS.includes(status)) {
-    return res.status(400).json({ error: `status غير صالح. القيم: ${ALLOWED_STATUS.join(', ')}` });
-  }
-  if (b.startDate && b.endDate && b.startDate > b.endDate) {
-    return res.status(400).json({ error: 'تاريخ انتهاء الاتفاق يسبق بدايته' });
-  }
-  // Payments taken at signing (optional).
-  const initialPayments: any[] = [];
-  for (const p of Array.isArray(b.payments) ? b.payments : []) {
-    const n = normalizePayment(p);
-    if ('error' in n) return res.status(400).json({ error: n.error });
-    if (n.values.amountSyp > 0) initialPayments.push(n.values);
+  if (status !== 'draft' && status !== 'active') {
+    return res.status(400).json({ error: 'الاتفاقية تُنشأ مسودة أو فعّالة فقط' });
   }
 
   const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    let branchId = b.branchId ?? null;
-    if (installedDeviceId != null) {
-      const deviceCheck = await assertExternalDeviceLink(installedDeviceId, Number(b.customerId), branchId, client);
-      if (!deviceCheck.ok) {
-        await client.query('ROLLBACK');
-        return res.status(deviceCheck.status).json({ error: deviceCheck.error });
-      }
-      branchId = deviceCheck.branchId;
-      if (!branchId || !authorize(req.authContext!, { permission: 'contracts.edit', branchId, assignedUserId: null }).allowed) {
-        await client.query('ROLLBACK');
-        return res.status(403).json({ error: 'لا تملك صلاحية إنشاء اتفاق في فرع الجهاز' });
-      }
-    }
-    const { rows } = await client.query(
-    `INSERT INTO service_agreements (
-       agreement_number, customer_id, customer_name, branch_id, installed_device_id, agreement_date,
-       external_device_model_name, external_device_serial, external_device_notes,
-       maintenance_plan, visits_count, fee_syp,
-       status, start_date, end_date,
-       closing_employee_id, created_by, notes, activated_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-               CASE WHEN $13 IN ('active', 'completed') THEN NOW() END)
-     RETURNING *`,
-    [
-      b.agreementNumber ?? null,
-      b.customerId,
-      b.customerName,
-      branchId,
-      installedDeviceId,
-      b.agreementDate,
-      b.externalDeviceModelName ?? null,
-      b.externalDeviceSerial ?? null,
-      b.externalDeviceNotes ?? null,
-      b.maintenancePlan ?? null,
-      b.visitsCount ?? null,
-      b.feeSyp ?? 0,
-      status,
-      b.startDate ?? null,
-      b.endDate ?? null,
-      b.closingEmployeeId ?? null,
-      actorId,
-      b.notes ?? null,
-    ],
-  );
-    for (const v of initialPayments) await insertPayment(client, Number(rows[0].id), v, actorId);
-    // Fee charge + payments → unified ledger (only once the agreement is active).
-    await syncServiceAgreementMovements(client, Number(rows[0].id), actorId);
-    await client.query('COMMIT');
-    res.status(201).json(mapRow(rows[0]));
-  } catch (err) {
+  const refuse = async (code: number, error: string) => {
     await client.query('ROLLBACK');
-    if ((err as { constraint?: string }).constraint === 'uidx_service_agreements_active_device') {
-      return res.status(409).json({ error: 'يوجد اتفاق خدمة فعّال لهذا الجهاز' });
+    return res.status(code).json({ error });
+  };
+  try {
+    const terms = parseAgreementTerms(b);
+    const payments = parseSigningPayments(b.payments, terms.feeSyp);
+    await client.query('BEGIN');
+    const { rows: [customer] } = await client.query(
+      'SELECT name, branch_id FROM clients WHERE id = $1 AND deleted_at IS NULL FOR SHARE', [customerId]);
+    if (!customer) return await refuse(404, 'الزبون غير موجود');
+    // The branch is never the caller's word: the device's, else the customer's own.
+    let branchId = Number(customer.branch_id);
+    if (installedDeviceId != null) {
+      const deviceCheck = await assertExternalDeviceLink(installedDeviceId, customerId, b.branchId ?? null, client);
+      if (!deviceCheck.ok) return await refuse(deviceCheck.status, deviceCheck.error);
+      branchId = deviceCheck.branchId;
+    } else if (b.branchId != null && Number(b.branchId) !== branchId) {
+      return await refuse(400, 'الاتفاق بلا جهاز يُسجّل في فرع الزبون');
     }
+    if (!branchId || !authorize(req.authContext!, { permission: 'contracts.edit', branchId, assignedUserId: null }).allowed) {
+      return await refuse(403, 'لا تملك صلاحية إنشاء اتفاق في هذا الفرع');
+    }
+    const { agreement, firstPeriodic } = await createServiceAgreement(client, {
+      customerId, customerName: customer.name, branchId, deviceId: installedDeviceId, status, terms, payments, actorId,
+      closingEmployeeId: b.closingEmployeeId ?? null, deviceModelName: b.externalDeviceModelName ?? null,
+      deviceSerial: b.externalDeviceSerial ?? null, deviceNotes: b.externalDeviceNotes ?? null,
+    });
+    await client.query('COMMIT');
+    res.status(201).json({ ...mapRow(agreement), firstPeriodic });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    const refusal = agreementRefusal(err);
+    if (refusal) return res.status(refusal.status).json(refusal.body);
     console.error('[service-agreements] create error:', err);
     res.status(500).json({ error: 'فشل إنشاء اتفاقية الخدمة' });
   } finally {
@@ -214,78 +185,85 @@ router.post('/', requirePermission('contracts.edit'), async (req, res) => {
 router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
   const id = Number(req.params.id);
   const b  = req.body ?? {};
-
-  const { rows: existing } = await pool.query('SELECT customer_id, branch_id, status, fee_syp FROM service_agreements WHERE id = $1', [id]);
-  if (!existing[0]) return res.status(404).json({ error: 'اتفاقية الخدمة غير موجودة' });
-
-  const access = authorize(req.authContext!, { permission: 'contracts.edit', branchId: existing[0].branch_id });
-  if (!access.allowed) return res.status(403).json({ error: 'غير مسموح' });
-
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: 'اتفاقية الخدمة غير موجودة' });
   if (b.status !== undefined && !ALLOWED_STATUS.includes(b.status)) {
     return res.status(400).json({ error: `status غير صالح. القيم: ${ALLOWED_STATUS.join(', ')}` });
   }
-  const wasFinancial = FINANCIAL_STATUSES.has(existing[0].status);
-  if (wasFinancial && b.feeSyp !== undefined && Number(b.feeSyp) !== Number(existing[0].fee_syp)) {
-    return res.status(400).json({ error: 'رسوم الاتفاقية مقفلة بعد التفعيل — لتغييرها ألغِ الاتفاقية وأنشئ اتفاقية جديدة' });
-  }
-  if (existing[0].status === 'cancelled' && b.status !== undefined && b.status !== 'cancelled') {
-    return res.status(400).json({ error: 'الاتفاقية الملغاة لا تُعاد — أنشئ اتفاقية جديدة' });
-  }
-  const activating = !wasFinancial && (b.status === 'active' || b.status === 'completed');
-  const cancelling = existing[0].status !== 'cancelled' && b.status === 'cancelled';
-
-  // Dynamic SET — only update what was sent. legacy_contract_id stays immutable.
-  const sets: string[] = [];
-  const vals: any[] = [];
-  const push = (col: string, val: any) => { sets.push(`${col} = $${vals.length + 1}`); vals.push(val); };
-
-  if (b.agreementNumber         !== undefined) push('agreement_number',           b.agreementNumber);
-  if (b.customerName            !== undefined) push('customer_name',              b.customerName);
-  if (b.agreementDate           !== undefined) push('agreement_date',             b.agreementDate);
-  if (b.externalDeviceModelName !== undefined) push('external_device_model_name', b.externalDeviceModelName);
-  if (b.externalDeviceSerial    !== undefined) push('external_device_serial',     b.externalDeviceSerial);
-  if (b.externalDeviceNotes     !== undefined) push('external_device_notes',      b.externalDeviceNotes);
-  if (b.maintenancePlan         !== undefined) push('maintenance_plan',           b.maintenancePlan);
-  if (b.visitsCount             !== undefined) push('visits_count',               b.visitsCount);
-  if (b.feeSyp                  !== undefined) push('fee_syp',                    b.feeSyp);
-  if (b.status                  !== undefined) push('status',                     b.status);
-  if (b.installedDeviceId !== undefined || b.installed_device_id !== undefined) {
-    const raw = b.installedDeviceId ?? b.installed_device_id;
-    const installedDeviceId = raw == null || raw === '' ? null : Number(raw);
-    if (installedDeviceId != null) {
-      const deviceCheck = await assertExternalDeviceLink(
-        installedDeviceId,
-        Number(existing[0].customer_id),
-        existing[0].branch_id ?? null,
-      );
-      if (!deviceCheck.ok) return res.status(deviceCheck.status).json({ error: deviceCheck.error });
-    }
-    push('installed_device_id', installedDeviceId);
-  }
-  if (b.startDate               !== undefined) push('start_date',                 b.startDate);
-  if (b.endDate                 !== undefined) push('end_date',                   b.endDate);
-  if (b.closingEmployeeId       !== undefined) push('closing_employee_id',        b.closingEmployeeId);
-  if (b.notes                   !== undefined) push('notes',                      b.notes);
-
-  if (sets.length === 0) return res.status(400).json({ error: 'لا توجد حقول للتحديث' });
-  if (activating) sets.push('activated_at = COALESCE(activated_at, NOW())');
-  if (cancelling) sets.push('cancelled_at = NOW()');
-
-  vals.push(id);
-  const sql = `UPDATE service_agreements SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING *`;
   const actorId = (req as any).user?.id ?? null;
   const client = await pool.connect();
+  const refuse = async (code: number, error: string) => {
+    await client.query('ROLLBACK');
+    return res.status(code).json({ error });
+  };
   try {
     await client.query('BEGIN');
-    const { rows } = await client.query(sql, vals);
+    // Locked for the whole edit: the state and fee checked are the ones written over.
+    const existing = await lockAgreement(client, id);
+    if (!authorize(req.authContext!, { permission: 'contracts.edit', branchId: existing.branch_id }).allowed) {
+      return await refuse(403, 'غير مسموح');
+    }
+    const status = b.status ?? existing.status;
+    assertAgreementTransition(existing.status, status);
+    const wasFinancial = FINANCIAL_STATUSES.has(existing.status);
+    if (wasFinancial && b.feeSyp !== undefined && Number(b.feeSyp) !== Number(existing.fee_syp)) {
+      return await refuse(400, 'رسوم الاتفاقية مقفلة بعد التفعيل — لتغييرها ألغِ الاتفاقية وأنشئ اتفاقية جديدة');
+    }
+    const pick = (key: string, column: string) => (b[key] !== undefined ? b[key] : existing[column]);
+    const terms = parseAgreementTerms({
+      agreementNumber: pick('agreementNumber', 'agreement_number'), agreementDate: pick('agreementDate', 'agreement_date'),
+      maintenancePlan: pick('maintenancePlan', 'maintenance_plan'), visitsCount: pick('visitsCount', 'visits_count'),
+      feeSyp: pick('feeSyp', 'fee_syp'), startDate: pick('startDate', 'start_date'), endDate: pick('endDate', 'end_date'),
+      notes: pick('notes', 'notes'),
+    });
+    if (!terms.agreementDate) return await refuse(400, 'تاريخ الاتفاق مطلوب');
+    if (!wasFinancial) {
+      const paid = await agreementPaidSyp(client, id);
+      if (paid > terms.feeSyp) return await refuse(400, 'الرسوم أقل من المدفوع على الاتفاقية');
+      if (status === 'discarded' && paid > 0) return await refuse(400, 'على المسودة دفعات مسجّلة — احذفها قبل إهمالها');
+    }
+
+    let deviceId: number | null = existing.installed_device_id;
+    if (b.installedDeviceId !== undefined || b.installed_device_id !== undefined) {
+      const raw = b.installedDeviceId ?? b.installed_device_id;
+      deviceId = raw == null || raw === '' ? null : Number(raw);
+      if (deviceId != null) {
+        const deviceCheck = await assertExternalDeviceLink(deviceId, Number(existing.customer_id), existing.branch_id ?? null, client);
+        if (!deviceCheck.ok) return await refuse(deviceCheck.status, deviceCheck.error);
+      }
+    }
+    // Entering 'active' closes an ended agreement still holding the device.
+    if (status === 'active' && existing.status !== 'active' && deviceId != null) await completeEndedAgreements(client, deviceId);
+
+    const activating = existing.status === 'draft' && status === 'active';
+    const cancelling = existing.status !== 'cancelled' && status === 'cancelled';
+    // The customer and legacy_contract_id stay immutable.
+    const { rows: [updated] } = await client.query(
+      `UPDATE service_agreements SET
+         agreement_number = $2, agreement_date = $3, maintenance_plan = $4, visits_count = $5, fee_syp = $6,
+         start_date = $7, end_date = $8, notes = $9, status = $10, installed_device_id = $11,
+         external_device_model_name = $12, external_device_serial = $13, external_device_notes = $14,
+         closing_employee_id = $15,
+         activated_at = CASE WHEN $16::boolean THEN COALESCE(activated_at, NOW()) ELSE activated_at END,
+         cancelled_at = CASE WHEN $17::boolean THEN NOW() ELSE cancelled_at END
+       WHERE id = $1 RETURNING *`,
+      [
+        id, terms.agreementNumber, terms.agreementDate, terms.maintenancePlan, terms.visitsCount, terms.feeSyp,
+        terms.startDate, terms.endDate, terms.notes, status, deviceId,
+        pick('externalDeviceModelName', 'external_device_model_name'), pick('externalDeviceSerial', 'external_device_serial'),
+        pick('externalDeviceNotes', 'external_device_notes'), pick('closingEmployeeId', 'closing_employee_id'),
+        activating, cancelling,
+      ],
+    );
     // Activation books the fee (and any payments taken while draft); cancellation
     // waives what is still unpaid.
-    if (activating) await syncServiceAgreementMovements(client, id, actorId);
-    if (cancelling && wasFinancial) await recordServiceAgreementCancellation(client, id, actorId);
+    const firstPeriodic = activating ? await activateAgreement(client, updated, actorId) : null;
+    if (cancelling) await recordServiceAgreementCancellation(client, id, actorId);
     await client.query('COMMIT');
-    res.json(mapRow(rows[0]));
+    res.json({ ...mapRow(updated), firstPeriodic });
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
+    const refusal = agreementRefusal(err);
+    if (refusal) return res.status(refusal.status).json(refusal.body);
     console.error('[service-agreements] update error:', err);
     res.status(500).json({ error: 'فشل تحديث اتفاقية الخدمة' });
   } finally {
@@ -317,7 +295,9 @@ router.get('/:id/payments', requirePermission('contracts.view_list'), async (req
   const paid = rows.reduce((sum, r) => sum + Number(r.entry_type === 'refund' ? -r.amount_syp : r.amount_syp), 0);
   res.json({
     payments: rows.map(mapPayment), feeSyp: Number(a.fee_syp ?? 0), paidSyp: paid,
-    remainingSyp: Math.max(Number(a.fee_syp ?? 0) - paid, 0),
+    // A cancelled agreement owes nothing more; what was paid can still be given back.
+    remainingSyp: ['cancelled', 'discarded'].includes(a.status) ? 0 : Math.max(Number(a.fee_syp ?? 0) - paid, 0),
+    refundableSyp: a.status === 'cancelled' ? Math.max(paid, 0) : 0,
   });
 });
 
@@ -328,21 +308,17 @@ router.post('/:id/payments', requirePermission('contracts.edit'), async (req, re
   if (!authorize(req.authContext!, { permission: 'contracts.edit', branchId: a.branch_id }).allowed) {
     return res.status(403).json({ error: 'غير مسموح' });
   }
-  if (['cancelled', 'discarded'].includes(a.status)) {
-    return res.status(400).json({ error: 'لا تُسجّل دفعات على اتفاقية ملغاة' });
-  }
-  const n = normalizePayment(req.body ?? {});
-  if ('error' in n) return res.status(400).json({ error: n.error });
   const actorId = (req as any).user?.id ?? null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const row = await insertPayment(client, Number(a.id), n.values, actorId);
-    await recordServiceAgreementPaymentMovement(client, Number(row.id), actorId);
+    const { row, replayed } = await addAgreementPayment(client, Number(a.id), req.body ?? {}, actorId);
     await client.query('COMMIT');
-    res.status(201).json(mapPayment(row));
+    res.status(replayed ? 200 : 201).json(mapPayment(row));
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
+    const refusal = agreementRefusal(err);
+    if (refusal) return res.status(refusal.status).json(refusal.body);
     console.error('[service-agreements] add payment error:', err);
     res.status(500).json({ error: 'فشل تسجيل دفعة الاتفاقية' });
   } finally {
@@ -352,8 +328,10 @@ router.post('/:id/payments', requirePermission('contracts.edit'), async (req, re
 
 // DELETE /api/service-agreements/payments/:paymentId
 router.delete('/payments/:paymentId', requirePermission('contracts.edit'), async (req, res) => {
+  const paymentId = Number(req.params.paymentId);
+  if (!Number.isInteger(paymentId) || paymentId <= 0) return res.status(404).json({ error: 'الدفعة غير موجودة' });
   const { rows: pRows } = await pool.query(
-    `SELECT p.id, a.branch_id FROM service_agreement_payments p
+    `SELECT p.id, p.agreement_id, a.branch_id FROM service_agreement_payments p
        JOIN service_agreements a ON a.id = p.agreement_id WHERE p.id = $1`,
     [req.params.paymentId],
   );
@@ -364,6 +342,20 @@ router.delete('/payments/:paymentId', requirePermission('contracts.edit'), async
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const agreement = await lockAgreement(client, Number(pRows[0].agreement_id));
+    const { rows: [payment] } = await client.query(
+      'SELECT entry_type, amount_syp FROM service_agreement_payments WHERE id = $1', [pRows[0].id]);
+    let refusal: { status: number; error: string } | null = null;
+    if (!payment) refusal = { status: 404, error: 'الدفعة غير موجودة' };
+    // The cancellation already settled the balance around this payment.
+    else if (agreement.status === 'cancelled') refusal = { status: 400, error: 'الاتفاقية ملغاة — لإعادة المبلغ إلى الزبون سجّل مرتجعاً' };
+    else if (payment.entry_type !== 'refund' && await agreementPaidSyp(client, Number(agreement.id)) < Number(payment.amount_syp)) {
+      refusal = { status: 400, error: 'أُعيد جزء من هذا المبلغ إلى الزبون — احذف المرتجع أولاً' };
+    }
+    if (refusal) {
+      await client.query('ROLLBACK');
+      return res.status(refusal.status).json({ error: refusal.error });
+    }
     // Append-only ledger: book the reversal, then drop the payment row.
     await reverseServiceAgreementPaymentMovement(client, Number(req.params.paymentId), (req as any).user?.id ?? null);
     await client.query('DELETE FROM service_agreement_payments WHERE id = $1', [req.params.paymentId]);

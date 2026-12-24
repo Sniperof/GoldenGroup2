@@ -25,6 +25,7 @@ export interface MaintenanceState {
   task: Row | null;
   visitTaskStatus: string | null;
   device: Row | null;
+  periodicPayload: Row | null;
   preState: Row | null;
   postState: Row | null;
   action: Row | null;
@@ -65,6 +66,8 @@ export async function captureMaintenanceState(db: Queryable, openTaskId: number,
   return {
     task,
     visitTaskStatus: attempt?.status ?? null,
+    periodicPayload:task?.task_type==='periodic_maintenance'
+      ? await one(db,'SELECT to_jsonb(p) AS row FROM open_task_periodic_payload p WHERE p.open_task_id=$1',[openTaskId]):null,
     device: await byId('installed_devices', task?.device_id),
     preState: await byId('device_technical_states', task?.em_pre_state_id),
     postState: await byId('device_technical_states', task?.em_post_state_id),
@@ -132,6 +135,7 @@ export async function writeMaintenanceJournal(db: Queryable, input: {
   openTaskId: number;
   taskType: string;
   created?: MaintenanceCreated;
+  detail?: Record<string, unknown>;
 }) {
   const { rows: [result] } = await db.query(
     'SELECT id FROM visit_task_results WHERE visit_task_id = $1 AND reverted_at IS NULL',
@@ -163,6 +167,7 @@ export async function writeMaintenanceJournal(db: Queryable, input: {
       snapshotId: snapshot?.id ?? null,
       openTaskId: input.openTaskId,
       visitTaskId: input.visitTaskId,
+      detail: input.detail ?? previous?.payload?.detail,
       after,
       created,
       blocked,

@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { useBranchContextStore } from './useBranchContextStore';
+import { readErrorMessage } from '../lib/uiErrors';
 import { TaskList, TaskListItem, Appointment, CallLog, CallLogRequestExtras } from '../lib/types';
 import type { TelemarketingOutcomeCode } from '@golden-crm/shared';
 import type { SelectedTaskEntry } from '../components/telemarketing/AppointmentSchedulerModal';
@@ -26,7 +28,9 @@ interface TelemarketingStore {
     taskLists: TaskList[];
     appointments: Appointment[];
     callLogs: CallLog[];
-    availableTeams: Array<{ key: string; label: string; type: 'team' | 'solo'; count: number }>;
+    availableTeams: Array<{ key: string; label: string }>;
+    loadedPlanKey: string | null;
+    planLoadError: string | null;
     loadData: (date?: string, appointmentDate?: string) => Promise<void>;
     /** DEC-034 D1: one request writes the call and everything it leaves behind. */
     addCallLog: (log: Omit<CallLog, 'id' | 'timestamp'> & CallLogRequestExtras) => Promise<CallLog>;
@@ -39,28 +43,41 @@ interface TelemarketingStore {
     getCallHistory: (entityType: 'candidate' | 'client', entityId: number) => CallLog[];
 }
 
+let latestPlanLoad = 0;
+
 export const useTelemarketingStore = create<TelemarketingStore>((set, get) => ({
     taskLists: [],
     appointments: [],
     callLogs: [],
     availableTeams: [],
+    loadedPlanKey: null,
+    planLoadError: null,
 
     loadData: async (date?: string, appointmentDate?: string) => {
+        const request = ++latestPlanLoad;
+        const planKey = JSON.stringify([date, useBranchContextStore.getState().branchId]);
         try {
             const snapshot = await api.telemarketing.snapshot(date);
             const appointmentSnapshot =
                 appointmentDate && appointmentDate !== date
                     ? await api.telemarketing.snapshot(appointmentDate)
                     : snapshot;
+            if (request !== latestPlanLoad) return;
             set({
                 taskLists: snapshot.taskLists,
                 appointments: appointmentSnapshot.appointments,
                 callLogs: snapshot.callLogs,
                 availableTeams: snapshot.availableTeams ?? [],
+                loadedPlanKey: planKey,
+                planLoadError: null,
             });
         } catch (error) {
-            console.error('Failed to load telemarketing data:', error);
-            set({ taskLists: [], appointments: [], callLogs: [], availableTeams: [] });
+            if (request !== latestPlanLoad) return;
+            set({
+                taskLists: [], appointments: [], callLogs: [], availableTeams: [],
+                loadedPlanKey: planKey,
+                planLoadError: readErrorMessage(error, 'تعذّر تحميل قائمة الاتصال. اضغط «تحديث البيانات».'),
+            });
         }
     },
 

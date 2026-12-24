@@ -1,4 +1,7 @@
-import { MapPin } from '../../../components/ui/icons';
+import { useState } from 'react';
+import { MapPin, Pencil } from '../../../components/ui/icons';
+import Button from '../../../components/ui/Button';
+import { DeviceLocationEditModal } from '../../../components/devices/DeviceLocationEditModal';
 import { PossessionHolderChip } from '../../../components/devices/PossessionHolderChip';
 import { GeoPathDisplay } from '../../../components/geo/GeoPathDisplay';
 import { SectionShell } from './SectionShell';
@@ -7,7 +10,13 @@ import type { DevicePossessionEntry } from '@golden-crm/shared';
 interface Props {
   device: any;
   currentPossession: DevicePossessionEntry | null;
+  /** installed_devices.edit_details */
+  canEditLocation?: boolean;
+  onChanged?: () => void;
 }
+
+// The device is at the client's; the server enforces the same list.
+const LOCATION_EDITABLE_STATUSES = ['delivered', 'installed', 'active', 'faulty', 'out_of_service'];
 
 function PossessionEmpty({ status }: { status?: string }) {
   const reason = status === 'delivery_suspended'
@@ -34,7 +43,8 @@ function LocationEmpty() {
   );
 }
 
-export function CurrentHolderSection({ device, currentPossession }: Props) {
+export function CurrentHolderSection({ device, currentPossession, canEditLocation = false, onChanged }: Props) {
+  const [editingLocation, setEditingLocation] = useState(false);
   const hasLocation = Boolean(
     device?.installationGeoUnitId
     || device?.installationAddressText
@@ -71,8 +81,15 @@ export function CurrentHolderSection({ device, currentPossession }: Props) {
         </div>
 
         <div>
-          <div className="text-xs text-slate-400 font-bold mb-2 flex items-center gap-1">
-            <MapPin className="w-3.5 h-3.5" /> موقع التركيب المرجعي
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-slate-400 font-bold flex items-center gap-1">
+              <MapPin className="w-3.5 h-3.5" /> موقع التركيب المرجعي
+            </div>
+            {canEditLocation && LOCATION_EDITABLE_STATUSES.includes(device?.status) && (
+              <Button size="sm" variant="secondary" icon={Pencil} onClick={() => setEditingLocation(true)}>
+                {hasLocation ? 'تعديل موقع التركيب' : 'تسجيل موقع التركيب'}
+              </Button>
+            )}
           </div>
           {hasLocation ? (
             <GeoPathDisplay
@@ -86,6 +103,13 @@ export function CurrentHolderSection({ device, currentPossession }: Props) {
           )}
         </div>
       </div>
+      {editingLocation && (
+        <DeviceLocationEditModal
+          device={device}
+          onClose={() => setEditingLocation(false)}
+          onSaved={() => { setEditingLocation(false); onChanged?.(); }}
+        />
+      )}
     </SectionShell>
   );
 }

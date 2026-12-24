@@ -1,3 +1,4 @@
+import ContextClientCard from '../../components/ContextClientCard';
 // DEC-CT-09 + plan §2: standalone, reusable device profile page.
 //
 // Reachable from the customer-profile devices tab AND directly via
@@ -6,13 +7,14 @@
 //
 // Layout (operational dashboard, 2026-11-20): the header card, then the
 // operational strip — the device's journey and four indicators (next
-// maintenance, warranty in force, what is owed, open work) — then five tabs.
+// maintenance, warranty in force, what is owed, open work) — then the tasks
+// that can be added to the device now, then five tabs.
 // Only the active tab is rendered, so sections that load their own data
 // (faults, technical health, lifecycle, change log) load when opened. The tab
 // is kept in the URL (?tab=).
 
 import { labelOf } from '@golden-crm/shared';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Loader2, ArrowLeft, AlertTriangle,
@@ -22,6 +24,9 @@ import {
 import ProfileTabsBar from '../../components/ui/ProfileTabsBar';
 import ProfileBreadcrumbBar from '../../components/ui/ProfileBreadcrumbBar';
 import { usePermissions } from '../../hooks/usePermissions';
+import { useAuthStore } from '../../hooks/useAuthStore';
+import { useBranchContextStore } from '../../hooks/useBranchContextStore';
+import { canCrossBranch } from '../../lib/branchScope';
 
 import { api, API_BASE, type DeviceOverview } from '../../lib/api';
 import { DeviceStatusBadge } from '../../components/devices/DeviceStatusBadge';
@@ -37,8 +42,10 @@ import { PossessionHistorySection } from './sections/PossessionHistorySection';
 import { WarrantiesSection } from './sections/WarrantiesSection';
 import { ServiceAgreementsSection } from './sections/ServiceAgreementsSection';
 import { InstalledPartsSection } from './sections/InstalledPartsSection';
+import type { DevicePartEvent } from '../../lib/deviceParts';
 import { LinkedContractSection } from './sections/LinkedContractSection';
 import { FinancialSection } from './sections/FinancialSection';
+import { DeviceTaskActions } from './sections/DeviceTaskActions';
 import { TasksSection } from './sections/TasksSection';
 import { ProblemsHistorySection } from './sections/ProblemsHistorySection';
 import { TechnicalHealthSection } from './sections/TechnicalHealthSection';
@@ -108,10 +115,37 @@ export default function DeviceProfilePage() {
   const [overview, setOverview] = useState<DeviceOverview | null>(null);
   const [contract, setContract] = useState<any | null>(null);
   const [warranties, setWarranties] = useState<any[]>([]);
-  const [parts, setParts] = useState<any[]>([]);
+  const [parts, setParts] = useState<DevicePartEvent[] | null>([]);
   const [possessionLog, setPossessionLog] = useState<DevicePossessionEntry[]>([]);
   const [currentPossession, setCurrentPossession] = useState<DevicePossessionEntry | null>(null);
   const [tasks, setTasks] = useState<any[]>([]);
+  // Why the tasks are missing; null when the list is the real one.
+  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [tasksReady, setTasksReady] = useState(false);
+  const user = useAuthStore(s => s.user);
+  const grants = useAuthStore(s => s.grants);
+  const branchId = useBranchContextStore(s => s.branchId);
+  const mustPickBranch = canCrossBranch(user, grants) && branchId == null;
+
+  // The tasks service answers for one branch, so the list follows the switcher.
+  const tasksRequest = useRef(0);
+  const loadTasks = useCallback(async () => {
+    if (!Number.isInteger(deviceId) || deviceId <= 0) return;
+    const current = ++tasksRequest.current;
+    try {
+      const rows = await api.openTasks.listByDevice(deviceId);
+      if (current !== tasksRequest.current) return;
+      setTasks(rows);
+      setTasksError(null);
+    } catch (err: any) {
+      if (current !== tasksRequest.current) return;
+      setTasks([]);
+      setTasksError(err?.status === 403 && mustPickBranch
+        ? 'اختر فرعاً من مبدّل الفروع لعرض مهام الجهاز.'
+        : err?.message || 'تعذّر تحميل مهام الجهاز.');
+    }
+    setTasksReady(true);
+  }, [deviceId, mustPickBranch]);
 
   const fetchAll = useCallback(async () => {
     if (!Number.isInteger(deviceId) || deviceId <= 0) return;
@@ -121,23 +155,21 @@ export default function DeviceProfilePage() {
       setDevice(dev);
 
       // Fan-out the dependent fetches in parallel — each tolerates its own failure.
-      const [overviewR, warrantiesR, partsR, possessionR, currentR, contractR, tasksR] = await Promise.allSettled([
+      const [overviewR, warrantiesR, partsR, possessionR, currentR, contractR] = await Promise.allSettled([
         api.installedDevices.getOverview(deviceId),
         api.deviceWarranties.list(deviceId),
         api.deviceParts.list(deviceId),
         canViewPossession ? api.devicePossession.list(deviceId) : Promise.resolve([]),
         canViewPossession ? api.devicePossession.current(deviceId) : Promise.resolve(null),
         dev?.contractId ? api.contracts.get(dev.contractId) : Promise.resolve(null),
-        api.openTasks.listByDevice(deviceId),
       ]);
 
       setOverview(overviewR.status === 'fulfilled' ? overviewR.value : null);
       setWarranties(warrantiesR.status === 'fulfilled' ? warrantiesR.value : []);
-      setParts(partsR.status === 'fulfilled' ? partsR.value : []);
+      setParts(partsR.status === 'fulfilled' ? partsR.value : null);
       setPossessionLog(possessionR.status === 'fulfilled' ? possessionR.value : []);
       setCurrentPossession(currentR.status === 'fulfilled' ? currentR.value : null);
       setContract(contractR.status === 'fulfilled' ? contractR.value : null);
-      setTasks(tasksR.status === 'fulfilled' ? tasksR.value : []);
     } catch (err) {
       console.error('[DeviceProfilePage] load failed:', err);
     } finally {
@@ -146,6 +178,10 @@ export default function DeviceProfilePage() {
   }, [canViewPossession, deviceId]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
+  useEffect(() => { loadTasks(); }, [loadTasks, branchId]);
+  const refresh = useCallback(async () => {
+    await Promise.all([fetchAll(), loadTasks()]);
+  }, [fetchAll, loadTasks]);
 
   // The "primary" warranty for the header badge: prefer contract warranty,
   // fall back to whichever is active, fall back to first row.
@@ -246,6 +282,8 @@ export default function DeviceProfilePage() {
       {/* Operational strip: journey + indicators */}
       <DeviceOverviewStrip device={device} overview={overview} />
 
+      {tasksReady && <DeviceTaskActions device={device} tasks={tasks} loadError={tasksError} onCreated={refresh} />}
+
       {missing.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -267,12 +305,12 @@ export default function DeviceProfilePage() {
 
       {activeTab === 'overview' && (
         <>
-          <IdentitySection device={device} canEditDetails={canEditDetails} onChanged={fetchAll} />
+          <IdentitySection device={device} canEditDetails={canEditDetails} onChanged={refresh} />
+          {device.customerId && <ContextClientCard path={`/installed-devices/${device.id}`} />}
           <OperationalStatusSection
             device={device}
-            tasks={tasks}
             canManageDeliverySuspension={canManageDeliverySuspension}
-            onTaskCreated={fetchAll}
+            onChanged={refresh}
           />
           <LinkedContractSection contract={contract} apiBase={API_BASE} />
         </>
@@ -280,10 +318,10 @@ export default function DeviceProfilePage() {
 
       {activeTab === 'service' && (
         <>
-          <TasksSection tasks={tasks} deviceId={deviceId} contractId={device.contractId} device={device} onTaskCreated={fetchAll} />
+          <TasksSection tasks={tasks} loadError={tasksError} deviceId={deviceId} contractId={device.contractId} />
           <ProblemsHistorySection deviceId={deviceId} />
           <TechnicalHealthSection deviceId={deviceId} />
-          <InstalledPartsSection contract={contract} deviceParts={parts} onChanged={fetchAll} />
+          <InstalledPartsSection deviceParts={parts} />
         </>
       )}
 
@@ -292,21 +330,21 @@ export default function DeviceProfilePage() {
           <WarrantiesSection
             warranties={warranties}
             device={{ id: device.id, customerId: device.customerId, contractId: device.contractId, branchId: device.branchId, status: device.status }}
-            onCreated={fetchAll}
+            onCreated={refresh}
           />
-          <ServiceAgreementsSection device={device} onChanged={fetchAll} />
+          <ServiceAgreementsSection device={device} onChanged={refresh} />
           <FinancialSection contract={contract} customerId={device.customerId ?? null} />
         </>
       )}
 
       {activeTab === 'possession' && canViewPossession && (
         <>
-          <CurrentHolderSection device={device} currentPossession={currentPossession} />
+          <CurrentHolderSection device={device} currentPossession={currentPossession} canEditLocation={canEditDetails} onChanged={refresh} />
           <PossessionHistorySection
             entries={possessionLog}
             device={{ id: device.id, customerId: device.customerId, customerName: device.customerName, branchId: device.branchId }}
             canManage={canManagePossession}
-            onChanged={fetchAll}
+            onChanged={refresh}
           />
         </>
       )}

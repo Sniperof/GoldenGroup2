@@ -526,7 +526,8 @@ export async function getServiceDuesFilterOptions(
   ];
   if (access.branchIds.length > 0) {
     params.push(access.branchIds);
-    filters.push(`${BRANCH_SQL} = ANY($${params.length}::int[])`);
+    // The raw installments table has no branch column: use the contract branch, as the report rows do.
+    filters.push(`COALESCE(contract.service_branch_id, contract.branch_id) = ANY($${params.length}::int[])`);
   }
   if (access.scope === 'ASSIGNED') {
     params.push(access.userId);

@@ -75,45 +75,47 @@ export function evaluateDeviceTaskEligibility(input: DeviceTaskEligibilityInput)
     case 'device_installation':
       return status === 'delivered'
         ? allowed('الجهاز مسلم وجاهز للتركيب')
-        : denied('INVALID_DEVICE_STATUS', 'التركيب يحتاج جهازا بحالة delivered');
+        : denied('INVALID_DEVICE_STATUS', 'التركيب يحتاج جهازاً بحالة «تم التوصيل»');
     case 'device_activation':
       return status === 'installed'
         ? allowed('الجهاز مركب وجاهز للتشغيل')
-        : denied('INVALID_DEVICE_STATUS', 'التشغيل يحتاج جهازا بحالة installed');
+        : denied('INVALID_DEVICE_STATUS', 'التشغيل يحتاج جهازاً بحالة «مركّب»');
     case 'device_checkup':
       return ['delivered', 'installed', 'active'].includes(status)
         ? allowed('يمكن تسجيل الحالة الفنية للجهاز')
-        : denied('INVALID_DEVICE_STATUS', 'التشييك يحتاج جهازا موجودا لدى الزبون');
+        : denied('INVALID_DEVICE_STATUS', 'التشييك يحتاج جهازاً في الخدمة لدى الزبون');
     case 'device_disconnection':
       return status === 'active'
         ? allowed('الجهاز فعال ويمكن فكه')
-        : denied('INVALID_DEVICE_STATUS', 'الفك يحتاج جهازا بحالة active');
+        : denied('INVALID_DEVICE_STATUS', 'الفك يحتاج جهازاً بحالة «نشط»');
     case 'device_retrieval':
-    case 'device_transfer':
+    case 'device_transfer': {
+      const name = input.taskType === 'device_retrieval' ? 'السحب' : 'النقل';
       if (status !== 'out_of_service') {
-        return denied('INVALID_DEVICE_STATUS', 'المهمة تحتاج جهازا مفكوكا بحالة out_of_service');
+        return denied('INVALID_DEVICE_STATUS', `${name} يحتاج جهازاً مفكوكاً بحالة «خارج الخدمة»`);
       }
       return input.hasSuccessfulDisconnection
         ? allowed('الجهاز مفكوك ويمكن متابعة المهمة')
-        : denied('DISCONNECTION_RESULT_REQUIRED', 'المهمة تحتاج نتيجة فك ناجحة سابقة');
+        : denied('DISCONNECTION_RESULT_REQUIRED', `${name} يحتاج مهمة فك ناجحة سابقة`);
+    }
     case 'device_return':
       if (status !== 'in_workshop') {
-        return denied('INVALID_DEVICE_STATUS', 'الإرجاع يحتاج جهازا بحالة in_workshop');
+        return denied('INVALID_DEVICE_STATUS', 'الإرجاع يحتاج جهازاً بحالة «في الورشة»');
       }
       return input.hasSuccessfulMaintenanceRetrieval
         ? allowed('الجهاز في الورشة وجاهز للإرجاع')
-        : denied('MAINTENANCE_RETRIEVAL_REQUIRED', 'الإرجاع يحتاج سحب صيانة ناجحا سابقا');
+        : denied('MAINTENANCE_RETRIEVAL_REQUIRED', 'الإرجاع يحتاج سحب صيانة ناجحاً سابقاً');
     case 'emergency_maintenance':
       return ['active', 'installed', 'faulty'].includes(status)
         ? allowed('يمكن فتح صيانة طارئة لهذا الجهاز')
-        : denied('INVALID_DEVICE_STATUS', 'الصيانة الطارئة تحتاج جهازا ضمن مسار خدمة فعلي');
+        : denied('INVALID_DEVICE_STATUS', 'الصيانة الطارئة تحتاج جهازاً مركّباً أو نشطاً أو معطلاً');
     case 'periodic_maintenance':
       if (status !== 'active') {
-        return denied('INVALID_DEVICE_STATUS', 'الصيانة الدورية تحتاج جهازا بحالة active');
+        return denied('INVALID_DEVICE_STATUS', 'الصيانة الدورية تحتاج جهازاً بحالة «نشط»');
       }
       return input.hasContract || input.hasActiveServiceAgreement
         ? allowed('الجهاز يملك أساس خدمة دورية صالحا')
-        : denied('SERVICE_BASIS_REQUIRED', 'الصيانة الدورية تحتاج عقدا أو اتفاق خدمة فعالا');
+        : denied('SERVICE_BASIS_REQUIRED', 'الصيانة الدورية تحتاج عقداً أو اتفاق خدمة فعالاً');
     case 'golden_warranty_offer':
       return input.hasActiveGoldenWarranty
         ? denied('ACTIVE_GOLDEN_WARRANTY_EXISTS', 'الجهاز يملك كفالة ذهبية فعالة بالفعل')

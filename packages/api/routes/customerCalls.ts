@@ -1,8 +1,11 @@
+import { contactScope } from '../services/contactTabScope.js';
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import pool from '../db.js';
+import { contractLinesInstalledByTasks, listCustomerPartsStock } from '../services/customerPartsStock.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
+import { CALL_LOG_EDIT_PERMISSIONS, canEditCallLog } from '../policies/callLogPolicy.js';
 import { hasCrossBranchReach, isFollowUpOutcomeCode, normaliseOutcomeCode } from '@golden-crm/shared';
 import {
   CallOutcomeError,
@@ -198,6 +201,8 @@ router.get(
       return res.status(404).json({ error: 'الزبون غير موجود' });
     }
 
+    const scope = await contactScope(req, res, customerId, ['clients.call_log.view']);
+    if (scope === false) return;
     const branchId = getBranchId(req);
     const superAdmin = isSuperAdmin(req);
     const contactIdFilter = (req.query['contactId'] as string) || null;
@@ -205,10 +210,10 @@ router.get(
     const params: any[] = [customerId];
     const filters: string[] = [];
 
-    if (!superAdmin && branchId != null) {
+    if (!scope && !superAdmin && branchId != null) {
       params.push(branchId);
       filters.push(`(ccl.branch_id = $${params.length} OR ccl.branch_id IS NULL)`);
-    } else if (!superAdmin && req.authContext && !hasCrossBranchReach(false, req.authContext.grants)) {
+    } else if (!scope && !superAdmin && req.authContext && !hasCrossBranchReach(false, req.authContext.grants)) {
       // "All your branches" for a multi-branch user: their assignments, not every branch.
       params.push(req.authContext.allowedBranchIds);
       filters.push(`(ccl.branch_id = ANY($${params.length}::int[]) OR ccl.branch_id IS NULL)`);
@@ -760,11 +765,26 @@ router.post(
  */
 router.patch(
   '/calls/:callId',
-  requirePermission('clients.call_log.edit', 'telemarketing.calls.create'),
+  requirePermission(...CALL_LOG_EDIT_PERMISSIONS),
   async (req, res) => {
     const { callId } = req.params;
     if (!callId) {
       return res.status(400).json({ error: 'معرّف المكالمة مطلوب' });
+    }
+
+    // The middleware only asks "may this user edit calls?"; which calls is asked here.
+    const { rows: callRows } = await pool.query(
+      `SELECT COALESCE(ccl.branch_id, c.branch_id) AS "branchId", ccl.caller_id AS "callerId"
+         FROM customer_call_logs ccl
+         LEFT JOIN clients c ON c.id = ccl.customer_id
+        WHERE ccl.id = $1`,
+      [callId],
+    );
+    if (callRows.length === 0) {
+      return res.status(404).json({ error: 'سجل المكالمة غير موجود' });
+    }
+    if (!canEditCallLog(req.authContext!, callRows[0])) {
+      return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه المكالمة' });
     }
 
     const { outcome, notes, status, answeredBy } = req.body;
@@ -972,6 +992,8 @@ router.get(
         return res.status(404).json({ error: 'الزبون غير موجود' });
       }
 
+    const scope = await contactScope(req, res, customerId, ['clients.purchase_history.view']);
+    if (scope === false) return;
       const { rows: records } = await pool.query(
         `
         (
@@ -1016,6 +1038,7 @@ router.get(
           FROM contracts c
           LEFT JOIN installed_devices d ON d.contract_id = c.id
           WHERE c.customer_id = $1
+          AND ($2::int IS NULL OR (d.customer_id = $1 AND d.branch_id = $2))
             AND c.device_model_id IS NOT NULL
             AND c.status NOT IN ('draft', 'discarded')
         )
@@ -1042,7 +1065,7 @@ router.get(
             cli.total_price,
             'SYP' AS currency,
             c.payment_type,
-            cli.is_installed,
+            (cli.is_installed OR cli.id = ANY($3::int[])) AS is_installed,
             NULL::boolean AS old_part_removed,
             'contract_warranty' AS warranty_context,
             d.contract_warranty_end_date AS warranty_until,
@@ -1055,6 +1078,7 @@ router.get(
           LEFT JOIN installed_devices d ON d.contract_id = c.id
           LEFT JOIN spare_parts sp ON sp.id = cli.spare_part_id
           WHERE c.customer_id = $1
+          AND ($2::int IS NULL OR (d.customer_id = $1 AND d.branch_id = $2))
             AND cli.item_type = 'accessory'
             AND c.status NOT IN ('draft', 'discarded')
         )
@@ -1112,14 +1136,25 @@ router.get(
           LEFT JOIN visit_task_emergency_financials vtef ON vtef.visit_task_result_id = vtr.id
           LEFT JOIN spare_parts sp ON sp.id = vtepu.spare_part_id
           LEFT JOIN contracts c ON c.id = vt.contract_id
-          LEFT JOIN installed_devices d ON d.contract_id = c.id
+        LEFT JOIN installed_devices d ON
+          CASE WHEN $2::int IS NOT NULL AND vt.device_id IS NOT NULL THEN d.id = vt.device_id ELSE d.contract_id = c.id END
           WHERE fv.client_id = $1
+          AND ($2::int IS NULL OR (d.customer_id = $1 AND d.branch_id = $2))
         )
         ORDER BY purchase_date DESC NULLS LAST
         `,
-        [customerId],
+      [customerId, scope?.branchId ?? null, await contractLinesInstalledByTasks(pool, customerId)],
       );
 
+    const hideMoney = scope && !scope.can('clients.account_statement.view');
+    if (scope) for (const row of records) {
+      if (hideMoney) Object.assign(row, {unit_price:null,total_price:null,payment_type:null,discount_info:null,notes:null});
+      if (!scope.can('contracts.view_list')) {
+        row.device_context_id = null;
+        row.source_id = null;
+        row.source_label = row.source_type === 'contract' ? 'شراء' : 'صيانة';
+      }
+    }
       return res.json({
         customerId,
         records: records.map(r => ({
@@ -1152,7 +1187,7 @@ router.get(
           totalPurchases: records.length,
           totalDevices: records.filter(r => r.item_type === 'device').length,
           totalParts: records.filter(r => r.item_type !== 'device').length,
-          totalSpent: records.reduce((sum, r) => sum + Number(r.total_price || 0), 0),
+          totalSpent: hideMoney ? null : records.reduce((sum, r) => sum + Number(r.total_price || 0), 0),
         },
       });
     } catch (err: any) {
@@ -1207,96 +1242,7 @@ router.get(
         return res.status(404).json({ error: 'الزبون غير موجود' });
       }
 
-      const { rows } = await pool.query(
-        `
-        WITH stock_entries AS (
-          -- Source A: uninstalled parts/accessories that came from active/completed contracts.
-          -- This is the only source we can assert safely today.
-          SELECT
-            'contract'::text AS source_type,
-            c.id::text AS source_id,
-            'عقد #' || COALESCE(c.contract_number, c.id::text) AS source_label,
-            c.contract_date::text AS received_at,
-            COALESCE('spare_part_' || cli.spare_part_id::text, 'line_item_' || cli.id::text) AS stock_key,
-            CASE
-              WHEN sp.maintenance_type = 'Periodic' THEN 'periodic_part'
-              WHEN sp.maintenance_type = 'Emergency' THEN 'emergency_part'
-              ELSE 'accessory'
-            END AS item_type,
-            cli.spare_part_id AS item_id,
-            COALESCE(sp.name, cli.description, 'قطعة غير معرّفة') AS item_name,
-            sp.code AS item_code,
-            cli.quantity::integer AS quantity_available
-          FROM contract_line_items cli
-          JOIN contracts c ON c.id = cli.contract_id
-          LEFT JOIN spare_parts sp ON sp.id = cli.spare_part_id
-          WHERE c.customer_id = $1
-            AND cli.item_type = 'accessory'
-            AND COALESCE(cli.is_installed, FALSE) = FALSE
-            AND c.status IN ('active', 'completed')
-
-          UNION ALL
-
-          -- Source B: emergency parts explicitly delivered to the customer
-          -- without being installed yet.
-          SELECT
-            'emergency_maintenance'::text AS source_type,
-            ot.id::text AS source_id,
-            'مهمة طارئة #' || ot.id::text AS source_label,
-            COALESCE(vtr.closed_at::date::text, fv.scheduled_date::text) AS received_at,
-            COALESCE('spare_part_' || erp.spare_part_id::text, 'emergency_part_' || erp.id::text) AS stock_key,
-            CASE
-              WHEN erp.maintenance_type = 'Periodic' THEN 'periodic_part'
-              WHEN erp.maintenance_type = 'Emergency' THEN 'emergency_part'
-              ELSE 'accessory'
-            END AS item_type,
-            erp.spare_part_id AS item_id,
-            erp.part_name_snapshot AS item_name,
-            erp.part_code_snapshot AS item_code,
-            erp.quantity::integer AS quantity_available
-          FROM emergency_result_parts erp
-          JOIN open_tasks ot ON ot.id = erp.open_task_id
-          JOIN visit_tasks vt ON vt.source_open_task_id = ot.id
-          JOIN field_visits fv ON fv.id = vt.field_visit_id
-          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
-          LEFT JOIN contracts c ON c.id = ot.contract_id
-          WHERE fv.client_id = $1
-            AND erp.placement_state = 'customer_stock'
-            AND (c.id IS NULL OR c.status IN ('active', 'completed'))
-
-          -- Future sources go here as additional UNION ALL branches.
-          -- Example candidates:
-          --   * emergency maintenance tasks that explicitly mark a part as
-          --     delivered to the customer but not yet installed.
-          --   * installation/service tasks that reserve or return a part.
-          --
-          -- We are not adding those sources yet because the current task
-          -- payloads do not expose a trustworthy "customer stock" state.
-        )
-        SELECT
-          stock_key AS stock_id,
-          item_type,
-          item_id,
-          item_name,
-          item_code,
-          SUM(quantity_available)::integer AS quantity_available,
-          MIN(received_at)::text AS first_received_at,
-          MAX(received_at)::text AS last_received_at,
-          COUNT(DISTINCT source_id)::integer AS sources_count,
-          json_agg(
-            DISTINCT jsonb_build_object(
-              'sourceType', source_type,
-              'sourceId', source_id,
-              'sourceLabel', source_label,
-              'receivedAt', received_at
-            )
-          ) AS sources
-        FROM stock_entries
-        GROUP BY stock_key, item_type, item_id, item_name, item_code
-        ORDER BY MAX(received_at) DESC NULLS LAST, item_name
-        `,
-        [customerId],
-      );
+      const rows = await listCustomerPartsStock(pool, customerId);
 
       return res.json({
         customerId,

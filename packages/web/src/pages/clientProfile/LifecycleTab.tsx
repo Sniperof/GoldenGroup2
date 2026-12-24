@@ -1,3 +1,4 @@
+import { useContactRead } from '../../lib/contactRead';
 // «دورة الحياة»: the client's milestones on one vertical timeline, newest
 // first, grouped by year and month — from the suggested name to the latest
 // emergency. Derived on the server from the table that holds each milestone;
@@ -57,6 +58,7 @@ function toTimelineEvent(event: ClientLifecycleEvent): TimelineEvent & { link: C
 }
 
 export default function LifecycleTab({ clientId }: { clientId: number }) {
+  const contact = useContactRead();
     const [data, setData] = useState<ClientLifecycleResponse | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -64,7 +66,7 @@ export default function LifecycleTab({ clientId }: { clientId: number }) {
         let cancelled = false;
         setData(null);
         setError(null);
-        api.clients.getLifecycle(clientId)
+        api.clients.getLifecycle(clientId, contact)
             .then(res => { if (!cancelled) setData(res); })
             .catch((err: any) => { if (!cancelled) setError(err?.message || 'تعذّر تحميل دورة حياة الزبون'); });
         return () => { cancelled = true; };

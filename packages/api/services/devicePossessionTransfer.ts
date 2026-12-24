@@ -18,6 +18,7 @@ import type { PoolClient } from 'pg';
 import type { AuthContext } from '@golden-crm/shared';
 import { recordMovement } from './financialMovements.js';
 import { labelDeviceChange } from './deviceActivityContext.js';
+import { canViewOpenTask } from '../policies/openTaskPolicy.js';
 import { assertGeoUnitInScope } from './geoScopeService.js';
 import { isInstallationGeoLevel, INSTALLATION_GEO_LEVEL_ERROR } from '../lib/installationGeoLevel.js';
 import { persistOpenTaskSnapshots } from '../routes/openTasks.js';
@@ -64,6 +65,12 @@ export interface PossessionTransferResult {
 
 function fail(status: number, code: string, message: string, details?: unknown): never {
   throw new PossessionTransferError(status, code, message, details);
+}
+
+export function readableBlockingTasks(context: AuthContext, tasks: Array<{ id: number; branch_id: number | null; task_type: string }>) {
+  const references = tasks.filter(task => canViewOpenTask(context, task.branch_id).allowed)
+    .map(task => ({ id: Number(task.id), kind: 'task', taskType: task.task_type }));
+  return { taskIds: references.map(task => task.id), references };
 }
 
 async function employeeIdOf(db: PoolClient, userId: number): Promise<number | null> {
@@ -118,7 +125,7 @@ export async function transferDevicePossession(
 
   // ── Blockers: operational device tasks, active service agreement ────────
   const { rows: openTasks } = await db.query(
-    `SELECT ot.id, ot.task_type, ot.status
+    `SELECT ot.id, ot.task_type, ot.status, ot.branch_id
        FROM open_tasks ot
       WHERE ot.task_type <> 'installment_collection'
         AND ot.status <> ALL($3::text[])
@@ -129,8 +136,8 @@ export async function transferDevicePossession(
   );
   if (openTasks.length > 0) {
     fail(409, 'open_device_tasks',
-      `لا يمكن نقل الحيازة قبل إغلاق مهام الجهاز (مكتملة أو ملغاة): ${openTasks.map(t => `#${t.id}`).join('، ')}`,
-      { taskIds: openTasks.map(t => Number(t.id)) });
+      'لا يمكن نقل الحيازة قبل إكمال مهام الجهاز المفتوحة أو إلغائها.',
+      readableBlockingTasks(input.authContext, openTasks));
   }
   const { rows: agreements } = await db.query(
     `SELECT id FROM service_agreements
@@ -155,8 +162,8 @@ export async function transferDevicePossession(
   const planned = collectionTasks.filter(t => !MOVABLE_COLLECTION_STATUSES.includes(t.status));
   if (planned.length > 0) {
     fail(409, 'collection_tasks_in_planning',
-      `مهام تحصيل الأقساط ${planned.map(t => `#${t.id}`).join('، ')} مجدولة في زيارة أو قيد التخطيط؛ أخرجها من الجدولة قبل النقل`,
-      { taskIds: planned.map(t => Number(t.id)) });
+      'توجد مهام لتحصيل الأقساط مجدولة في زيارة أو قيد التخطيط. أخرجها من الجدولة قبل نقل الحيازة.',
+      readableBlockingTasks(input.authContext, planned));
   }
 
   // ── Write: the transfer record first (its id labels the ledger lines) ───
@@ -238,7 +245,13 @@ export async function transferDevicePossession(
   };
 }
 
-interface FollowingCollectionTask { id: number; status: string; contract_id: number | null }
+interface FollowingCollectionTask {
+  id: number;
+  status: string;
+  contract_id: number | null;
+  branch_id: number | null;
+  task_type: string;
+}
 
 /** The open collection tasks of the device's contract and golden-warranty installments. */
 async function listFollowingCollectionTasks(
@@ -247,7 +260,7 @@ async function listFollowingCollectionTasks(
   contractId: number | null,
 ): Promise<FollowingCollectionTask[]> {
   const { rows } = await db.query(
-    `SELECT ot.id, ot.status, ot.contract_id
+    `SELECT ot.id, ot.status, ot.contract_id, ot.branch_id, ot.task_type
        FROM open_tasks ot
       WHERE ot.task_type = 'installment_collection'
         AND ot.status <> ALL($3::text[])

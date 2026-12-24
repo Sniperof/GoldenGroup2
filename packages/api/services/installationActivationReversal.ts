@@ -15,6 +15,7 @@
 // ============================================================
 
 import type { PoolClient } from 'pg';
+import { customerStockShortage } from './customerPartsStock.js';
 import { getTaskResultEditWindowHours } from './taskResultEditWindow.js';
 import {
   cancelCreatedTaskAttempts, createdTaskBlockerMessage, findLaterAttempt, findLaterDependentResult, inspectCreatedTask,
@@ -242,6 +243,9 @@ export async function reverseVisitDeviceInstallation(
     if (reversed) fail('قيود التركيب في الدفتر معكوسة سابقاً');
   }
 
+  const { rows: [owner] } = await db.query('SELECT client_id FROM open_tasks WHERE id = $1', [openTaskId]);
+  const shortageBefore = await customerStockShortage(db, Number(owner.client_id));
+
   // Parts this result booked leave; the rows it replaced come back.
   const { rows: removedParts } = insertedIds.length > 0
     ? await db.query('DELETE FROM device_installed_parts WHERE id = ANY($1::bigint[]) RETURNING *', [insertedIds])
@@ -298,6 +302,10 @@ export async function reverseVisitDeviceInstallation(
     cancelledActivationTaskId != null ? `إلغاء مهمة التشغيل #${cancelledActivationTaskId}` : null,
   ].filter((item): item is string => item != null));
 
+  // A part this installation handed over may have been mounted since.
+  if (await customerStockShortage(db, Number(owner.client_id)) > shortageBefore) {
+    fail('سُلّمت للزبون في هذا التركيب قطع رُكّبت لاحقاً. تراجع أولاً عن النتيجة التي ركّبتها');
+  }
   return { visitTaskResultId: resultId, operationId, openTaskStatus, cancelledActivationTaskId };
 }
 

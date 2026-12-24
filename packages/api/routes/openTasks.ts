@@ -1,4 +1,8 @@
+import { sameStoredAcceptedTerms, sameStoredOfferPrice, validateOfferPaymentTerms, validateNewOfferPrice } from '../services/deviceOfferPricing.js';
+import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
 import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
+import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
+import { buildClientSnapshot, canReadServiceCard } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -1294,21 +1298,17 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     return res.status(400).json({ error: `نوع المهمة «${taskTypeLabel(String(taskType))}» غير مفعل حاليا` });
   }
   if (!taskTypeConfig.allowMultiple && !['device_delivery', 'device_installation', 'device_activation', 'device_checkup', 'device_disconnection', 'device_retrieval', 'device_return', 'device_transfer'].includes(taskType)) {
-    const { rows: activeDuplicateRows } = await pool.query(
-      `SELECT id, status
-       FROM open_tasks
-       WHERE client_id = $1
-         AND task_type = $2
-         AND status NOT IN ('completed', 'closed', 'cancelled')
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      [clientId, taskType],
-    );
-    if (activeDuplicateRows.length > 0) {
+    // DEF-050: a done task still counts while its visit has not ended in the field.
+    const activeDuplicate = await findActiveSameTypeTask(pool, Number(clientId), String(taskType));
+    if (activeDuplicate) {
       return res.status(409).json({
-        error: 'لا يمكن إنشاء مهمة ثانية من نفس النوع لهذا الزبون قبل إغلاق المهمة النشطة',
-        existingTaskId: activeDuplicateRows[0].id,
-        existingTaskStatus: activeDuplicateRows[0].status,
+        error: activeSameTypeTaskMessage(
+          activeDuplicate,
+          'لا يمكن إنشاء مهمة ثانية من نفس النوع لهذا الزبون قبل إغلاق المهمة النشطة',
+        ),
+        existingTaskId: activeDuplicate.id,
+        existingTaskStatus: activeDuplicate.status,
+        existingTaskVisitId: activeDuplicate.openVisitId,
       });
     }
   }
@@ -1537,8 +1537,10 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
     if (!deviceIdFromContract) {
       return res.status(400).json({ error: 'device_disconnection يتطلب installedDeviceId أو عقدا مرتبطا بجهاز' });
     }
-    if (deviceStatusFromCurrentDevice !== 'active') {
-      return res.status(400).json({ error: 'لا يمكن إنشاء مهمة فك إلا لجهاز حالته active' });
+    // contract_cancelled: the contract was cancelled with the device still at
+    // the customer, and the team disconnects it before the return retrieval.
+    if (deviceStatusFromCurrentDevice !== 'active' && deviceStatusFromCurrentDevice !== 'contract_cancelled') {
+      return res.status(400).json({ error: 'لا يمكن إنشاء مهمة فك إلا لجهاز فعّال أو لجهاز عقد ملغى ما يزال لدى الزبون' });
     }
     if (!deviceGeoUnitIdFromCurrentDevice || !deviceAddressFromCurrentDevice) {
       return res.status(400).json({ error: 'لا يمكن إنشاء مهمة فك قبل اكتمال عنوان الجهاز الحالي' });
@@ -2199,6 +2201,30 @@ router.post('/', requirePermission('open_tasks.edit'), async (req, res) => {
         if ((closedByEmployeeId == null && noClosingReason == null) || (closedByEmployeeId != null && noClosingReason != null)) {
           await pgClient.query('ROLLBACK');
           return res.status(400).json({ error: 'كل عرض يجب أن يحتوي إما على موظف تسكير أو سبب عدم التسكير فقط' });
+        }
+        const pricing = {
+          deviceModelId: offer.deviceModelId, discountId: offer.appliedDeviceDiscountId,
+          discountPercentage: offer.discountPercentage, netPrice: offer.totalAmount,
+          offerType: offer.offerType, firstPaymentAmount: offer.firstPaymentAmount,
+          quantity: offer.quantity, installmentMonths: offer.installmentMonths, currency: offer.currency,
+        };
+        // Imported quotes keep their stored terms; a newly authored or changed price is validated.
+        const { rows: [sourceOffer] } = offer.sourceCustomerPreOfferId == null ? { rows: [] }
+          : await pgClient.query('SELECT * FROM customer_device_pre_offers WHERE id = $1 AND customer_id = $2 FOR UPDATE',
+            [offer.sourceCustomerPreOfferId, clientId]);
+        if (offer.sourceCustomerPreOfferId != null && !sourceOffer) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: 'العرض المسبق لا يتبع الزبون' });
+        }
+        if (sourceOffer?.response_state === 'accepted' && !sameStoredAcceptedTerms(pricing, sourceOffer)) {
+          await pgClient.query('ROLLBACK');
+          return res.status(409).json({ error: 'تعديل سعر عرض مقبول يحتاج تصحيح النتيجة' });
+        }
+        const priceError = sourceOffer && sameStoredOfferPrice(pricing, sourceOffer)
+          ? validateOfferPaymentTerms(pricing) : await validateNewOfferPrice(pgClient, pricing);
+        if (priceError) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: priceError });
         }
         await pgClient.query(
           `INSERT INTO open_task_pre_offers (
@@ -3768,6 +3794,14 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذه المهمة' });
     }
 
+  if (req.query.view === 'client-card') {
+    if (!await canReadServiceCard(pool, authContext, 'task', id, Number(taskData.clientId), taskData.branchId)) {
+      return res.sendStatus(403);
+    }
+    const snapshot = await buildClientSnapshot(pool, Number(taskData.clientId), true);
+    if (!snapshot) return res.sendStatus(404);
+    return res.set('Cache-Control', 'no-store').json({ snapshot });
+  }
     // Defensive live-rebuild: if a task is linked to a contract/device but its
     // frozen snapshot is missing (e.g. created by a path that forgot to persist
     // it), build it on read so the "العقد والجهاز" tab is never silently empty.
@@ -4146,6 +4180,10 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
       };
     }
 
+    const { rows: issuedReceipts } = await pool.query('SELECT 1 FROM result_receipts WHERE open_task_id = $1 LIMIT 1', [id]);
+    (taskData as any).hasIssuedReceipts = issuedReceipts.length > 0;
+    const { rows: prospectiveResults } = await pool.query('SELECT 1 FROM visit_task_results WHERE open_task_id=$1 AND created_at>=result_receipts_since() AND closed_at IS NOT NULL LIMIT 1',[id]);
+    (taskData as any).hasPostActivationResult = prospectiveResults.length > 0;
     res.json(taskData);
   } catch (err: any) {
     console.error('[open-tasks] GET /:id error:', err);
@@ -5677,12 +5715,18 @@ router.get('/:id/activity', requirePermission('open_tasks.view'), async (req, re
         tal.created_at AS "createdAt",
         tal.context,
         tal.source,
-        hu.name AS "performedByName"
+        hu.name AS "performedByName",
+        historical_role.display_name AS "roleDisplayName"
       FROM task_activity_log tal
       LEFT JOIN hr_users hu ON hu.id = tal.performed_by
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN COUNT(DISTINCT r.display_name) = 1 THEN MIN(r.display_name) END AS display_name
+          FROM roles r
+         WHERE r.name = tal.role AND (r.branch_id IS NULL OR r.branch_id = $2)
+      ) historical_role ON TRUE
       WHERE tal.task_id = $1
       ORDER BY tal.created_at DESC, tal.id DESC`,
-      [id],
+      [id, taskRows[0].branch_id],
     );
     res.json(rows);
   } catch (err: any) {
@@ -5858,6 +5902,52 @@ router.post('/:id/activity', requirePermission('open_tasks.edit'), async (req, r
 // ── سياق المهمة: سلسلة محاولات التنفيذ (visit_tasks تحت نفس المهمة) ──────────
 // Each visit_task is one execution attempt ("chapter") of this task. Returns the
 // chain ordered chronologically, each with its visit + general result.
+// Read-only issued documents. Never generate an old receipt through a read.
+router.get('/:id/receipts', requirePermission('open_tasks.view'), async (req, res) => {
+  const id=Number(req.params.id), context=getAuthContext(req);
+  if(!Number.isSafeInteger(id)||id<=0)return res.status(400).json({error:'معرف المهمة غير صالح'});
+  const {rows:[task]}=await pool.query('SELECT branch_id,task_type FROM open_tasks WHERE id=$1',[id]);
+  if(!task)return res.status(404).json({error:'المهمة غير موجودة'});
+  if(!canViewOpenTask(context,task.branch_id).allowed)return res.status(403).json({error:'ليس لديك صلاحية الوصول لهذه المهمة'});
+  const {rows}=await pool.query(`
+    SELECT rr.id,rr.receipt_number AS "receiptNumber",rr.issued_at AS "issuedAt",rr.voided_at AS "voidedAt",
+    rr.replaces_receipt_id AS "replacesReceiptId",prev.receipt_number AS "replacesReceiptNumber",rr.snapshot,rr.branch_id,vt.field_visit_id,r.execution_channel
+    FROM result_receipts rr JOIN visit_task_results r ON r.id=rr.visit_task_result_id
+    LEFT JOIN visit_tasks vt ON vt.id=r.visit_task_id
+    LEFT JOIN result_receipts prev ON prev.id=rr.replaces_receipt_id AND prev.branch_id=rr.branch_id
+    WHERE rr.open_task_id=$1 ORDER BY rr.id DESC`,[id]);
+  const result=[];
+  for(const row of rows){
+    if(!canViewOpenTask(context,row.branch_id).allowed)continue;
+    if(['emergency_maintenance','periodic_maintenance'].includes(task.task_type)){
+      if(!row.field_visit_id)continue;
+      let allowed=context.isSuperAdmin;
+      for(const perm of ['marketing_visits.view','marketing_visits.update_result','tasks.results.record']){
+        if(allowed||await allowsMaintenanceVisit(pool,context,Number(row.field_visit_id),perm)){allowed=true;break;}
+      }
+      if(!allowed)continue;
+    } else if(row.snapshot?.financial && !context.isSuperAdmin) {
+      // Viewing a task is not by itself permission to read its financial receipt.
+      // Keep the existing result/collection grants and scope of the exact attempt.
+      if(row.execution_channel==='office'){
+        const keys=task.task_type==='installment_collection'
+          ? ['collections.record_office','collections.reverse']
+          : ['tasks.results.record_office'];
+        if(!keys.some(permission=>authorize(context,{permission,branchId:row.branch_id}).allowed))continue;
+      }else if(row.field_visit_id){
+        let allowed=false;
+        for(const perm of ['tasks.results.record','marketing_visits.update_result','field_visits.view']){
+          if(await allowsMaintenanceVisit(pool,context,Number(row.field_visit_id),perm)){allowed=true;break;}
+        }
+        if(!allowed)continue;
+      }else continue;
+    }
+    const {branch_id,field_visit_id,execution_channel,...document}=row;
+    result.push(document);
+  }
+  return res.set('Cache-Control','no-store').json(result);
+});
+
 router.get('/:id/attempts', requirePermission('open_tasks.view'), async (req, res) => {
   try {
     const authContext = getAuthContext(req);
@@ -6407,31 +6497,49 @@ async function resolveReasonOr400(kind: ResultReasonKind, req: any, res: any): P
 
 router.get('/:id/problems', requirePermission('open_tasks.view'), async (req, res) => {
   const id = Number(req.params.id);
-  const { rows } = await pool.query(
-    `SELECT id,
-            service_request_id AS "serviceRequestId",
-            open_task_id AS "openTaskId",
-            installed_device_id AS "installedDeviceId",
-            problem_type_id AS "problemTypeId",
-            details,
-            status,
-            added_during_phase AS "addedDuringPhase",
-            creator_role_snapshot AS "creatorRoleSnapshot",
-            created_by_user_id AS "createdByUserId",
-            created_at AS "createdAt",
-            resolved_at AS "resolvedAt",
-            resolution_recorded_by_user_id AS "resolutionRecordedByUserId",
-            repaired_by_employee_id AS "repairedByEmployeeId",
-            resolution_visit_task_id AS "resolutionVisitTaskId",
-            resolution_notes AS "resolutionNotes",
-            edit_count AS "editCount",
-            last_edited_at AS "lastEditedAt"
-       FROM service_request_problems
-      WHERE open_task_id = $1 AND deleted_at IS NULL
-      ORDER BY created_at ASC`,
-    [id],
-  );
-  res.json({ items: rows, total: rows.length });
+  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const { rows: taskRows } = await pool.query('SELECT branch_id FROM open_tasks WHERE id = $1', [id]);
+    if (taskRows.length === 0) return res.status(404).json({ error: 'المهمة غير موجودة' });
+    if (!canViewOpenTask(req.authContext!, taskRows[0].branch_id).allowed) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذه المهمة' });
+    }
+    const { rows } = await pool.query(
+      `SELECT p.id,
+              p.service_request_id AS "serviceRequestId",
+              p.open_task_id AS "openTaskId",
+              p.installed_device_id AS "installedDeviceId",
+              p.problem_type_id AS "problemTypeId",
+              sl.value AS "problemTypeLabel",
+              p.details,
+              p.status,
+              p.added_during_phase AS "addedDuringPhase",
+              p.creator_role_snapshot AS "creatorRoleSnapshot",
+              p.created_by_user_id AS "createdByUserId",
+              p.created_at AS "createdAt",
+              p.resolved_at AS "resolvedAt",
+              p.resolution_recorded_by_user_id AS "resolutionRecordedByUserId",
+              p.repaired_by_employee_id AS "repairedByEmployeeId",
+              e.name AS "repairedByEmployeeName",
+              p.resolution_visit_task_id AS "resolutionVisitTaskId",
+              vt.field_visit_id AS "resolutionVisitId",
+              p.resolution_notes AS "resolutionNotes",
+              p.no_resolve_reason AS "noResolveReason",
+              p.edit_count AS "editCount",
+              p.last_edited_at AS "lastEditedAt"
+         FROM service_request_problems p
+         LEFT JOIN system_lists sl ON sl.id = p.problem_type_id
+         LEFT JOIN employees e ON e.id = p.repaired_by_employee_id
+         LEFT JOIN visit_tasks vt ON vt.id = p.resolution_visit_task_id
+        WHERE p.open_task_id = $1 AND p.deleted_at IS NULL
+        ORDER BY p.created_at ASC, p.id ASC`,
+      [id],
+    );
+    return res.json({ items: rows, total: rows.length });
+  } catch (err) {
+    console.error('[open-tasks] GET /:id/problems error:', err);
+    return res.status(500).json({ error: 'فشل تحميل الأعطال' });
+  }
 });
 
 router.get('/:id/derived-outcome', requirePermission('open_tasks.view'), async (req, res) => {
@@ -6442,6 +6550,7 @@ router.get('/:id/derived-outcome', requirePermission('open_tasks.view'), async (
 // ============================================================================
 // DEC-023 D17: simple correction of a recorded result (visit or office).
 const correctionAuthorizer = (context: ReturnType<typeof getAuthContext>): CorrectionAuthorizer => ({
+  maintenance:(db,id,lock)=>allowsMaintenanceVisit(db,context,id,'field_visits.edit_results',lock),
   visit: branchId => authorize(context, { permission: 'field_visits.edit_results', branchId }).allowed,
   office: (taskType, branchId) => (taskType === 'installment_collection'
     ? canRecordOfficeCollection(context, branchId)

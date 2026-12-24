@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 
 /**
@@ -17,13 +18,44 @@ export interface AuditContext {
   changeReason?: string | null;
   /** The visit task whose result is being applied; read by the device activity log (498). */
   visitTaskId?: number | null;
+  /** The HTTP request's id: on every log line and in the X-Request-Id response header. */
+  requestId?: string | null;
 }
 
 const storage = new AsyncLocalStorage<AuditContext>();
 
-/** Opens a mutable audit context for the request; auth fills in the actor. */
-export function auditContextMiddleware(_req: Request, _res: Response, next: NextFunction) {
-  storage.run({}, next);
+export const REQUEST_ID_HEADER = 'X-Request-Id';
+// An id handed in by the reverse proxy is kept so one id spans nginx and the
+// API; anything else (missing, too long, odd characters) is replaced.
+const INCOMING_REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
+
+/** A short id a user can read off an error message and a log search can find. */
+export function newRequestId(): string {
+  return randomBytes(6).toString('hex');
+}
+
+/**
+ * Opens a mutable audit context for the request; auth fills in the actor.
+ * Also gives the request its id and returns it in the X-Request-Id header.
+ */
+export function auditContextMiddleware(req: Request, res: Response, next: NextFunction) {
+  const incoming = typeof req?.header === 'function' ? req.header(REQUEST_ID_HEADER) : undefined;
+  const requestId = incoming && INCOMING_REQUEST_ID.test(incoming) ? incoming : newRequestId();
+  if (typeof res?.setHeader === 'function') res.setHeader(REQUEST_ID_HEADER, requestId);
+  storage.run({ requestId }, next);
+}
+
+export function getRequestId(): string | null {
+  return storage.getStore()?.requestId ?? null;
+}
+
+/**
+ * Runs one pass of a background job under its own id (`job-<name>-<id>`), so
+ * every log line of that pass can be found together. No actor is set: the
+ * audit triggers keep attributing its changes to 'system'.
+ */
+export function runInJobContext<T>(jobName: string, fn: () => T): T {
+  return storage.run({ requestId: `job-${jobName}-${newRequestId()}` }, fn);
 }
 
 export function setAuditActor(actorId: number | null | undefined, actorRole: string | null | undefined) {

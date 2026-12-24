@@ -47,3 +47,10 @@ test('intake reads the same canonical v2 keys that the validator declares', () =
   assert.doesNotMatch(intake, /raw\.region\b/);
   assert.doesNotMatch(intake, /raw\.subdistrict\b/);
 });
+
+test('intake keeps the father names in the request snapshot and refuses it from a customer', () => {
+  assert.match(intake, /const fatherName = text\(body\.requesterFatherName\) \|\| null;/);
+  assert.match(intake, /name: \[firstName,fatherName,lastName\]/);
+  assert.match(intake, /fatherName: text\(raw\.fatherName\) \|\| null/);
+  assert.match(intake, /\['requesterFirstName','requesterFatherName','requesterLastName'/);
+});

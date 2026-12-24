@@ -3,11 +3,12 @@ import bcrypt from 'bcryptjs';
 import pool from '../db.js';
 import { requirePermission, requireSuperAdmin, clearPermissionCache } from '../middleware/permission.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
-import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR } from '../services/roleAssignmentGuard.js';
+import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR, ACCOUNT_PROTECTED_ERROR, canManageAccount } from '../services/roleAssignmentGuard.js';
 import {
   listPermissionCatalog,
   listRolePermissionGrants,
   replaceRolePermissionGrants,
+  updateAllowedScopes,
   RolePermissionServiceError,
   type RolePermissionGrantInput,
 } from '../services/rolePermissionService.js';
@@ -18,7 +19,7 @@ import {
   RoleManagementError,
 } from '../services/roleManagementService.js';
 import { authorize, defaultWriteBranchId } from '../services/authorizationService.js';
-import { eligibleHrUserWithPermissionCondition } from '../services/assigneeEligibility.js';
+import { branchIdsColumn, eligibleHrUserWithPermissionCondition, worksInBranchCondition } from '../services/assigneeEligibility.js';
 import { eligiblePersonalOwnerCondition } from '../services/customerOwnership.js';
 
 const router = Router();
@@ -380,8 +381,8 @@ router.put('/roles/:id', requirePermission('admin.roles.manage'), async (req, re
       const reason = (role.protected_reason as string | null) ?? '';
       return res.status(400).json({
         error: reason
-          ? `?? ???? ????? ??? ????? � ${reason}`
-          : '?? ???? ????? ??? ????? � ??? ????? ?? ????',
+          ? `لا يمكن تعديل هذا الدور — ${reason}`
+          : 'لا يمكن تعديل هذا الدور — دور محمي في النظام',
       });
     }
     if (!canWriteRole(authContext, role)) {
@@ -452,8 +453,8 @@ router.delete('/roles/:id', requirePermission('admin.roles.manage'), async (req,
       const reason = (role.protected_reason as string | null) ?? '';
       return res.status(400).json({
         error: reason
-          ? `?? ???? ??? ??? ????? � ${reason}`
-          : '?? ???? ??? ??? ????? � ??? ????? ?? ????',
+          ? `لا يمكن حذف هذا الدور — ${reason}`
+          : 'لا يمكن حذف هذا الدور — دور محمي في النظام',
       });
     }
     if (!canWriteRole(authContext, role)) {
@@ -592,8 +593,8 @@ router.put('/roles/:id/permissions', requirePermission('admin.roles.manage'), as
       const reason = (role.protected_reason as string | null) ?? '';
       return res.status(400).json({
         error: reason
-          ? `?? ???? ????? ??????? ??? ????? � ${reason}`
-          : '?? ???? ????? ??????? ??? ????? � ??? ????? ?? ????',
+          ? `لا يمكن تعديل صلاحيات هذا الدور — ${reason}`
+          : 'لا يمكن تعديل صلاحيات هذا الدور — دور محمي في النظام',
       });
     }
     if (!canWriteRole(authContext, role)) {
@@ -664,7 +665,7 @@ router.put('/roles/:id/permissions', requirePermission('admin.roles.manage'), as
 router.post('/role-templates/:id/propagate', requireSuperAdmin, async (req, res) => {
   void req;
   return res.status(410).json({
-    error: '?? ????? ??????? ??????? ??? ??????. ??????? ????? ???????? ??????? ????? ?????????? ?? ???????.',
+    error: 'تم إيقاف نشر صلاحيات القالب على الأدوار. تُعدَّل صلاحيات كل دور مباشرة من صفحة الأدوار والصلاحيات.',
   });
 });
 
@@ -739,55 +740,16 @@ router.get('/permissions', requirePermission('admin.roles.view'), async (_req, r
 router.put('/permissions/scopes', requireSuperAdmin, async (req, res) => {
   try {
     const { updates } = req.body;
-
     if (!Array.isArray(updates) || updates.length === 0) {
       return res.status(400).json({ error: 'قائمة التحديثات مطلوبة' });
     }
-
-    const normalizedUpdates = [];
-
-    for (const update of updates) {
-      if (!Number.isInteger(update.id)) {
-        return res.status(400).json({ error: 'معرّف الصلاحية غير صالح' });
-      }
-      if (!Array.isArray(update.allowedScopes) || update.allowedScopes.length === 0) {
-        return res.status(400).json({ error: `يجب تحديد نطاق واحد على الأقل للصلاحية رقم ${update.id}` });
-      }
-      const allowedScopes = Array.from(new Set(['GLOBAL', ...update.allowedScopes]));
-      if (!allowedScopes.every((s: string) => VALID_SCOPE_TYPES.has(s))) {
-        return res.status(400).json({ error: `نطاق غير صالح للصلاحية رقم ${update.id}` });
-      }
-      normalizedUpdates.push({ ...update, allowedScopes });
-      if (!allowedScopes.includes('GLOBAL')) {
-        return res.status(400).json({ error: `يجب أن يتضمن النطاق GLOBAL للصلاحية رقم ${update.id}` });
-      }
-    }
-
-    const ids = normalizedUpdates.map((u: any) => u.id);
-    const { rows: existing } = await pool.query(
-      'SELECT id FROM permissions WHERE id = ANY($1)',
-      [ids]
-    );
-    const existingIds = new Set(existing.map((r: any) => r.id));
-    const invalidId = ids.find((id: number) => !existingIds.has(id));
-    if (invalidId !== undefined) {
-      return res.status(400).json({ error: `الصلاحية رقم ${invalidId} غير موجودة` });
-    }
-
-    for (const update of normalizedUpdates) {
-      await pool.query(
-        'UPDATE permissions SET allowed_scopes = $1 WHERE id = $2',
-        [update.allowedScopes, update.id]
-      );
-    }
-
+    const permissions = await updateAllowedScopes(updates);
     clearPermissionCache();
-
-    const { rows } = await pool.query('SELECT * FROM permissions ORDER BY display_order');
-    res.json(rows);
+    return res.json(permissions);
   } catch (err: any) {
+    if (sendRolePermissionError(res, err)) return;
     console.error('Error updating permission scopes:', err);
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -853,12 +815,12 @@ router.get('/hr-users/assignable', requirePermission('clients.assignment.manage'
     }
     if (view.branchIds != null) {
       params.push(view.branchIds);
-      conditions.push(`u.branch_id = ANY($${params.length}::int[])`);
+      conditions.push(worksInBranchCondition('u', `= ANY($${params.length}::int[])`));
     }
 
     const where = `WHERE ${conditions.join(' AND ')}`;
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.branch_id,
+      `SELECT u.id, u.name, u.branch_id, ${branchIdsColumn('u')},
               r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id
@@ -889,12 +851,12 @@ router.get('/hr-users/name-list-assignable', requirePermission('candidates.name_
     if (branchFilter === 'DENY') return res.json([]);
     if (branchFilter != null) {
       params.push(branchFilter);
-      conditions.push(`u.branch_id = $${params.length}`);
+      conditions.push(worksInBranchCondition('u', `= $${params.length}`));
     }
 
     const where = `WHERE ${conditions.join(' AND ')}`;
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.branch_id,
+      `SELECT u.id, u.name, u.branch_id, ${branchIdsColumn('u')},
               r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id
@@ -928,12 +890,12 @@ router.get('/hr-users/candidate-assignable', requirePermission('candidates.assig
     if (branchFilter === 'DENY') return res.json([]);
     if (branchFilter != null) {
       params.push(branchFilter);
-      conditions.push(`u.branch_id = $${params.length}`);
+      conditions.push(worksInBranchCondition('u', `= $${params.length}`));
     }
 
     const where = `WHERE ${conditions.join(' AND ')}`;
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.branch_id,
+      `SELECT u.id, u.name, u.branch_id, ${branchIdsColumn('u')},
               r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id
@@ -1005,7 +967,7 @@ router.get('/hr-users', requirePermission('admin.users.view_list'), async (req, 
     }
     if (view.branchIds != null) {
       params.push(view.branchIds);
-      conditions.push(`u.branch_id = ANY($${params.length}::int[])`);
+      conditions.push(worksInBranchCondition('u', `= ANY($${params.length}::int[])`));
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
@@ -1106,7 +1068,7 @@ router.post('/hr-users', requirePermission('admin.roles.users.manage'), async (r
       const roleCheck = await validateTemplateRoleAssignment(Number(roleId));
       if (roleCheck.ok === false) {
         return res.status(400).json({
-          error: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+          error: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
         });
       }
       const scopeCheck = await assertRoleWithinActorScope(authContext, Number(roleId));
@@ -1191,6 +1153,8 @@ router.put('/hr-users/:id', requirePermission('admin.roles.users.manage'), async
     if (!authContext.isSuperAdmin) {
       if (current[0].is_super_admin) return res.status(403).json({ error: 'غير مسموح' });
       if (current[0].branch_id !== authContext.actingBranchId) return res.status(403).json({ error: 'غير مسموح' });
+      const manageable = await canManageAccount(authContext, { id: userId, roleId: current[0].role_id, isSuperAdmin: false });
+      if (!manageable) return res.status(403).json({ error: ACCOUNT_PROTECTED_ERROR });
     }
 
     const updates: string[] = [];
@@ -1208,7 +1172,7 @@ router.put('/hr-users/:id', requirePermission('admin.roles.users.manage'), async
       const roleCheck = await validateTemplateRoleAssignment(Number(roleId));
       if (roleCheck.ok === false) {
         return res.status(400).json({
-          error: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+          error: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
         });
       }
       const scopeCheck = await assertRoleWithinActorScope(authContext, Number(roleId));

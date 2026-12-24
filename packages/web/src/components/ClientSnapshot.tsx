@@ -1,9 +1,24 @@
-import {
-    Phone, Home, MessageCircle, Briefcase, MapPin, Navigation,
-    Star, UserCog, FileText, Building2, Users, Globe,
-} from './ui/icons';
+import { useState } from 'react';
+import { Phone, MessageCircle, MapPin, FileText, Users } from './ui/icons';
+import { buildMapsEmbedUrl, buildMapsUrl } from '../utils/addressUtils';
 import ClientAvatar from './ClientAvatar';
 
+const CHANNEL_LABELS: Record<string, string> = {
+  Acquaintance: 'معرفة شخصية',
+  PhoneCall:    'اتصال هاتفي',
+  SocialMedia:  'تواصل اجتماعي',
+  Campaign:     'حملة',
+  App:          'تطبيق',
+};
+
+// Legacy single-referrer type labels — mirror of ClientInfoCard.REFERRER_TYPE_LABELS.
+const REFERRER_TYPE_LABELS: Record<string, string> = {
+  Personal:   'شخصي',
+  Employee:   'موظف',
+  Client:     'زبون',
+  Unknown:    'مجهول',
+  FieldVisit: 'زيارة ميدانية',
+};
 // ============================================================
 // ClientSnapshot — Standard (Level 2)
 // ============================================================
@@ -18,6 +33,12 @@ interface ContactEntry {
     isPrimary?: boolean; hasWhatsApp?: boolean; status?: string;
 }
 export interface ClientSnapshotData {
+  id?: number;
+  ownerLabel?: string;
+  deviceCount?: number;
+  referralCount?: number;
+  hasDebt?: boolean;
+  waterSource?: string | null;
     gender?: 'male' | 'female' | null;
     dataQuality?: string | null;
     firstName?: string | null;
@@ -40,7 +61,7 @@ export interface ClientSnapshotData {
     occupation?: string | null;
     spouseOccupation?: string | null;
     committed?: string | null;
-    referrers?: Array<{ type?: string | null; name?: string | null }>;
+  referrers?: Array<{ type?: string | null; name?: string | null; source?: string | null }>;
     referrersCount?: number;
     notes?: string | null;
     sourceChannel?: string | null;
@@ -57,25 +78,7 @@ const CLASSIFICATION_BADGE: Record<string, string> = {
     FOP: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
 };
 
-// contact label → icon
-function contactIcon(label?: string) {
-    const l = (label ?? '').toLowerCase();
-    if (l.includes('واتس') || l.includes('whats')) return MessageCircle;
-    if (l.includes('بيت') || l.includes('منزل') || l.includes('home')) return Home;
-    if (l.includes('عمل') || l.includes('work')) return Briefcase;
-    return Phone;
-}
-
 const NA = 'غير محدد';
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-    return (
-        <div className="flex items-start gap-2 text-sm">
-            <span className="text-slate-400 shrink-0">{label}:</span>
-            <span className="font-semibold text-slate-800">{children}</span>
-        </div>
-    );
-}
 
 export default function ClientSnapshot({ data }: { data: ClientSnapshotData }) {
     const name = [data.firstName, data.fatherName, data.lastName].filter(Boolean).join(' ')
@@ -88,140 +91,97 @@ export default function ClientSnapshot({ data }: { data: ClientSnapshotData }) {
         : [addr.governorate, addr.district, addr.subArea, addr.neighborhood]
     ).filter(Boolean) as string[];
     const gps = addr.gps;
-    const gpsHref = gps?.lat && gps?.lng ? `https://www.google.com/maps?q=${gps.lat},${gps.lng}` : null;
-
-    const contacts = (data.contacts ?? []).filter((c) => c.number && c.number !== data.primaryMobile);
-    // active first, then by label
-    contacts.sort((a, b) => (a.status === 'inactive' ? 1 : 0) - (b.status === 'inactive' ? 1 : 0));
-
-    const assignees = data.ownership?.assignees ?? [];
-    const showCommitted = classification === 'OP' && data.committed;
-
-    return (
-        <div className="space-y-0">
-            {/* أ) الهوية */}
-            <div className="flex items-center gap-3 pb-4">
-                <ClientAvatar
-                    gender={data.gender ?? null}
-                    dataQuality={(data.dataQuality as any) ?? null}
-                    size="md"
-                />
-                <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-base font-bold text-slate-800">
-                            {name}
-                            {data.nickname && <span className="text-slate-400 font-medium"> ({data.nickname})</span>}
-                        </h3>
-                        {badgeCls && (
-                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${badgeCls}`}>{classification}</span>
-                        )}
-                    </div>
-                    {data.sourceChannel && (
-                        <span className="inline-flex items-center gap-1 text-xs text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded mt-1">
-                            <Globe className="w-2.5 h-2.5" /> {data.sourceChannel}
-                        </span>
-                    )}
-                </div>
-            </div>
-
-            {/* ب) التواصل */}
-            <div className="py-4 border-t border-slate-100 space-y-2">
-                <a href={`tel:${data.primaryMobile}`} className="flex items-center gap-2 text-sm font-bold text-sky-600">
-                    <Phone className="w-4 h-4 text-sky-500" /><span dir="ltr">{data.primaryMobile ?? '—'}</span>
-                </a>
-                {contacts.map((ct, i) => {
-                    const Icon = contactIcon(ct.label);
-                    const inactive = ct.status === 'inactive';
-                    return (
-                        <div key={ct.id ?? i} className={`flex items-center gap-2 text-sm ${inactive ? 'opacity-50' : ''}`}>
-                            <Icon className="w-3.5 h-3.5 text-slate-400" />
-                            {ct.label && <span className="text-slate-500 text-xs">{ct.label}:</span>}
-                            <a href={`tel:${ct.number}`} className="font-semibold text-slate-700" dir="ltr">{ct.number}</a>
-                            {ct.hasWhatsApp && <MessageCircle className="w-3.5 h-3.5 text-green-500" />}
-                            {inactive && <span className="text-xs text-rose-400">(غير نشط)</span>}
-                        </div>
-                    );
-                })}
-            </div>
-
-            {/* ج) العنوان */}
-            <div className="py-4 border-t border-slate-100 space-y-2">
-                <div className="flex items-start gap-2">
-                    <MapPin className="w-4 h-4 text-rose-500 mt-0.5 shrink-0" />
-                    {hierarchy.length > 0 ? (
-                        <p className="text-sm font-semibold text-slate-700">{hierarchy.join(' ← ')}</p>
-                    ) : (
-                        <p className="text-sm text-slate-400">{NA}</p>
-                    )}
-                </div>
-                {data.address?.detailedAddress && (
-                    <p className="text-xs text-slate-500 pr-6">{data.address.detailedAddress}</p>
-                )}
-                {gpsHref && (
-                    <a href={gpsHref} target="_blank" rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-bold text-sky-600 hover:underline pr-6">
-                        <Navigation className="w-3.5 h-3.5" /> فتح على الخريطة
-                    </a>
-                )}
-            </div>
-
-            {/* د) المعلومات الشخصية */}
-            <div className="py-4 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-2">
-                <Row label="المهنة"><span className="inline-flex items-center gap-1"><Briefcase className="w-3 h-3 text-slate-400" />{data.occupation || NA}</span></Row>
-                <Row label="مهنة الزوج / الزوجة"><span className="inline-flex items-center gap-1"><Briefcase className="w-3 h-3 text-slate-400" />{data.spouseOccupation || NA}</span></Row>
-                {showCommitted && (
-                    <Row label="التقييم">
-                        <span className={`inline-flex items-center gap-1 ${data.committed === 'ملتزم' ? 'text-emerald-600' : 'text-amber-600'}`}>
-                            <Star className="w-3 h-3" />{data.committed}
-                        </span>
-                    </Row>
-                )}
-            </div>
-
-            {/* ه) الوسطاء */}
-            <div className="py-4 border-t border-slate-100">
-                {(() => {
-                    const names = (data.referrers ?? []).map((r) => r.name).filter(Boolean) as string[];
-                    const count = data.referrersCount ?? names.length;
-                    const countLabel = count === 0 ? 'لا يوجد وسطاء مسجّلين'
-                        : count === 1 ? 'وسيط واحد' : `${count} وسطاء`;
-                    return (
-                        <Row label="الوسطاء">
-                            <span className="inline-flex items-center gap-1 text-slate-600 font-normal">
-                                <UserCog className="w-3.5 h-3.5 text-slate-400" />
-                                {countLabel}
-                                {names.length > 0 && <span className="text-slate-700 font-semibold">— {names.join('، ')}</span>}
-                            </span>
-                        </Row>
-                    );
-                })()}
-            </div>
-
-            {/* و) الملاحظات */}
-            {data.notes && (
-                <div className="py-4 border-t border-slate-100">
-                    <p className="text-xs text-slate-400 flex items-center gap-1 mb-1"><FileText className="w-3 h-3" /> ملاحظات</p>
-                    <p className="text-sm text-slate-700 bg-slate-50 rounded-lg px-3 py-2">{data.notes}</p>
-                </div>
-            )}
-
-            {/* ز) المسؤول/ين */}
-            <div className="py-4 border-t border-slate-100">
-                {assignees.length > 0 ? (
-                    <div className="space-y-1">
-                        <p className="text-xs text-slate-400 flex items-center gap-1 mb-1"><Users className="w-3 h-3" /> المسؤول/ون</p>
-                        {assignees.map((a, i) => (
-                            <p key={i} className="text-sm font-semibold text-slate-700">
-                                {a.userName}{a.roleDisplay && <span className="text-slate-400 font-normal"> — {a.roleDisplay}</span>}
-                            </p>
-                        ))}
-                    </div>
-                ) : (
-                    <Row label="الملكية">
-                        <span className="inline-flex items-center gap-1"><Building2 className="w-3.5 h-3.5 text-slate-400" />{data.ownership?.branchName || NA}</span>
-                    </Row>
-                )}
-            </div>
+  const [copyState, setCopyState] = useState('');
+  const point = typeof gps?.lat === 'number' && typeof gps.lng === 'number' ? { lat: gps.lat, lng: gps.lng } : null;
+  const map = buildMapsEmbedUrl(point);
+  const primary = data.primaryMobile || data.contacts?.find(p => p.isPrimary)?.number;
+  const digits = (s?: string) => String(s ?? '').replace(/[٠-٩]/g, c => String(c.charCodeAt(0)-1632)).replace(/[^0-9+]/g, '');
+  const phones = (data.contacts ?? []).filter(p => digits(p?.number));
+  const main = phones.find(p => digits(p.number) === digits(primary));
+  const numbers = digits(primary) ? [{...main, number: primary, isPrimary: true}, ...phones.filter(p => digits(p.number) !== digits(primary))] : phones;
+  const quality: Record<string,string> = { correct:'صحيحة', incorrect:'غير صحيحة', needs_edit:'بحاجة لتعديل', Complete:'كاملة', Partial:'جزئية', Minimal:'محدودة' };
+  const rating = data.committed === 'Committed' ? 'ملتزم' : data.committed === 'NotCommitted' ? 'غير ملتزم' : NA;
+  const stats = [
+    ['الأجهزة بكل الفروع', data.deviceCount ?? '—'],
+    ['أسماء رشّحها', data.referralCount ?? '—'],
+    ['الذمم المالية', data.hasDebt == null ? '—' : data.hasDebt ? 'عليه ذمم مالية' : 'لا توجد ذمم مالية'],
+    ['الالتزام', rating],
+    ['الملكية الحالية', data.ownerLabel || data.ownership?.assignees?.map(a => a.userName).join('، ') || NA],
+  ];
+  const fields = [
+    [data.gender === 'female' ? 'مهنة الزبونة' : 'مهنة الزبون', data.occupation],
+    [data.gender === 'female' ? 'مهنة الزوج' : data.gender === 'male' ? 'مهنة الزوجة' : 'مهنة الزوج/الزوجة', data.spouseOccupation],
+    ['مصدر المياه', data.waterSource],
+  ];
+  const panel = 'rounded-2xl border border-slate-200 p-4 min-w-0';
+  const heading = 'mb-3 flex items-center gap-2 font-bold text-slate-800';
+  return (
+    <section dir="rtl" aria-label="معلومات الزبون" className="min-w-0 space-y-4 rounded-3xl border border-slate-200 bg-white p-3 text-sm text-slate-700 shadow-sm sm:p-5 [overflow-wrap:anywhere]">
+      <header className="flex flex-wrap items-center gap-3">
+        <ClientAvatar gender={data.gender} dataQuality={data.dataQuality === 'correct' || data.dataQuality === 'incorrect' || data.dataQuality === 'needs_edit' ? data.dataQuality : null} size="lg" />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-lg font-black text-slate-900">{name} {data.nickname && <small className="text-slate-500">({data.nickname})</small>}</h3>
+            {classification && <span className={'rounded-lg px-2 py-0.5 text-xs font-bold '+badgeCls}>{classification}</span>}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-slate-500">
+            {data.id && <span>رقم الزبون <b dir="ltr">{data.id}</b></span>}
+            <span>فرع التسجيل <b>{data.ownership?.branchName || NA}</b></span>
+          </div>
         </div>
-    );
+        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold">صحة البيانات · {quality[data.dataQuality ?? ''] || NA}</span>
+      </header>
+      <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
+        {stats.map(([label,value],i) => <div key={label} className={'rounded-xl p-3 '+(i===2 && data.hasDebt != null ? data.hasDebt ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800' : 'bg-slate-50')}>
+          <dt className="text-xs">{label}</dt><dd className="mt-1 font-extrabold">{value}</dd>
+        </div>)}
+      </dl>
+      <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
+        <div className={panel}>
+          <h4 className={heading}><Phone size={16}/>أرقام التواصل · {numbers.length}</h4>
+          {numbers.map((p,i) => {
+            const number = digits(p.number);
+            const inactive = p.status === 'inactive';
+            return <div key={i} className="flex flex-wrap items-center gap-2 border-t border-slate-100 py-2">
+              <span className="text-xs text-slate-500">{i===0 && primary ? 'رئيسي' : p.label || 'هاتف'}</span>
+              <b dir="ltr" className="me-auto">{number}</b>
+              {inactive ? <small>غير فعّال</small> : <>
+                <a aria-label={'اتصال '+number} href={'tel:'+number} className="p-1 text-blue-700"><Phone size={16}/></a>
+                {p.hasWhatsApp && <a aria-label={'واتساب '+number} href={'https://wa.me/'+number.replace(/^00|^\+/,'').replace(/^0/,'963')} target="_blank" rel="noreferrer" className="p-1 text-green-700"><MessageCircle size={17}/></a>}
+              </>}
+              <button type="button" className="rounded-lg bg-slate-100 px-2 py-1 text-xs" onClick={async () => {
+                try { await navigator.clipboard.writeText(number); setCopyState('تم نسخ '+number); }
+                catch { setCopyState('تعذّر النسخ'); }
+              }}>نسخ</button>
+            </div>;
+          })}
+          {!numbers.length && NA}<small role="status">{copyState}</small>
+        </div>
+        <div className={panel}>
+          <h4 className={heading}><MapPin size={16}/>عنوان السكن</h4>
+          <p className="font-semibold">{hierarchy.join(' ‹ ') || NA}</p>
+          <p className="mt-1 text-slate-500">{addr.detailedAddress}</p>
+          {map && point && <>
+            <iframe title="موقع السكن" loading="lazy" referrerPolicy="no-referrer" src={map} className="my-2 h-32 w-full rounded-xl border-0"/>
+            <a href={buildMapsUrl(point) ?? undefined} target="_blank" rel="noreferrer" className="text-xs font-bold text-blue-700">تكبير الخريطة</a>
+          </>}
+        </div>
+      </div>
+      <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3 px-1">
+        {fields.map(([label,value]) => <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="font-bold">{value || NA}</dd></div>)}
+      </dl>
+      <div className={panel}>
+        <h4 className={heading}><Users size={16}/>الوسطاء · {data.referrers?.length ?? 0}</h4>
+        {!!data.referrers?.length && <table className="w-full table-fixed text-start text-xs">
+          <thead className="bg-slate-50"><tr>{['اسم الوسيط','النوع','مصدر الوسيط'].map(title => <th className="p-2 text-start" key={title}>{title}</th>)}</tr></thead>
+          <tbody>{data.referrers.map((r,i) => <tr key={i} className="border-t border-slate-100">
+            <td className="p-2 font-bold">{r.name || NA}</td><td className="p-2">{REFERRER_TYPE_LABELS[r.type ?? ""] || (r.type ? 'وسيط غير محدد' : NA)}</td><td className="p-2">{CHANNEL_LABELS[r.source ?? ""] || (r.source ? 'مصدر غير محدد' : NA)}</td>
+          </tr>)}</tbody>
+        </table>}
+      </div>
+      <div className="rounded-2xl bg-amber-50/60 p-4"><h4 className={heading}><FileText size={16}/>الملاحظات</h4>
+        <p className="whitespace-pre-wrap leading-6">{data.notes || 'لا توجد ملاحظات'}</p>
+      </div>
+    </section>
+  );
 }

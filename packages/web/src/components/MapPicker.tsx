@@ -270,7 +270,8 @@ export default function MapPicker({ position, onLocationSelect }: MapPickerProps
                     value={manualLat}
                     onChange={e => setManualLat(e.target.value)}
                     onBlur={applyManual}
-                    placeholder="Lat"
+                    placeholder="خط العرض"
+                    aria-label="خط العرض"
                     dir="ltr"
                     className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-700 placeholder:text-slate-300 focus:border-sky-500 focus:outline-none text-center"
                 />
@@ -281,7 +282,8 @@ export default function MapPicker({ position, onLocationSelect }: MapPickerProps
                     value={manualLng}
                     onChange={e => setManualLng(e.target.value)}
                     onBlur={applyManual}
-                    placeholder="Lng"
+                    placeholder="خط الطول"
+                    aria-label="خط الطول"
                     dir="ltr"
                     className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-700 placeholder:text-slate-300 focus:border-sky-500 focus:outline-none text-center"
                 />

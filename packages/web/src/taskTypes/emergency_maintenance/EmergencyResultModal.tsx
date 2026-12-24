@@ -10,6 +10,7 @@
 //                       → same endpoint, open_task = cancelled
 // ============================================================
 import { useState, useEffect } from 'react';
+import { toast } from 'sonner';
 import { Wrench, CalendarClock, XCircle, ChevronLeft, Loader2 } from '../../components/ui/icons';
 import Modal from '../../components/ui/Modal';
 import DateField from '../../components/ui/DateField';
@@ -30,8 +31,6 @@ interface Props {
   contractId?: number | null;
   maintenanceKind?: MaintenanceKind;
   readOnly?: boolean;
-  visitTechnicianEmployeeId?: number | null;
-  visitTechnicianName?: string | null;
   /** After the visit completed: the editor's reason, chosen before opening (owner decision 2026-12-03). */
   editReason?: ResultReasonInput | null;
   onClose: () => void;
@@ -47,8 +46,6 @@ export default function EmergencyResultModal({
   contractId = null,
   maintenanceKind = 'emergency',
   readOnly = false,
-  visitTechnicianEmployeeId = null,
-  visitTechnicianName = null,
   editReason = null,
   onClose,
   onSaved,
@@ -92,10 +89,11 @@ export default function EmergencyResultModal({
               contractId={contractId}
               maintenanceKind={maintenanceKind}
               readOnly={readOnly}
-              visitTechnicianEmployeeId={visitTechnicianEmployeeId}
-              visitTechnicianName={visitTechnicianName}
               editReason={editReason}
-              onCostsSaved={close}
+              onCostsSaved={() => {
+                toast.success('تم اعتماد نتيجة الصيانة بنجاح');
+                close();
+              }}
             />
           )}
 

@@ -43,7 +43,8 @@ export type MobileStatus = 'visitor' | 'pending' | 'active' | 'suspended' | 'rej
 
 export interface AccountRequestForm {
   firstName: string;
-  fatherName: string;
+  /** Optional: blank or absent is stored as null. */
+  fatherName?: string | null;
   lastName: string;
   primaryMobile: string;
   primaryMobileHasWhatsapp: boolean;
@@ -377,7 +378,10 @@ export async function createAccountRequest(
   if (!handle) throw httpError(400, 'مُعرّف التحقق مطلوب');
 
   const firstName = requireText(form.firstName, 'الاسم الأول');
-  const fatherName = requireText(form.fatherName, 'اسم الأب');
+  // Optional: a missing or blank father name is stored as null.
+  const fatherName = typeof form.fatherName === 'string' && form.fatherName.trim()
+    ? form.fatherName.trim()
+    : null;
   const lastName = requireText(form.lastName, 'الكنية');
   const detailedAddress = requireText(form.detailedAddress, 'العنوان التفصيلي');
   const phone = normalizePhone(form.primaryMobile);
@@ -477,7 +481,7 @@ export async function createAccountRequest(
     // 4. Insert the request (received = Pending to the user).
     const ref = await generatePublicRefNumber(tx.client);
     const requesterExternal = {
-      name: `${firstName} ${fatherName} ${lastName}`.trim(),
+      name: [firstName, fatherName, lastName].filter(Boolean).join(' '),
       first_name: firstName,
       father_name: fatherName,
       last_name: lastName,

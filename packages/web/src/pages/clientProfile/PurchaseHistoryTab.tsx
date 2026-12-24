@@ -1,3 +1,4 @@
+import { useContactRead } from '../../lib/contactRead';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, History, Package, Cpu, Wrench, Receipt, BadgeDollarSign } from '../../components/ui/icons';
 
@@ -114,6 +115,7 @@ function purchaseIcon(type: string) {
 }
 
 export function PurchaseHistoryTab({ client }: Props) {
+  const contact = useContactRead();
   const [data, setData] = useState<PurchaseHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [sourceFilter, setSourceFilter] = useState<'all' | 'contract' | 'emergency_maintenance'>('all');
@@ -121,7 +123,7 @@ export function PurchaseHistoryTab({ client }: Props) {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await api.customers.getPurchaseHistory(client.id);
+      const result = await api.customers.getPurchaseHistory(client.id, contact);
       setData(result);
     } catch (err) {
       console.error('[PurchaseHistoryTab] fetch failed:', err);
@@ -202,7 +204,7 @@ export function PurchaseHistoryTab({ client }: Props) {
         <SummaryCard
           icon={BadgeDollarSign}
           label="القيمة الإجمالية"
-          value={fmtMoney(data?.summary.totalSpent ?? 0)}
+          value={fmtMoney(data?.summary.totalSpent)}
           accent="text-emerald-600"
         />
       </section>

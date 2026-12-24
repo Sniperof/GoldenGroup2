@@ -1,3 +1,4 @@
+import { giftInServiceBranch, listContactTasks, type ContactScope } from './contactTabScope.js';
 // Client lifecycle timeline — what happened WITH a client, from the first
 // suggested name to the latest emergency (2026-11-02).
 //
@@ -121,16 +122,23 @@ function joinDetail(...parts: Array<string | null | undefined | false>): string 
 export async function listClientLifecycle(
   authContext: AuthContext,
   client: { id: number; branchId: number | null },
+  scope?: ContactScope,
 ): Promise<{ events: ClientLifecycleEvent[]; hiddenCategories: LifecycleCategory[] }> {
   const can = (category: keyof typeof CATEGORY_PERMISSIONS) =>
     CATEGORY_PERMISSIONS[category].some(permission =>
       authorize(authContext, { permission, branchId: client.branchId }).allowed);
-  const allowed = {
+  const allowed = scope ? {
+    tasks: scope.can('open_tasks.view'), contracts: scope.can('clients.purchase_history.view'),
+    devices: ['clients.devices.view','installed_devices.view','contracts.view_list'].some(scope.can),
+    money: scope.can('clients.account_statement.view'), requests: false, complaints: false,
+  } : {
     tasks: can('tasks'), contracts: can('contracts'), devices: can('devices'), money: can('money'),
     requests: can('requests'), complaints: can('complaints'),
   };
   const id = client.id;
   const skip = Promise.resolve({ rows: [] as any[] });
+  const contactTaskIds = scope ? (await listContactTasks(scope, id)).map(t => t.id) : [];
+  const branch = scope?.branchId ?? null;
 
   const [entry, tasks, results, contracts, devices, transfers, payments, gifts, requests, complaints] = await Promise.all([
     pool.query(
@@ -155,10 +163,10 @@ export async function listClientLifecycle(
          LEFT JOIN task_type_config ttc ON ttc.task_type = ot.task_type
          LEFT JOIN hr_users u ON u.id = ot.created_by
         WHERE ot.client_id = $1
-          AND ot.task_type <> ALL($2::text[])`,
-      [id, AUTO_GENERATED_TASK_TYPES],
+          AND ot.task_type <> ALL($2::text[]) AND ($3::int[] IS NULL OR ot.id = ANY($3::int[]))`,
+      [id, AUTO_GENERATED_TASK_TYPES, scope ? contactTaskIds : null],
     ) : skip,
-    allowed.tasks ? pool.query(
+    allowed.tasks && !scope ? pool.query(
       `SELECT r.id, r.closed_at, r.created_at, r.final_decision, vt.task_type, vt.source_open_task_id,
               COALESCE(ttc.arabic_label, vt.task_type) AS label, fv.id AS visit_id, u.name AS actor
          FROM field_visits fv
@@ -178,17 +186,19 @@ export async function listClientLifecycle(
          FROM contracts ct
          LEFT JOIN employees so ON so.id = ct.sale_owner_id
          LEFT JOIN hr_users cb ON cb.id = ct.cancelled_by
-        WHERE ct.customer_id = $1 AND ct.status NOT IN ('draft', 'discarded')`,
-      [id],
+        WHERE ct.customer_id = $1 AND ct.status NOT IN ('draft', 'discarded')
+          AND ($2::int IS NULL OR EXISTS (SELECT 1 FROM installed_devices dev
+             WHERE dev.contract_id = ct.id AND dev.customer_id = $1 AND dev.branch_id = $2))`,
+      [id, branch],
     ) : skip,
     allowed.devices ? pool.query(
       `SELECT d.id, COALESCE(d.device_model_name, d.external_device_name) AS model, d.serial_number,
               d.device_source, d.delivery_date, d.installation_date, d.activated_at
          FROM installed_devices d
-        WHERE d.customer_id = $1`,
-      [id],
+        WHERE d.customer_id = $1 AND ($2::int IS NULL OR d.branch_id = $2)`,
+      [id, branch],
     ) : skip,
-    allowed.devices ? pool.query(
+    allowed.devices && !scope ? pool.query(
       `SELECT t.id, r.closed_at, t.from_client_id, t.to_client_id, fc.name AS from_name, tc.name AS to_name,
               COALESCE(d.device_model_name, d.external_device_name) AS model, d.serial_number, vt.device_id,
               u.name AS actor
@@ -212,16 +222,17 @@ export async function listClientLifecycle(
         WHERE f.client_id = $1 AND f.kind IN ('payment', 'refund')`,
       [id],
     ) : skip,
-    pool.query(
+    !scope || scope.can('contract_gifts.view') ? pool.query(
       `SELECT g.id, g.created_at, g.status, g.manual_delivered_at, g.customer_id, g.beneficiary_client_id,
               gd.name AS gift_name, g.condition_label, cu.name AS actor, mu.name AS delivered_by
          FROM gift_records g
          LEFT JOIN gift_definitions gd ON gd.id = g.gift_definition_id
          LEFT JOIN hr_users cu ON cu.id = g.created_by
          LEFT JOIN hr_users mu ON mu.id = g.manual_delivered_by
-        WHERE g.customer_id = $1 OR g.beneficiary_client_id = $1`,
-      [id],
-    ),
+        WHERE (g.customer_id = $1 OR g.beneficiary_client_id = $1)
+          AND ($2::int IS NULL OR ${giftInServiceBranch('g', '$2', '$1')})`,
+      [id, branch],
+    ) : skip,
     allowed.requests ? pool.query(
       `SELECT s.id, s.public_ref_number, s.request_type, s.status, s.created_at, s.closed_at
          FROM service_requests s
@@ -347,7 +358,7 @@ export async function listClientLifecycle(
   }
 
   // Administrative possession transfers from the device page (migration 500).
-  const adminTransfers = allowed.devices ? await pool.query(
+  const adminTransfers = allowed.devices && !scope ? await pool.query(
     `SELECT t.id, t.created_at, t.device_id, t.from_client_id, t.to_client_id,
             fc.name AS from_name, tc.name AS to_name,
             COALESCE(d.device_model_name, d.external_device_name) AS model, d.serial_number,
@@ -446,6 +457,14 @@ export async function listClientLifecycle(
         title: 'أُغلقت الشكوى', detail: cp.public_ref_number ? `مرجع ${cp.public_ref_number}` : null,
         actor: null, link: { type: 'complaint', id: Number(cp.id) },
       }));
+    }
+  }
+  if (scope) {
+    for (const e of events) {
+      // Profile deep links lead outside the saved contact context.
+      e.link = null;
+      if (e.category === 'contracts') e.detail = null;
+      if (e.category === 'entry') e.detail = null;
     }
   }
 

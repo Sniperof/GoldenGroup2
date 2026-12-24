@@ -41,13 +41,17 @@ function templatePath(key: string, version: string): string {
 // payment method/currency, late penalty, gift promises, undertakings, notes,
 // branch-governorate courts and the PDF/app clause. Frozen copies keep the
 // version they were rendered with (contract_documents.template_version).
+//
+// v4 (2026-12-23): owner request — the preamble (and the clause making it part
+// of the contract), the acceptance clause and the courts clause are removed.
 export const ACTIVE_TEMPLATE_VERSION: Record<string, string> = {
-  sale_definitive: 'v3',
-  sale_temporary: 'v3',
-  sale_free: 'v3',
+  sale_definitive: 'v4',
+  sale_temporary: 'v4',
+  sale_free: 'v4',
   // ملحق تثبيت البيعة: يُجمَّد عند تسوية عقد التجربة. الأصل (عقد الحيازة
   // المؤقتة) يبقى بلا مساس؛ الملحق وحده يحمل البنود المالية المتفق عليها.
-  sale_settlement_amendment: 'v1',
+  // v2 (2026-12-23): صيغة العقد القانونية v4 نفسها.
+  sale_settlement_amendment: 'v2',
 };
 
 /** مفتاح قالب ملحق تثبيت البيعة (تسوية عقد التجربة). */
@@ -450,6 +454,16 @@ export function buildPriceRowsHtml(input: RenderContractInput): string {
   return rows.join('');
 }
 
+/**
+ * Settlement amendment price table: the single agreed price. The line items
+ * keep the trial's original prices (settle only rewrites base/final_price), so
+ * buildPriceRowsHtml would print the difference as a discount nobody granted.
+ */
+export function buildSettlementPriceRowsHtml(input: RenderContractInput): string {
+  const finalPrice = Number(input.contract?.finalPrice || 0);
+  return `<tr class="strong"><td>القيمة الإجمالية النهائية للبيعة، شاملة الجهاز وما يتبعه</td><td>${escapeHtml(formatMoney(finalPrice))} ل.س<div class="words">فقط ${escapeHtml(sypInWords(finalPrice))}</div></td></tr>`;
+}
+
 export function buildDownPaymentRowsHtml(input: RenderContractInput): string {
   const { paymentEntries = [] } = input;
   const rows = signingEntries(paymentEntries).map((e: any, idx: number) => {
@@ -527,6 +541,7 @@ function buildSaleDefinitiveVars(input: RenderContractInput, installmentsRows: s
           : 'عقد بيع قطعي',
     contract_number: contract.contractNumber ?? '',
     contract_date: formatDate(contract.contractDate),
+    settlement_date: formatDate(contract.settlementDate),
     company_name: 'شركة غولدن غروب',
     company_representative_name: contract.closingEmployeeName ?? '— لم يعتمد بعد —',
     company_representative_title: contract.closingEmployeeTitle ?? '',
@@ -739,6 +754,7 @@ export function renderContract(input: RenderContractInput): RenderContractResult
     giftsSection: buildGiftsText(input.gifts).length > 0,
     usdPriceSection: contractUsdRate(contract) != null,
     downPaymentDetailSection: signingEntries(input.paymentEntries ?? []).length > 0,
+    noDownPaymentDetailSection: signingEntries(input.paymentEntries ?? []).length === 0,
     // «بدون كفالة» chosen explicitly (0) vs a period / legacy unknown (null).
     noWarrantySection: contract.warrantyMonths !== null && contract.warrantyMonths !== undefined && Number(contract.warrantyMonths) === 0,
     warrantySection: !(contract.warrantyMonths !== null && contract.warrantyMonths !== undefined && Number(contract.warrantyMonths) === 0),
@@ -755,6 +771,7 @@ export function renderContract(input: RenderContractInput): RenderContractResult
     installmentsRowsV3,
     paymentSummaryRows: buildPaymentSummaryRowsHtml(input),
     priceRows: buildPriceRowsHtml(input),
+    settlementPriceRows: buildSettlementPriceRowsHtml(input),
     downPaymentRows: buildDownPaymentRowsHtml(input),
   };
   const tokenFor = (name: string) => `\x00RAW_${name}\x00`;

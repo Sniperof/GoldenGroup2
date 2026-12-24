@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { summarizeMaintenanceProblems } from '@golden-crm/shared';
+import { useEffect, useState, useMemo } from 'react';
 import { CheckCircle2, ChevronRight, Loader2 } from '../ui/icons';
 import { api, type EmergencyResultContext, type ResultReasonInput } from '../../lib/api';
 import TechStateForm from './result-phases/TechStateForm';
@@ -42,16 +43,13 @@ interface Props {
   contractId?: number | null;
   maintenanceKind?: MaintenanceKind;
   readOnly?: boolean;
-  /** Visit-level technician (executing team). Overrides open_task.team_snapshot for problem auto-fill. */
-  visitTechnicianEmployeeId?: number | null;
-  visitTechnicianName?: string | null;
   /** Fires after the final phase (costs) saves successfully. */
   onCostsSaved?: () => void;
   /** After the visit completed, every save carries the editor's reason. */
   editReason?: ResultReasonInput | null;
 }
 
-export default function EmergencyResultWizard({ taskId, visitId = null, visitTaskId = null, contractId, maintenanceKind = 'emergency', readOnly = false, visitTechnicianEmployeeId = null, visitTechnicianName = null, onCostsSaved, editReason = null }: Props) {
+export default function EmergencyResultWizard({ taskId, visitId = null, visitTaskId = null, contractId, maintenanceKind = 'emergency', readOnly = false, onCostsSaved, editReason = null }: Props) {
   const [result, setResult]       = useState<any>(null);
   const [loading, setLoading]     = useState(true);
   const [activePhase, setActive]  = useState<PhaseKey>('preState');
@@ -59,18 +57,21 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
   // The warranty decides whether a part is free. When it cannot be read, the
   // device is NOT assumed to be out of warranty: parts pricing waits.
   const [warrantyUnverified, setWarrantyUnverified] = useState(false);
+  const draft = useMemo<Record<string, any>>(()=>({parts:[],actions:{newProblems:[],problemsStatusUpdates:[]}}),[visitTaskId, taskId]);
+  const refresh=()=>setResult((r:any)=>({...r}));
   const resultContext: EmergencyResultContext | null = visitId && visitTaskId
-    ? { visitId, visitTaskId, editReason }
+    ? { visitId, visitTaskId, editReason, draft }
     : null;
 
   const load = () => {
     setLoading(true);
-    api.emergencyResult.get(taskId)
+    api.emergencyResult.get(taskId, visitTaskId)
       .then(r => {
         setResult(r);
         // Auto-advance to first incomplete phase
+        if(!readOnly){setActive("preState");}
         const first = PHASES.find(p => !r.completedPhases[p.key]);
-        if (first) setActive(first.key);
+        if(!readOnly) setActive("preState"); else if (first) setActive(first.key);
         else setActive('costs'); // all done, show costs
 
         // Resolve the device's active warranty to colour the flow (DEC-CT-17).
@@ -95,7 +96,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { load(); }, [taskId]);
+  useEffect(() => { load(); }, [taskId,visitTaskId]);
 
   if (loading) return (
     <div className="flex justify-center py-12">
@@ -103,8 +104,8 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
     </div>
   );
 
-  const completed = result?.completedPhases ?? {};
-  const phases    = result?.phases ?? {};
+  const completed = readOnly ? result?.completedPhases ?? {} : draft;
+  const phases = readOnly ? result?.phases ?? {} : draft;
   const problemServiceRequestId = result?.taskMeta?.problemServiceRequestId ?? result?.taskMeta?.sourceServiceRequestId ?? null;
 
   const warrantyTheme = activeWarranty ? WARRANTY_THEME[activeWarranty.type] : null;
@@ -129,6 +130,18 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
         </div>
       )}
 
+      {!readOnly && <p className="text-sm text-amber-800">مسودة لهذه المحاولة فقط. احفظ كل مرحلة قبل مغادرتها. لا تُعتمد التغييرات حتى اعتماد النتيجة النهائية. الأعطال الجديدة في المسودة {draft.actions.newProblems.length}</p>}
+      {!!result?.attempts?.length && <details className="rounded-xl border p-3 text-sm">
+        <summary className="cursor-pointer font-bold">المحاولات المعتمدة · إجمالي المهمة {Number(result.phases?.costs?.totalCost??0).toLocaleString('ar-SY')} ل.س</summary>
+        {result.attempts.map((a:any)=><section className="mt-2 border-t pt-2" key={a.visitTaskId}>
+          <div>الزيارة #{a.visitId} · القطع {a.parts??0} · النقل {a.transport??0} · أجور الخدمة والتركيب {a.assembly??0} · الخصم {a.discount??0}</div>
+          <div>صافي المحاولة {a.total} · التحصيل عند التنفيذ {a.paid} {a.usdRate && ' · سعر الدولار '+a.usdRate}</div>
+          {a.refusal && <div>رفض المتبقي · {a.refusal}</div>}
+          {a.preState && <details><summary>القراءات الفنية عند اعتماد المحاولة</summary>
+            {(['pre','post'] as const).map(phase=><TechStateForm key={phase} taskId={taskId} phase={phase} initialData={a[phase+'State']} resultContext={null} readOnly onSaved={()=>{}}/>)}
+          </details>}
+        </section>)}
+      </details>}
       {/* Progress strip */}
       <div className="flex items-center gap-0">
         {PHASES.map((p, i) => {
@@ -167,24 +180,44 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
           resultContext={resultContext}
           initialData={phases.preState}
           readOnly={readOnly}
-          onSaved={() => load()}
+          onSaved={refresh}
           onNext={() => setActive('actions')}
         />
       )}
       {activePhase === 'actions' && (
         <>
-          {/* Phase 6c.1 — Problems list visible only for new-path tasks */}
-          {problemServiceRequestId && (
+          {/* Every maintenance task has a faults list; an old approved result without faults shows none. */}
+          {result && (!readOnly || problemServiceRequestId || result.problems?.length > 0) && (
             <EmergencyProblemsSection
-              taskId={taskId}
-              serviceRequestId={problemServiceRequestId}
               installedDeviceId={result.taskMeta.installedDeviceId ?? null}
-              defaultTechnicianEmployeeId={visitTechnicianEmployeeId ?? result.taskMeta.technicianEmployeeId ?? null}
-              defaultTechnicianName={visitTechnicianName ?? result.taskMeta.technicianName ?? null}
+              fieldCrew={result.fieldCrew ?? null}
               problems={result.problems ?? []}
               derivedOutcome={result.derivedOutcome ?? null}
               readOnly={readOnly}
-              onChanged={() => load()}
+              onChanged={(change:any)=>{
+                if(change.problemId) draft.actions.problemsStatusUpdates.push(change);
+                else {
+                  const temporaryId = -(draft.actions.newProblems.length + 1);
+                  change = { ...change, temporaryId };
+                  draft.actions.newProblems.push(change);
+                }
+                setResult((r:any)=>{
+                  const problems = change.problemId
+                    ? r.problems.map((p:any)=>Number(p.id)===change.problemId
+                      ? {...p,...change,noResolveReason:change.reason ?? null,
+                          repairedByEmployeeName: change.repairedByEmployeeId
+                            ? r.fieldCrew?.members.find((m:any)=>m.id===change.repairedByEmployeeId)?.name
+                            : p.repairedByEmployeeName}
+                      : p)
+                    : [...(r.problems ?? []),{
+                        id:change.temporaryId, installedDeviceId:change.installedDeviceId,
+                        problemTypeId:change.problemTypeId,details:change.details,
+                        status:'reported',addedDuringPhase:'field_discovery',
+                        repairedByEmployeeId:null,resolutionNotes:null,noResolveReason:null
+                      }];
+                  return {...r,problems,derivedOutcome:summarizeMaintenanceProblems(problems)};
+                });
+              }}
             />
           )}
           <MaintenanceActionsForm
@@ -195,7 +228,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
             activeWarranty={activeWarranty}
             warrantyUnverified={warrantyUnverified}
             readOnly={readOnly}
-            onSaved={() => load()}
+            onSaved={refresh}
             onNext={() => setActive('postState')}
             onBack={() => setActive('preState')}
           />
@@ -209,7 +242,7 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
           initialData={phases.postState}
           preData={phases.preState}
           readOnly={readOnly}
-          onSaved={() => load()}
+          onSaved={refresh}
           onNext={() => setActive('costs')}
           onBack={() => setActive('actions')}
         />
@@ -218,16 +251,17 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
         <CostsForm
           taskId={taskId}
           resultContext={resultContext}
+          employeeClosers={result.employeeClosers ?? []}
           initialData={phases.costs}
           maintenanceKind={maintenanceKind}
           readOnly={readOnly}
           onSaved={() => {
-            load();
+            if(!onCostsSaved)load();
             if (onCostsSaved) onCostsSaved();
           }}
           onBack={() => setActive('postState')}
           // Phase 6c.2 — new-path props
-          sourceServiceRequestId={problemServiceRequestId}
+          sourceServiceRequestId={readOnly?problemServiceRequestId:null}
           derivedOutcome={result?.derivedOutcome ?? null}
           periodicAttachmentCandidate={result?.periodicAttachmentCandidate ?? null}
           serviceAgreementCoverage={result?.taskMeta?.serviceAgreementCoverage ?? null}

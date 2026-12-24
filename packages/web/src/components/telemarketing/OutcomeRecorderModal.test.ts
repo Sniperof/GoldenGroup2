@@ -10,7 +10,7 @@ test('save errors retain a useful message and have a localized fallback', () => 
     );
     assert.equal(
         getOutcomeSaveErrorMessage({ status: 500 }),
-        'تعذر حفظ نتيجة التواصل. تحقق من البيانات وحاول مجدداً.',
+        'تعذّر التأكد من حفظ نتيجة التواصل. راجع حالة جهة الاتصال قبل إعادة المحاولة',
     );
 });
 

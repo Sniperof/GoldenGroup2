@@ -3,7 +3,7 @@ import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { defaultWriteBranchId, resolveActingBranch } from '../services/authorizationService.js';
-import { eligibleHrUserWithPermissionCondition } from '../services/assigneeEligibility.js';
+import { eligibleHrUserWithPermissionCondition, worksInBranchCondition } from '../services/assigneeEligibility.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import {
   canCreateReferralSheet,
@@ -37,9 +37,11 @@ const selectFieldsList = `
   rs.referral_date AS "referralDate", rs.owner_user_id AS "ownerUserId", rs.status,
   rs.assigned_hr_user_id AS "assignedHrUserId",
   rs.field_visit_id AS "fieldVisitId",
-  COALESCE(hu.name, team_hu.name, owner_hu.name) AS "assignedHrUserName",
-  -- Distinct identity fields (reporting-analytics.md §3.5-ب): the three roles behind
-  -- the merged name above must be filterable independently. owner_hu is already
+  -- DEF-047: the assignee's own name only. It used to fall back to the visit's
+  -- team lead and then the owner, which showed a name on lists with no assignee.
+  hu.name AS "assignedHrUserName",
+  -- Distinct identity fields (reporting-analytics.md §3.5-ب): owner and creator
+  -- must be filterable independently of the assignee. owner_hu is already
   -- joined (zero-cost); cb is a new join mirroring the identical pattern in
   -- candidates.ts (c.created_by / cb / "createdByUserName").
   owner_hu.name AS "ownerUserName",
@@ -189,7 +191,7 @@ async function assertAssignedHrUserExists(
   let branchClause = '';
   if (mustBeInBranchId != null) {
     params.push(mustBeInBranchId);
-    branchClause = `AND u.branch_id = $${params.length}`;
+    branchClause = `AND ${worksInBranchCondition('u', `= $${params.length}`)}`;
   }
 
   const { rows } = await pool.query(
@@ -335,8 +337,6 @@ router.get('/', requirePermission('candidates.name_lists.view_list'), async (req
       `SELECT ${selectFieldsList}
        FROM referral_sheets rs
        LEFT JOIN hr_users hu ON hu.id = rs.assigned_hr_user_id
-       LEFT JOIN field_visits fv ON fv.id = rs.field_visit_id
-       LEFT JOIN hr_users team_hu ON team_hu.id = fv.team_responsible_user_id
        LEFT JOIN hr_users owner_hu ON owner_hu.id = rs.owner_user_id
        LEFT JOIN hr_users cb ON cb.id = rs.created_by
        LEFT JOIN branches b ON b.id = rs.branch_id

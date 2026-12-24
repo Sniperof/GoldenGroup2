@@ -1,3 +1,4 @@
+import { deviceDiscountPrice } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Plus, Printer, Share2, Trash2 } from '../ui/icons';
 import { api } from '../../lib/api';
@@ -6,6 +7,15 @@ import Select from '../ui/Select';
 import Modal from '../ui/Modal';
 import DataTable from '../ui/DataTable';
 import DateField from '../ui/DateField';
+
+const OFFER_PRIORITIES = [
+  { value: 'high', label: 'عالية' },
+  { value: 'medium', label: 'متوسطة' },
+  { value: 'low', label: 'منخفضة' },
+] as const;
+
+const offerPriorityLabel = (priority: string) =>
+  OFFER_PRIORITIES.find(option => option.value === priority)?.label ?? 'غير محددة';
 
 type PreOfferDraft = {
   deviceModelId: string;
@@ -213,7 +223,7 @@ function buildReceiptHtml(args: {
         <div><div class="muted">الفرع</div><strong>${client.branchId ?? '—'}</strong></div>
         <div><div class="muted">سبب إنشاء المهمة</div><strong>${reasonLabel}</strong></div>
         <div><div class="muted">التاريخ المطلوب</div><strong>${dueDate}</strong></div>
-        <div><div class="muted">الأولوية</div><strong>${priority || 'غير محددة'}</strong></div>
+        <div><div class="muted">الأولوية</div><strong>${offerPriorityLabel(priority)}</strong></div>
         <div><div class="muted">النوع</div><strong>${offer.offerType === 'installment' ? 'تقسيط' : 'كاش'}</strong></div>
       </div>
 
@@ -285,7 +295,7 @@ function ReceiptModal(props: {
       `الحسم: ${discount > 0 ? `${discount}%` : 'بدون حسم'}`,
       `سبب إنشاء المهمة: ${reasonLabel}`,
       `التاريخ المطلوب: ${dueDate}`,
-      `الأولوية: ${priority || 'غير محددة'}`,
+      `الأولوية: ${offerPriorityLabel(priority)}`,
     ].join('\n');
 
     if (navigator.share) {
@@ -340,7 +350,7 @@ function ReceiptModal(props: {
             <div><p className="text-xs font-bold text-slate-500">الزبون</p><p className="mt-1 text-sm font-semibold text-slate-800">{client.name}</p></div>
             <div><p className="text-xs font-bold text-slate-500">سبب إنشاء المهمة</p><p className="mt-1 text-sm font-semibold text-slate-800">{reasonLabel}</p></div>
             <div><p className="text-xs font-bold text-slate-500">التاريخ المطلوب</p><p className="mt-1 text-sm font-semibold text-slate-800">{dueDate}</p></div>
-            <div><p className="text-xs font-bold text-slate-500">الأولوية</p><p className="mt-1 text-sm font-semibold text-slate-800">{priority || 'غير محددة'}</p></div>
+            <div><p className="text-xs font-bold text-slate-500">الأولوية</p><p className="mt-1 text-sm font-semibold text-slate-800">{offerPriorityLabel(priority)}</p></div>
           </div>
 
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -538,6 +548,7 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
         return `يرجى استكمال بيانات التقسيط في ${label}`;
       }
     }
+    if (offer.offerType === 'installment' && Number(offer.firstPaymentAmount) > Number(offer.unitPrice)) return 'الدفعة الأولى تتجاوز سعر العرض بعد الحسم';
     if (!offer.closedByEmployeeId && !offer.noClosingReason) {
       return `كل عرض يجب أن يحتوي إما على موظف تسكير أو سبب عدم التسكير في ${label}`;
     }
@@ -775,7 +786,7 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
                     {/* Unit price (renamed from totalAmount) */}
                     <div className="space-y-2">
                       <label className="text-sm font-bold text-slate-700">السعر الإفرادي</label>
-                      <input type="number" min="0" step="0.01" value={draftOffer.unitPrice}
+                      <input type="number" min="0" step="0.01" value={draftOffer.unitPrice} readOnly={!!draftOffer.appliedDeviceDiscountId}
                         onChange={e => updateDraftOffer('unitPrice', e.target.value)}
                         className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm" placeholder="0" />
                     </div>
@@ -790,11 +801,13 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
                             const disc = deviceDiscounts.find(d => String(d.id) === v);
                             updateDraftOffer('appliedDeviceDiscountId', v);
                             updateDraftOffer('discountPercentage', disc ? String(disc.percentage) : '');
+                            const base = Number(deviceModels.find(model => String(model.id) === draftOffer.deviceModelId)?.basePrice ?? 0);
+                            updateDraftOffer('unitPrice', String(deviceDiscountPrice(base, Number(disc?.percentage ?? 0)).netPrice));
                           }}
                           placeholder="بدون حسم"
                           ariaLabel="حسم الجهاز"
                           className="w-full"
-                          options={deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${d.percentage}%)` }))}
+                          options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${d.percentage}%)` }))]}
                         />
                         {deviceDiscounts.length === 0 && (
                           <p className="text-xs text-slate-400">لا توجد حسومات فعالة لهذا الجهاز.</p>
@@ -944,11 +957,7 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
                     placeholder="غير محددة"
                     ariaLabel="الأولوية"
                     className="w-full"
-                    options={[
-                      { value: 'high', label: 'عالية' },
-                      { value: 'medium', label: 'متوسطة' },
-                      { value: 'low', label: 'منخفضة' },
-                    ]}
+                    options={[...OFFER_PRIORITIES]}
                   />
                 </div>
                 <div className="space-y-2 md:col-span-3">

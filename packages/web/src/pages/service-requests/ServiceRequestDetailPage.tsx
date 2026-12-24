@@ -33,6 +33,7 @@ import WaterCheckRequestDetailPanel from '../../components/service-requests/Wate
 import { DeviceRequestDetailPanel, DeviceRequestHandoffModal } from '../../components/service-requests/DeviceRequestPanel';
 import NameNominationPanel from '../../components/service-requests/NameNominationPanel';
 import AgentLicensePanel from '../../components/service-requests/AgentLicensePanel';
+import RequestAttachments from '../../components/service-requests/RequestAttachments';
 import RequestOverviewSummary from '../../components/service-requests/RequestOverviewSummary';
 import RequestHandoffReadiness from '../../components/service-requests/RequestHandoffReadiness';
 import RequestActionConfirmModal, { type RequestConfirmationAction } from '../../components/service-requests/RequestActionConfirmModal';
@@ -597,6 +598,10 @@ export default function ServiceRequestDetailPage() {
       // notes only. `Personal` means the acting user in the clients domain, so
       // using it here would incorrectly attribute the beneficiary to the admin.
       referrerType: req.referrerClientId ? 'Client' : null,
+      // DEF-051: ClientModal reads the referring client from referralEntityId;
+      // with only referrerId the name showed but no mediator was selected, so
+      // saving refused «يجب تحديد الزبون الوسيط» until it was picked again.
+      referralEntityId: req.referrerClientId ?? null,
       referrerId: req.referrerClientId ?? null,
       referrerName: req.referrerClientId ? (req.referrerClientName || mediatorName || null) : null,
       sourceChannel: 'App',
@@ -1245,6 +1250,9 @@ export default function ServiceRequestDetailPage() {
             beneficiarySnapshot={beneficiarySnapshot}
             referrerSnapshot={referrerSnapshot}
           />
+          {/* Files sent with the request, for every type (the agent-licence
+              panel lists its own documents and photos). */}
+          {!isAgentLicense && <RequestAttachments attachments={req.attachments} />}
           {isAgentLicense ? (
         <AgentLicensePanel request={req} />
       ) : isNameNomination ? (

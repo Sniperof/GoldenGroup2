@@ -5,15 +5,13 @@ import { randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findTabularReport } from './tabularReportCatalog.js';
+import { findTabularReport, type TabularReportColumn } from './tabularReportCatalog.js';
 import { buildTabularReportExcel, parseExcelReportTemporalValue, writeTabularReportExcelFile } from './tabularReportExcel.js';
 
 test('Excel report dates accept ISO values persisted by PostgreSQL snapshots', () => {
   const value = parseExcelReportTemporalValue('2026-08-31T00:00:00.000Z', 'date');
   assert.ok(value);
-  assert.equal(value.getFullYear(), 2026);
-  assert.equal(value.getMonth(), 7);
-  assert.equal(value.getDate(), 31);
+  assert.equal(value.toISOString(), '2026-08-31T00:00:00.000Z');
   assert.equal(parseExcelReportTemporalValue('not-a-date', 'date'), null);
 });
 
@@ -171,4 +169,61 @@ test('service dues export preserves the financial snapshot columns and values', 
   assert.equal(worksheet.getCell('O4').value, 'طريقة آخر دفعة');
   assert.equal(worksheet.getCell('O5').value, 'شام كاش');
   assert.equal(worksheet.getCell('R5').value, 30000);
+});
+
+async function exportAndRead(columns: TabularReportColumn[], rows: object[]) {
+  const definition = findTabularReport('work_files.names_file');
+  assert.ok(definition);
+  const filename = join(tmpdir(), `golden-report-test-${randomUUID()}.xlsx`);
+  async function* batches() { yield rows; }
+  try {
+    await writeTabularReportExcelFile(definition, batches(), {
+      scope: 'GLOBAL', branchIds: [], generatedAt: new Date('2026-09-01T08:00:00Z'), rowCount: rows.length, columns,
+    }, filename);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await readFile(filename) as unknown as ExcelJS.Buffer);
+    const sheet = workbook.getWorksheet('التقرير');
+    assert.ok(sheet);
+    return sheet;
+  } finally { await unlink(filename).catch(() => undefined); }
+}
+
+// A reader shows a cell's UTC fields, so these hold on a server in any time zone.
+test('exported dates keep their day and timestamps show Damascus time', async () => {
+  const sheet = await exportAndRead([
+    { key: 'day', titleAr: 'يوم', type: 'date', width: 10 },
+    { key: 'instant', titleAr: 'لحظة', type: 'datetime', width: 10 },
+    { key: 'wallClock', titleAr: 'وقت محلي', type: 'datetime', width: 10 },
+  ], [{ day: '2026-12-25', instant: '2026-12-24T22:30:00.000Z', wallClock: '2026-12-21T14:01:20' }]);
+  assert.equal((sheet.getCell('A5').value as Date).toISOString().slice(0, 16), '2026-12-25T00:00');
+  assert.equal((sheet.getCell('B5').value as Date).toISOString().slice(0, 16), '2026-12-25T01:30');
+  assert.equal((sheet.getCell('C5').value as Date).toISOString().slice(0, 16), '2026-12-21T14:01');
+});
+
+test('exported amounts are numbers, percentages carry their sign, and distance is in kilometres', async () => {
+  const sheet = await exportAndRead([
+    { key: 'amount', titleAr: 'المبلغ', type: 'decimal', width: 10 },
+    { key: 'rate', titleAr: 'النسبة', type: 'percent', width: 10 },
+    { key: 'roadDistanceMeters', titleAr: 'المسافة (كم)', type: 'decimal', width: 10 },
+    { key: 'phone', titleAr: 'الهاتف', type: 'text', width: 10 },
+  ], [{ amount: '20000000.50', rate: '66.7', roadDistanceMeters: '850', phone: '0999000000' }]);
+  assert.equal(sheet.getCell('A5').value, 20000000.5);
+  assert.equal(sheet.getCell('B5').value, 66.7);
+  assert.equal(sheet.getCell('B5').numFmt, '0.0"%"');
+  assert.equal(sheet.getCell('C5').value, 0.85);
+  assert.equal(sheet.getCell('D5').value, '0999000000');
+});
+
+test('a report with sections exports the section row and leaves button columns out', async () => {
+  const sheet = await exportAndRead([
+    { key: 'name', titleAr: 'الاسم', type: 'text', width: 10, headerGroup: 'أساسي' },
+    { key: 'a1', titleAr: 'المنفذة', type: 'integer', width: 10, headerGroup: 'أحمد' },
+    { key: 'a2', titleAr: 'الباقية', type: 'integer', width: 10, headerGroup: 'أحمد' },
+    { key: 'b1', titleAr: 'المنفذة', type: 'integer', width: 10, headerGroup: 'سارة' },
+    { key: 'showDetails', titleAr: 'التفاصيل', type: 'text', width: 10 },
+  ], [{ name: 'مسار', a1: 1, a2: 2, b1: 3, showDetails: 'عرض التفاصيل' }]);
+  assert.deepEqual(['A4', 'B4', 'C4', 'D4'].map(cell => sheet.getCell(cell).value), ['أساسي', 'أحمد', 'أحمد', 'سارة']);
+  assert.deepEqual(['A5', 'B5', 'C5', 'D5'].map(cell => sheet.getCell(cell).value), ['الاسم', 'المنفذة', 'الباقية', 'المنفذة']);
+  assert.equal(sheet.getCell('E5').value, null);
+  assert.equal(sheet.getCell('D6').value, 3);
 });

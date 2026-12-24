@@ -1,140 +1,102 @@
 # دستور شاشة تفاصيل الزيارة الميدانية
 
-> **الحالة:** معتمد — مراجعة ٢
+> **الحالة:** معتمد — مراجعة ٣
 > **اللغة:** عربية موحّدة
-> **النطاق:** Visit Detail Page — شاشة تفاصيل الزيارة الميدانية الواحدة
-> **آخر تحديث:** ٢٣/٥/٢٠٢٦
+> **النطاق:** Visit Detail Page — شاشة تفاصيل الزيارة الميدانية الواحدة (واجهة الموظفين)
+> **آخر تحديث:** 2026-12-23 — إعادة تصميم الصفحة، ومطابقة البيانات مع قاعدة البيانات الحالية
+> **الكود:** `packages/web/src/pages/visits/VisitDetailPage.tsx` (المنطق) و `visitDetailParts.tsx` (العرض)، والمسار `GET /api/field-visits/:id`
+> **تبقى الحاكمة في موضوعها:** DEC-004 (دورة الحياة)، DEC-007 (اللائحة والاستبيان)، DEC-010 (سحب المهام)، DEC-020 (تغيير الفريق)، DEC-023 (تعديل النتائج). هذه الوثيقة تصف ما يظهر في الشاشة ولا تعيد تعريف قواعدها.
 
 ---
 
 ## ٠) الملخّص التنفيذي
 
-شاشة تفاصيل الزيارة بتعرض كل شي عن زيارة واحدة: موعد + زبون + محطة + فريق + أسماء + مهام + محصلة.
+الشاشة تجيب بالترتيب عن ثلاثة أسئلة: **أي زيارة هذه وأين وصلت؟ ما المطلوب الآن؟ ما الذي حدث؟**
 
-**قاعدة أساسية:** بيانات الزبون (الاسم + العنوان + التواصل) بتُحفظ كـ snapshot وقت إنشاء الزيارة ضمن `field_visits.customer_snapshot` — لأن الزبون ممكن يعدّل ملفه لاحقاً، وما يجوز تأثّر بيانات الزيارات القديمة.
+### ٠.١ ترتيب الشاشة
 
-**ما هو موجود الآن بـ DB:** `field_visits`، `visit_tasks`، `visit_task_results`، `visit_geo_logs`، `visit_name_collections`، `direct_suggestions`، `task_type_config`.
+| الترتيب | الجزء | المحتوى |
+|---|---|---|
+| ١ | الرأس | اسم الزبون، الحالة، رقم الزيارة، الموعد، المحطة، مسؤول الفريق، وأزرار: اتصال، بيانات الزبون، تسجيل شكوى |
+| ٢ | مسار المراحل | مجدولة ← قيد التنفيذ ← منتهية ميدانياً ← مكتملة ← مغلقة، مع وقت كل مرحلة تمّت |
+| ٣ | الخطوة التالية | جملة واحدة بما هو مطلوب، وما تمّ وما بقي، والزر الرئيسي (§٩.١) |
+| ٤ | العمود الرئيسي | الملاحظات، التنفيذ الفعلي، مهام الزيارة، الاستبيان ولائحة الأسماء، بيانات الزبون |
+| ٥ | العمود الجانبي | مكان الزيارة، الفريق، الحجز |
 
-**ما يحتاج migration:** أعمدة الموعد (appointment_*) + `customer_snapshot` JSONB + `cancellation_reason_id` + `cancellation_notes`. راجع القسم ٨.
+- أثناء `in_progress` ينزل «التنفيذ الفعلي» إلى ما بعد المهام والاستبيان، لأن العمل على المهام هو الأهم.
+- على الشاشات الأضيق من العريضة ينزل العمود الجانبي تحت الرئيسي.
 
 ---
 
 ## ١) القسم الأول: معلومات الموعد
 
-هاي المعلومات بتيجي من التيليماركتر وقت حجز الموعد وبتتحفظ مع الزيارة.
+تأتي من التيليماركتر وقت الحجز وتُحفظ مع الزيارة.
 
-| # | البيانة | الحقل في `field_visits` | النوع | الحالة |
-|---|---------|------------------------|-------|--------|
-| ١ | **تاريخ التنفيذ** | `scheduled_date` | DATE | موجود ✅ |
-| ٢ | **الموعد المتوقع للوصول** | `scheduled_time` | VARCHAR(50) | موجود ✅ |
-| ٣ | **تاريخ حجز الموعد** | `appointment_booked_at` | TIMESTAMPTZ | يحتاج migration ⚠️ |
-| ٤ | **اسم التيليماركتر** | `booked_by_telemarketer_id` FK → `hr_users` | INTEGER | يحتاج migration ⚠️ |
-| ٥ | **ملاحظات التيليماركتر** | `telemarketer_notes` | TEXT | يحتاج migration ⚠️ |
-| ٦ | **من رد على الاتصال** | `answered_by` | VARCHAR(50) | يحتاج migration ⚠️ |
-| ٧ | **تعليمات للفريق الميداني** | `field_instructions` | TEXT | موجود ✅ |
-| ٨ | **سجل الاتصال المنشئ للحجز** | `booking_call_log_id` | VARCHAR(100) FK | موجود ✅ |
+| البيانة | الحقل في `field_visits` | مكانها في الشاشة |
+|---------|------------------------|------------------|
+| تاريخ التنفيذ ووقته | `scheduled_date` + `scheduled_time` | الرأس |
+| وقت حجز الموعد | `appointment_booked_at` | الحجز، وتحت مرحلة «مجدولة» |
+| اسم التيليماركتر | `booked_by_telemarketer_id` → `hr_users` | الحجز، وبجانب ملاحظاته |
+| من ردّ على الاتصال | `answered_by`: `customer` \| `spouse` \| `child` \| `other` | الحجز |
+| مصدر الزيارة | `origin_type` | الحجز |
+| ملاحظات التيليماركتر | `telemarketer_notes` | الملاحظات |
+| تعليمات للفريق الميداني | `field_instructions` | الملاحظات |
+| سجل الاتصال المنشئ للحجز | `booking_call_log_id` | غير معروض |
 
-**قيم `answered_by`:** `'customer'` \| `'spouse'` \| `'child'` \| `'other'`
+في «الحجز» تُجمع الحقول الفارغة في سطر واحد أخير: «غير مسجّل: …».
 
-**فصل الملاحظات:** `field_instructions` هي تعليمات مسبقة من التيليماركتر إلى الفريق، أما `field_notes` فهي ملاحظات يسجلها الميدان أثناء التنفيذ أو بعده، ولا يجوز الخلط بينهما.
+### ١.١ الملاحظات
 
-**ثبات مصدر المياه:** عند عرض الزيارة تُقرأ قيمة `customer_snapshot.waterSource` المحفوظة وقت الحجز أولًا، ثم `clients.water_source` كقيمة احتياطية فقط؛ حتى لا يعيد تعديل ملف الزبون كتابة تاريخ الزيارة.
+**فصل الملاحظات:** `field_instructions` تعليمات مسبقة من التيليماركتر إلى الفريق، و`field_notes` ملاحظات يسجلها الميدان أثناء التنفيذ أو بعده. لا يجوز الخلط بينهما.
 
----
+- تظهر قبل المهام لأن الفريق يقرؤها قبل أن يبدأ.
+- كل ملاحظة بعرض كامل. الطويلة تُعرض بثلاثة أسطر مع «عرض الملاحظة كاملة».
+- ملاحظات التيليماركتر والتعليمات تظهران دائماً، ولو بعبارة «لا توجد». ملاحظات الفريق الميداني تظهر فقط إن وُجد نص، وهي **للعرض فقط** في هذه الشاشة.
+- **مصدر المياه** يظهر في رأس هذا الجزء.
 
-## ٢) القسم الثاني: بيانات الزبون (Snapshot)
-
-بيانات الزبون بتُنسخ من ملفه وقت إنشاء الزيارة وبتُخزَّن بـ `field_visits.customer_snapshot` (JSONB — يحتاج migration ⚠️).
-
-**لحين تطبيق الـ migration:** النظام بيقرأ البيانات live من جدول `clients`.
-
-### ٢.١ الاسم
-
-| # | البيانة | المفتاح بـ `customer_snapshot` | مصدره الأصلي بـ `clients` |
-|---|---------|-------------------------------|--------------------------|
-| ١ | الاسم الكامل | `name` | `clients.name` |
-| ٢ | الاسم الأول | `firstName` | `clients.first_name` |
-| ٣ | اسم الأب | `fatherName` | `clients.father_name` |
-| ٤ | الكنية / اللقب | `lastName` | `clients.last_name` |
-| ٥ | اللقب الشائع | `nickname` | `clients.nickname` |
-
-### ٢.٢ التواصل
-
-| # | البيانة | المفتاح بـ `customer_snapshot` | مصدره الأصلي بـ `clients` |
-|---|---------|-------------------------------|--------------------------|
-| ١ | الرقم الرئيسي | `mobile` | `clients.mobile` |
-| ٢ | قائمة الأرقام | `contacts` (array) | `clients.contacts` (JSONB) |
-
-كل عنصر بـ `contacts[]`: `{ number, type, label, isActive, supportsWhatsapp, isPrimary }`
-
-### ٢.٣ العنوان
-
-| # | البيانة | المفاتيح بـ `customer_snapshot` | العرض بالـ UI |
-|---|---------|--------------------------------|---------------|
-| ١ | المحافظة | `governorateId` + `governorateName` | الاسم فقط |
-| ٢ | المنطقة | `districtId` + `districtName` | الاسم فقط |
-| ٣ | الناحية | `neighborhoodId` + `neighborhoodName` | الاسم فقط |
-| ٤ | العنوان التفصيلي | `detailedAddress` | النص كامل |
-| ٥ | الموقع على الخريطة | `gpsLat` + `gpsLng` | خريطة صغيرة أو رابط |
-
-> **IDs مخفية:** الـ UI بيعرض أسماء المناطق فقط. IDs محفوظة بالـ JSON للـ backend.
-
-مصادر الأعمدة بـ `clients`: `governorate`, `district`, `neighborhood` (VARCHAR — بتخزن ID كنص) → أسماءها من `geo_units`.
-
-### ٢.٤ بيانات إضافية
-
-| # | البيانة | المفتاح بـ `customer_snapshot` | مصدره الأصلي بـ `clients` |
-|---|---------|-------------------------------|--------------------------|
-| ١ | الفرع | — | `branches.name` من `field_visits.branch_id` (لا يحتاج snapshot) |
-| ٢ | مصدر المياه | `waterSource` | `clients.water_source` |
-| ٣ | مهنة الزبون | `occupation` | `clients.occupation` |
-| ٤ | مهنة الزوج / الزوجة | `spouseOccupation` | `clients.spouse_occupation` |
-| ٥ | تقييم الزبون | `rating` | `clients.rating` |
-| ٦ | الوسيط | `referrers` (array) | `clients.referrers` (JSONB) |
+**ثبات مصدر المياه:** تُقرأ القيمة المحفوظة وقت الحجز في `customer_snapshot` أولاً، ثم `clients.water_source` احتياطاً، حتى لا يغيّر تعديل ملف الزبون تاريخ الزيارة.
 
 ---
 
-## ٣) القسم الثالث: محطة نطاق العمل المستهدفة
+## ٢) القسم الثاني: بيانات الزبون
 
-**المحطة = المنطقة الإدارية التي ينتمي إليها الزبون** (أو العقد) حسب نوع مهمته.
+- تُعرض **بطاقة الزبون المشتركة كاملة** (`ContextClientCard`) دون اختصار. محتواها محكوم بـ `components/client-snapshot.md`.
+- البطاقة تُقرأ **live** من ملف الزبون عبر `GET /api/field-visits/:id?view=client-card`، وبصلاحية قراءة خاصة بها (`canReadServiceCard`).
+- زر «اتصال» في الرأس يأخذ الرقم من البطاقة نفسها، فلا يظهر لمن لا يحق له رؤيتها.
+- «فتح الملف» يظهر لحامل `clients.view`.
 
-### ٣.١ كيف بيتحدد العنوان؟
+**ما يثبت مع الزيارة من `customer_snapshot`:** العنوان النصي (§٣.٣) ومصدر المياه (§١.١) فقط. الاسم والأرقام وبقية البيانات live.
 
-النظام بيحسب المحطة من `visit_tasks` + `task_type_config.location_basis`:
+---
 
-| نوع المهمة | `location_basis` | المحطة = |
-|-----------|-----------------|----------|
-| `device_demo` | `client` | `clients.neighborhood` → `geo_units` |
-| `emergency_maintenance` | `contract` | `contracts.installation_geo_unit_id` → `geo_units` |
-| `device_delivery` | `contract` | `contracts.installation_geo_unit_id` → `geo_units` |
-| `device_installation` | `contract` | `contracts.installation_geo_unit_id` → `geo_units` |
-| `device_activation` | `contract` | `contracts.installation_geo_unit_id` → `geo_units` |
+## ٣) القسم الثالث: مكان الزيارة (المحطة)
 
-**قاعدة التعارض:** إذا فيه مهمة `location_basis = 'contract'` بالزيارة → المحطة = عنوان العقد. إذا كل المهام `location_basis = 'client'` → المحطة = عنوان الزبون.
+**المحطة** = المنطقة الإدارية التي تُنفَّذ فيها الزيارة. النظام يحسبها ولا يختارها المستخدم.
 
-### ٣.٢ الآلية التقنية
+### ٣.١ كيف تتحدد
 
-المحطة **تُحسب live** عند عرض الصفحة — لا تُحفظ كـ snapshot بـ `field_visits`. الحساب يتم عبر:
+تُؤخذ أول قيمة متوفرة بالترتيب:
 
-```sql
-visit_tasks vt
-  JOIN task_type_config ttc ON ttc.task_type = vt.task_type
-  LEFT JOIN contracts c ON c.id = vt.contract_id
-  LEFT JOIN geo_units gu ON gu.id = CASE
-    WHEN ttc.location_basis = 'contract' AND c.installation_geo_unit_id IS NOT NULL
-      THEN c.installation_geo_unit_id
-    ELSE NULLIF(client.neighborhood, '')::int
-  END
-```
+| الأولوية | المصدر | متى |
+|---|---|---|
+| ١ | `contact_targets.work_location_geo_unit_id` المحفوظ مع الحجز | الزيارة منتهية (`ended`, `completed`, `not_completed`, `closed`) |
+| ٢ | `installed_devices.installation_geo_unit_id` لجهاز المهمة | توجد مهمة `location_basis` لها `contract` أو `device` |
+| ٣ | `clients.neighborhood` | غير ذلك |
 
-(نفس الـ `eff_zone` LATERAL المُطبَّق بـ `packages/api/routes/planning.ts`)
+`location_basis` لكل نوع مهمة معرّف في `task_type_config`، وهو المرجع لا هذه الوثيقة.
+
+### ٣.٢ مبدأ الحساب
+
+الزيارة المفتوحة تتبع المكان الحالي للجهاز أو الزبون. الزيارة المنتهية تحتفظ بالمكان المحفوظ مع حجزها.
 
 ### ٣.٣ ما يُعرض
 
-| # | البيانة | المصدر |
-|---|---------|--------|
-| ١ | اسم المنطقة (المحطة) | `geo_units.name` من الحساب أعلاه |
-| ٢ | تسلسل المنطقة | `geo_units` hierarchy (محافظة → منطقة → ناحية) |
+| البيانة | المصدر |
+|---------|--------|
+| اسم المحطة | آخر مستوى في التسلسل، في الرأس |
+| تسلسل المنطقة كاملاً | `geo_units` |
+| العنوان التفصيلي | الزيارة المفتوحة: عنوان الزبون الحالي. المنتهية: المحفوظ وقت الحجز، مع عبارة «العنوان كما كان وقت الحجز» |
+| موقع الزبون | رابط خارجي للخريطة إن كان محدداً في ملفه |
 
 ---
 
@@ -142,288 +104,219 @@ visit_tasks vt
 
 ### ٤.١ الفريق الأصلي
 
-| # | الدور | الحقل | النوع |
-|---|-------|-------|-------|
-| ١ | المشرف | `team_snapshot → supervisor.name` | JSONB |
-| ٢ | الفني | `team_snapshot → technician.name` | JSONB |
-| ٣ | المتدرّب | `team_snapshot → trainee.name` | JSONB |
-
-`field_visits.team_snapshot` موجود ✅ — بيُحفظ وقت إنشاء الزيارة من جدول الجدولة.
+`field_visits.team_snapshot` يُحفظ وقت إنشاء الزيارة من جدول الجدولة. تُعرض خانات الفريق حسب نوعه (DEC-026)، أو المشرف والفني والمتدرّب في اللقطات الأقدم. اسم مسؤول الفريق يظهر أيضاً في الرأس.
 
 ### ٤.٢ الفريق الرديف (بعد إعادة التعيين)
 
 «الفريق الرديف» = **الفريق البديل الذي استلم الزيارة** وصار مسؤولاً عنها؛ القديم = «الفريق الأصلي (المُستبدَل)» (DEC-020 D1).
 
-إذا صار تغيير فريق قبل تنفيذ الزيارة:
+| البيانة | الحقل |
+|-------|-------|
+| الأدوار الجديدة | `reassigned_supervisor_id`، `reassigned_technician_id`، `reassigned_trainee_id` ← `employees` |
+| لقطة الفريق الجديد | `reassigned_team_snapshot` (JSONB) |
+| وقت التغيير ومن قام به | `reassigned_at`، `reassigned_by` ← `hr_users` |
 
-| # | الدور | الحقل | FK → |
-|---|-------|-------|------|
-| ١ | المشرف الجديد | `reassigned_supervisor_id` | `employees` |
-| ٢ | الفني الجديد | `reassigned_technician_id` | `employees` |
-| ٣ | المتدرّب الجديد | `reassigned_trainee_id` | `employees` |
-| ٤ | snapshot الفريق الجديد | `reassigned_team_snapshot` | JSONB |
-| ٥ | وقت التغيير | `reassigned_at` | TIMESTAMPTZ |
-| ٦ | من قام بالتغيير | `reassigned_by` | FK → `hr_users` |
-
-جميع هذه الحقول موجودة ✅ بـ `field_visits`، وتمثّل **الوضع الحالي فقط**. كل تبديل يُسجَّل في `field_visit_team_changes` مع سببه (DEC-020 D4)، والرجوع للأصلي يفرّغها.
+هذه الحقول تمثّل **الوضع الحالي فقط**. كل تبديل يُسجَّل في `field_visit_team_changes` مع سببه (DEC-020 D4)، والرجوع للأصلي يفرّغها.
 
 ### ٤.٣ منطق العرض
 
 ```
-إذا تغيّر أي دور (reassigned_supervisor_id أو reassigned_technician_id أو reassigned_trainee_id غير فارغ):
-  → «الفريق الرديف (المسؤول حالياً)» = الفريق الفعلي من reassigned_team_snapshot (بخط عادي)
-  → «الفريق الأصلي (المُستبدَل)» = team_snapshot (بخط رمادي + "تاريخ التغيير")
-  → تحتهما «سجل تغيير الفريق» من field_visit_team_changes
+إذا تغيّر أي دور:
+  → الفريق المعروض = reassigned_team_snapshot، مع شارة «فريق رديف»
+  → سطر «الفريق الأصلي» من team_snapshot مع وقت التغيير
 إذا لا:
-  → الفريق الأصلي من team_snapshot فقط
+  → الفريق من team_snapshot فقط
+وإن وُجدت تبديلات: «سجل تغيير الفريق» قابل للفتح (من، إلى، السبب، من غيّر، متى)
 ```
 
 الفحص على **أي دور** وليس المشرف وحده: في زيارة الطوارئ/الفني الواحد لا يوجد مشرف، والتبديل يكون للفني.
 
 ### ٤.٤ زر تغيير الفريق
 
-- **يظهر بس إذا:** `status = 'scheduled'`
-- **لا يظهر إذا:** `in_progress` أو `ended` أو `cancelled` أو ما بعدها
-- **ويُشترط:** صلاحية `field_visits.reassign_team` على فرع الزيارة (غير ممنوحة لأي دور افتراضياً)
-- **الأكشن:** يفتح `ReassignTeamModal` (تبديل كل دور على حدة أو اختيار فريق كامل من جدول اليوم + سبب إلزامي) → `POST /api/field-visits/:id/reassign-team`. القواعد كاملة في DEC-020.
+- **يظهر فقط إذا:** `status = 'scheduled'` ومع صلاحية `field_visits.reassign_team` على فرع الزيارة.
+- **الأكشن:** يفتح `ReassignTeamModal` ← `POST /api/field-visits/:id/reassign-team`. القواعد كاملة في DEC-020.
 
 ---
 
-## ٥) القسم الخامس: لائحة الأسماء الجديدة
+## ٥) القسم الخامس: الاستبيان ولائحة الأسماء
 
-### ٥.١ الجداول الموجودة
+كلاهما على مستوى الزيارة لا المهمة (DEC-007). يظهر الجزء أثناء `in_progress` و`ended`، وبعدهما إن وُجد أي منهما. التعديل متاح في هاتين الحالتين فقط.
 
-| الجدول | الربط | الغرض |
-|--------|-------|-------|
-| `visit_name_collections` | `visit_task_id` FK → `visit_tasks` | تتبع عدد الأسماء الموعودة والمُجمَّعة |
-| `direct_suggestions` | `visit_task_id` FK → `visit_tasks` | أسماء أفراد مقترحين مباشرة (اسم + رقم) |
+### ٥.١ لائحة الأسماء
 
-### ٥.٢ هيكل `visit_name_collections`
+- لائحة واحدة لكل زيارة: `referral_sheets.field_visit_id`، وهي **اختيارية** ولا تمنع الاكتمال.
+- يُعرض «أُدخل س من ص» مع رقم اللائحة: س = الأسماء المسجلة، ص = `target_candidates`. الأسماء نفسها تُدخل من شاشة سجلات الأسماء، لا من هنا.
+- العدد **حد أعلى** ويُقفل عند إدخال أول اسم، فيختفي زر التعديل. القاعدة في DEC-007 D41 وBR-8 في `domains/candidates.md`.
 
-| الحقل | النوع | المعنى |
-|-------|-------|--------|
-| `proposed_count` | INTEGER | عدد الأسماء التي وعد بها الزبون |
-| `actual_count` | INTEGER | عدد الأسماء التي جُمعت فعلياً |
-| `referral_sheet_id` | FK → `referral_sheets` | ورقة الإحالة المرتبطة (إن وُجدت) |
-| `status` | `pending` \| `partial` \| `completed` | حالة التجميع |
+### ٥.٢ الاستبيان
 
-### ٥.٣ هيكل `direct_suggestions`
+لا تكتمل الزيارة دون استبيان معبّأ أو تخطٍّ بسبب من `survey_skip_reasons`. الأسئلة الـ 11 كلها إلزامية.
 
-| الحقل | النوع | المعنى |
-|-------|-------|--------|
-| `name` | VARCHAR(255) | اسم الشخص المقترح |
-| `phone` | VARCHAR(50) | رقمه |
-| `is_direct` | BOOLEAN | هل قدّمه الزبون مباشرة؟ |
-| `status` | `pending` \| `contacted` \| `converted` | حالة المتابعة |
+| المجموعة | الأسئلة |
+|---|---|
+| العائلة ومياه الشرب | عدد الأفراد، مصدر مياه الشرب (قائمة `water_source`) |
+| نتائج الفحص | TDS، الكلس، Demo Kit (أرقام صحيحة) |
+| رأي الزبون | مصدر مياهه، نتيجة Demo Kit، فكرة أجهزة التنقية (نص منسّق) |
+| الشراء والمنطقة | رغبة الشراء، طريقة الدفع المتوقعة، تقييم المنطقة (قائمة `area_evaluation_options`) |
 
-### ٥.٤ منطق العرض
-
-- **بالزيارة:** عدد الأسماء المقترحة (SUM `proposed_count`) + عدد المُجمَّعة (SUM `actual_count`) — بدون تفاصيل.
-- **للتفاصيل:** ربط `visit_tasks → visit_name_collections → referral_sheets` أو `direct_suggestions`.
-- **لا حاجة لعمود `suggested_names_count` بـ `field_visits`** — الحساب من `visit_name_collections`.
-
-### ٥.٥ ربط `referral_sheets`
-
-ورقة الإحالة المُنشأة من الزيارة تُوصَل عبر: `visit_tasks → visit_name_collections → referral_sheets`. لا حاجة لـ `field_visit_id` مباشر على `referral_sheets`.
-
-`referral_sheets.referral_origin_channel` يُستخدم لتمييز مصدر ورقة الإحالة — يُضاف `'field_visit'` كقيمة مقبولة عند إنشاء الورقة من الزيارة.
+- رغبة الشراء **بلا قيمة مسبقة**، حتى لا تُحفظ «نعم» لم يقلها أحد.
+- الخطأ يظهر تحت الحقل الناقص نفسه.
+- الضغط خارج النافذة لا يغلقها، حتى لا تضيع الإجابات.
+- الآراء الثلاثة تُحفظ HTML في أعمدتها النصية. أي عرض لاحق لها خارج هذه النافذة يجب أن ينظّفها أولاً.
 
 ---
 
 ## ٦) القسم السادس: مهام الزيارة
 
-### ٦.١ أنواع المهام المدعومة بـ `visit_tasks`
+### ٦.١ الأنواع
 
-| `task_type` | `task_family` | الاسم العربي | `location_basis` |
-|------------|--------------|-------------|-----------------|
-| `device_demo` | `marketing` | عرض جهاز | `client` |
-| `device_delivery` | `service` | تسليم الجهاز | `contract` |
-| `device_installation` | `service` | تركيب الجهاز | `contract` |
-| `device_activation` | `service` | تشغيل الجهاز | `contract` |
-| `emergency_maintenance` | `service` | الصيانة الطارئة | `contract` |
+الأنواع وأسماؤها العربية من `task_type_config`. الأنواع التشغيلية المخفية (`HIDDEN_OPERATIONAL_TASK_TYPES`) لا تظهر. المهام التي ينتظر المستخدم تسجيل نتيجتها تأتي أولاً.
 
-### ٦.٢ بيانات كل مهمة
+### ٦.٢ بطاقة المهمة
 
-| # | البيانة | الحقل | المصدر |
-|---|---------|-------|--------|
-| ١ | نوع المهمة (عربي) | `task_type_config.arabic_label` | JOIN على `task_type` |
-| ٢ | الترتيب | `visit_tasks.sequence_no` | INTEGER |
-| ٣ | الحالة | `visit_tasks.status` | pending / in_progress / completed / not_completed / cancelled |
-| ٤ | العقد المرتبط | `visit_tasks.contract_id` → `contracts` | live lookup — اسم الجهاز + رقم العقد |
-| ٥ | ملاحظات التنفيذ | `visit_tasks.execution_notes` | TEXT |
+| البيانة | ملاحظة |
+|---------|--------|
+| النوع | مع رقم الترتيب إن تكرر النوع نفسه في الزيارة |
+| العقد والجهاز ورقمه التسلسلي | من `contracts` و`installed_devices` |
+| المبلغ المطلوب | قبل تسجيل النتيجة فقط |
+| «أُضيفت أثناء الزيارة» | للمهمة المسحوبة (`added_via = 'pull'`) |
+| النتيجة والمحصلة والسبب ووقت التسجيل | §٦.٤ |
+| ملاحظات الإغلاق | `visit_task_results.closing_notes` |
+| العروض وردّ الزبون على كل منها | لمهمة عرض الجهاز |
+| القطع والمبالغ | لمهام الصيانة |
+| زر «الوصولات» | للمهمة التي صدر لها وصل في هذه الزيارة، أياً كان نوعها، ولحامل `open_tasks.view`. يفتح وصولات المهمة للعرض والطباعة |
+| نتائج متراجَع عنها | تبقى ظاهرة ولا تُحذف (DEC-023 D5) |
 
-> **ملاحظة contract_id:** `visit_tasks.contract_id` موجود ✅ (أضيف بـ migration 155). النظام يقرأ بيانات العقد live من `contracts` — لا يعتمد على `contract_snapshot` JSONB وحده.
+### ٦.٣ الإجراء حسب الحالة
 
-### ٦.٣ الإجراء حسب حالة الزيارة
+| الحالة | الإجراء على المهمة |
+|---|---|
+| `scheduled` | لا إجراء |
+| `in_progress` / `ended` | «تسجيل النتيجة» لحامل `tasks.results.record`. في `in_progress` أيضاً: سحب مهمة إلى الزيارة، وإلغاء سحب مهمة لم تُسجَّل نتيجتها |
+| `completed` ضمن مهلة التعديل | تصحيح النتيجة أو التراجع عنها، أو تعديلها مع سبب للأنواع التي لا تراجع لها بعد (DEC-023) |
+| وضع التعديل | إعادة إدخال النتيجة، وسحب مهمة |
+| `closed` / `cancelled` | عرض فقط |
 
-| حالة `field_visits.status` | الإجراء المتاح لكل مهمة |
-|---------------------------|------------------------|
-| `scheduled` | عرض فقط — لا إجراء |
-| `in_progress` | زر "سجّل نتيجة" |
-| `ended` / `completed` / `not_completed` | عرض النتيجة المسجّلة من `visit_task_results` |
-| `cancelled` | لا شي — المهام أُلغيت |
-| `postponed_by_company` / `postponed_by_customer` / `needs_reschedule` | عرض فقط |
+**إنشاء عقد للزبون:** الزر يظهر على مهمة عرض الجهاز التي يؤكد الخادم أنها قابلة للتحويل إلى عقد، ولحامل `contracts.create`. إن لم تكن قابلة فلا زر **ولا رسالة تفسير**. الزيارة قد تحوي أكثر من عرض، ولكل عرض عقده (DEF-050).
 
-### ٦.٤ نتائج المهمة بـ `visit_task_results`
+### ٦.٤ النتيجة والمحصلة
 
-| الحقل | المعنى |
-|-------|--------|
-| `final_decision` | القرار النهائي |
-| `reason_code` | رمز السبب |
-| `closing_notes` | ملاحظات الإغلاق |
-| `closed_by` FK → `hr_users` | من سجّل النتيجة |
-| `closed_at` | وقت التسجيل |
-
-لكل `task_type` جدول نتائج مخصص يرتبط عبر `visit_task_result_id`:
-- `visit_task_device_demo_results`
-- `visit_task_device_delivery_results`
-- `visit_task_device_installation_results`
-- `visit_task_device_activation_results`
-- `visit_task_emergency_financial` + `visit_task_emergency_parts_used` + `visit_task_emergency_technical_states`
+- **النتيجة** = القرار المسجّل (`final_decision`).
+- **المحصلة** = ما آل إليه القرار، مثل «بيع من عرض مقبول» لنتيجة «تقديم عرض».
+- **إذا تطابقتا تُعرض النتيجة وحدها، وإذا اختلفتا تُعرضان معاً باسميهما.**
+- السبب يُعرض باسمه العربي، ولا تظهر رموز برمجية للمستخدم.
 
 ---
 
-## ٧) القسم السابع: محصلة الزيارة
+## ٧) القسم السابع: التنفيذ الفعلي والحالة
 
-هاي بتظهر بعد ما الفريق يخلص — ملخّص "شو صار فعلياً".
+### ٧.١ التنفيذ الفعلي (من `visit_geo_logs`)
 
-### ٧.١ بيانات التنفيذ (من `visit_geo_logs`)
+علاقة 1:1 مع `field_visits`. يظهر الجزء بعد بدء الزيارة.
 
-`visit_geo_logs` علاقة 1:1 مع `field_visits` (UNIQUE على `visit_id`) ✅.
+| البيانة | الحقل |
+|---------|-------|
+| وقت البدء والانتهاء | `actual_start_time`، `actual_end_time` |
+| المدة | `duration_minutes` |
+| المسافة بين موقعي البدء والانتهاء | `distance_meters` |
+| موقع البدء | `actual_start_lat` + `actual_start_lng` |
+| موقع الانتهاء | `actual_end_lat` + `actual_end_lng` |
+| غياب GPS وسببه | `location_missing`، `location_missing_reason` (قائمة `location_missing_reasons`) |
 
-| # | البيانة | الحقل |
-|---|---------|-------|
-| ١ | تاريخ الزيارة الفعلي | `actual_start_time` (DATE جزء منه) |
-| ٢ | وقت البدء الفعلي | `actual_start_time` (TIME جزء منه) |
-| ٣ | وقت الانتهاء | `actual_end_time` |
-| ٤ | المدة | `duration_minutes` (INTEGER) |
-| ٥ | مسافة التنقل | `distance_meters` (INTEGER) |
-| ٦ | موقع البدء على الخريطة | `actual_start_lat` + `actual_start_lng` |
-| ٧ | دقة موقع البدء | `actual_start_accuracy` (INTEGER — متر) |
-| ٨ | موقع الانتهاء على الخريطة | `actual_end_lat` + `actual_end_lng` |
-| ٩ | دقة موقع الانتهاء | `actual_end_accuracy` (INTEGER — متر) |
-| ١٠ | لم يتوفر GPS | `location_missing` (BOOLEAN) |
+**تنبيهات تظهر عند اللزوم:** البدء في يوم غير يوم الموعد، ومدة تتجاوز 12 ساعة (الأرجح أن الإنهاء سُجّل متأخراً)، وغياب GPS مع سببه.
 
-### ٧.٢ حالة الزيارة وإغلاقها (من `field_visits`)
+### ٧.٢ حالات الزيارة
 
-| حالة `field_visits.status` | المعنى |
-|---------------------------|--------|
-| `scheduled` | مجدولة — لم تبدأ |
-| `in_progress` | جارية — الفريق بالموقع |
-| `ended` | انتهى التنفيذ — لم يُقيَّم بعد |
-| `completed` | مكتملة |
+| الحالة | المعنى |
+|---|---|
+| `scheduled` | مجدولة |
+| `in_progress` | قيد التنفيذ |
+| `ended` | منتهية ميدانياً، بانتظار النتائج أو الاستبيان |
+| `completed` | مكتملة — انتقال **آلي** بعد `ended` عند تسجيل كل النتائج والاستبيان |
+| `closed` | مغلقة — لا تُعدَّل إلا بعد فتحها بصلاحية `field_visits.reopen_closed` |
+| `cancelled` | ملغاة — الإلغاء قبل البدء فقط، وتعود المهام إلى قائمة الانتظار |
 | `not_completed` | لم تكتمل |
-| `postponed_by_company` | مؤجلة بطلب من الشركة |
-| `postponed_by_customer` | مؤجلة بطلب من الزبون |
-| `cancelled` | ملغاة |
-| `needs_reschedule` | تحتاج إعادة جدولة |
+| `postponed_by_company`، `postponed_by_customer`، `needs_reschedule` | قديمة ألغاها DEC-004، وتبقى مقروءة للسجلات القديمة |
 
-| # | البيانة | الحقل |
-|---|---------|-------|
-| ١ | من أغلق الزيارة | `closed_by` FK → `hr_users` |
-| ٢ | وقت الإغلاق | `closed_at` TIMESTAMPTZ |
-| ٣ | ملاحظات الميدان | `field_notes` TEXT |
-| ٤ | سبب الإلغاء | `cancellation_reason_id` FK → `system_lists` — **يحتاج migration** ⚠️ |
-| ٥ | ملاحظات الإلغاء | `cancellation_notes` TEXT — **يحتاج migration** ⚠️ |
+الحالات خارج المسار الطبيعي تُعرض كمرحلة توقّف بعد «مجدولة». سبب الإلغاء وملاحظاته (`cancellation_reason_id` من قائمة `visit_cancellation_reasons`، و`cancellation_notes`) يظهران مكان «الخطوة التالية».
 
 ---
 
 ## ٨) حالة قاعدة البيانات
 
-### ٨.١ موجود الآن ✅
+كل ما تعرضه الشاشة موجود. **لا migration مطلوبة.**
 
-**`field_visits`:**
-`id`, `visit_type`, `visit_family`, `status`, `client_id`, `branch_id`, `scheduled_date`, `scheduled_time`, `team_snapshot`, `reassigned_supervisor_id`, `reassigned_technician_id`, `reassigned_trainee_id`, `reassigned_team_snapshot`, `reassigned_at`, `reassigned_by`, `field_notes`, `closed_by`, `closed_at`, `created_by`, `source_legacy_type`, `source_legacy_id`
+**أعمدة `field_visits` الموسّعة:** `appointment_booked_at`، `booked_by_telemarketer_id`، `telemarketer_notes`، `answered_by`، `field_instructions`، `booking_call_log_id`، `customer_snapshot`، `cancellation_reason_id`، `cancellation_notes`، `origin_type`، `origin_id`، `team_responsible_user_id`، `completed_at`، `closed_by`، `closed_at`، وأعمدة `reassigned_*`.
 
-**جداول مرتبطة بـ field_visits:**
-- `visit_tasks` (مع `contract_id` + `contract_snapshot` من migration 155)
-- `visit_task_results` + جداول النتائج المخصصة
-- `visit_geo_logs` (1:1)
-- `visit_name_collections` (per task)
-- `direct_suggestions` (per task)
+**جداول مرتبطة:** `visit_tasks`، `visit_task_results` وجداول النتائج المخصصة، `visit_geo_logs`، `referral_sheets`، `visit_surveys`، `field_visit_team_changes`.
 
-### ٨.٢ يحتاج migration ⚠️
-
-**أعمدة جديدة بـ `field_visits`:**
-
-| # | العمود | النوع | الغرض |
-|---|--------|-------|-------|
-| ١ | `appointment_booked_at` | TIMESTAMPTZ | وقت حجز الموعد من التيليماركتر |
-| ٢ | `booked_by_telemarketer_id` | INTEGER FK → `hr_users` | التيليماركتر الذي حجز |
-| ٣ | `telemarketer_notes` | TEXT | ملاحظات التيليماركتر عن المكالمة |
-| ٤ | `answered_by` | VARCHAR(50) | من رد (`customer` / `spouse` / `child` / `other`) |
-| ٥ | `field_instructions` | TEXT | تعليمات مسبقة يكتبها التيليماركتر للفريق، وليست ملاحظات الميدان |
-| ٦ | `booking_call_log_id` | VARCHAR(100) FK | سجل الاتصال الذي نتج عنه الحجز |
-| ٥ | `customer_snapshot` | JSONB | لقطة بيانات الزبون وقت إنشاء الزيارة |
-| ٦ | `cancellation_reason_id` | INTEGER FK → `system_lists` | سبب الإلغاء (category = `'visit_cancellation_reasons'`) |
-| ٧ | `cancellation_notes` | TEXT | ملاحظات إضافية عن الإلغاء |
-
-**هيكل `customer_snapshot` JSONB:**
-
-```json
-{
-  "name": "الاسم الكامل",
-  "firstName": "...", "fatherName": "...", "lastName": "...", "nickname": "...",
-  "mobile": "...",
-  "contacts": [{ "number": "...", "type": "mobile|landline", "label": "...", "isActive": true, "supportsWhatsapp": false, "isPrimary": true }],
-  "governorateId": 1, "governorateName": "...",
-  "districtId": 2, "districtName": "...",
-  "neighborhoodId": 3, "neighborhoodName": "...",
-  "detailedAddress": "...",
-  "gpsLat": 33.5, "gpsLng": 36.3,
-  "waterSource": "...",
-  "occupation": "...",
-  "spouseOccupation": "...",
-  "rating": "ملتزم | غير ملتزم"
-}
-```
+**أُزيل:** `visit_name_collections` (DEC-007 D40). جدول `direct_suggestions` ما زال موجوداً ولا تستخدمه هذه الشاشة.
 
 ---
 
 ## ٩) قواعد العرض (UI Rules)
 
-### VDP-R001 — Snapshot وليس Live (بعد migration)
-بعد تطبيق الـ migration، بيانات الزبون (الاسم + العنوان + التواصل) بتُقرأ من `customer_snapshot`. **قبل الـ migration:** تُقرأ live من `clients`.
+### ٩.١ الخطوة التالية
 
-### VDP-R002 — IDs مخفية
-IDs المناطق محفوظة بالـ JSONB للـ backend. الـ UI بيعرض أسماء المناطق فقط.
+| الحالة | ما يظهر | الأزرار |
+|---|---|---|
+| وضع التعديل (له الأولوية على الحالة) | عدد النتائج الباقية ومهلة التعديل | سجّل نتيجة، إنهاء التعديل |
+| `scheduled` | موعدها اليوم، أو بعد كم يوم، أو تنبيه بأنه مضى | بدء الزيارة، إلغاء الزيارة |
+| `in_progress` | ما بقي من نتائج | سجّل نتيجة، إنهاء الزيارة |
+| `ended` | ما بقي لتكتمل: النتائج والاستبيان | سجّل نتيجة، الاستبيان |
+| `completed` | مكتملة، أو جاهزة للإقفال | إقفال الزيارة |
+| `closed` | لا شيء مطلوب | فتح الزيارة |
+| `cancelled` | سبب الإلغاء | — |
+
+- زر رئيسي واحد في كل حالة، وهو ما يجب فعله الآن.
+- لا يظهر زر لمن لا يملك صلاحيته. البدء والإنهاء والإلغاء والإقفال تحتاج `field_visits.edit`، والخادم يتحقق دائماً.
+- البدء والإنهاء يلتقطان GPS. إن تعذّر، يُطلب سبب من القائمة قبل المتابعة.
+
+### VDP-R001 — ما يثبت وما يبقى حياً
+العنوان ومصدر المياه يثبتان مع الزيارة وفق §١.١ و§٣.٣. بطاقة الزبون حيّة. (استُبدلت القاعدة السابقة التي كانت تجعل كل بيانات الزبون snapshot.)
+
+### VDP-R002 — لا معرّفات ولا رموز برمجية
+الشاشة تعرض أسماء المناطق والحالات والأسباب بالعربية، ولا تُظهر أسماء حقول أو رموزاً.
 
 ### VDP-R003 — الفريق الرديف = المسؤول حالياً
-إذا تغيّر **أي دور** (`reassigned_*` غير فارغ) → الفريق الرديف (البديل) بيظهر كرئيسي ومسؤول، والقديم (من `team_snapshot`) كـ«أصلي مُستبدَل». (صُحّح 2026-10-11 بـ DEC-020: كان المعنى معكوساً والشرط على المشرف وحده.)
+إذا تغيّر **أي دور** (`reassigned_*` غير فارغ) → الفريق الرديف (البديل) يظهر كرئيسي ومسؤول، والقديم (من `team_snapshot`) كـ«أصلي مُستبدَل». (صُحّح 2026-10-11 بـ DEC-020.)
 
-### VDP-R004 — زر تغيير الفريق بس قبل البدء
-يظهر فقط إذا `status = 'scheduled'` ولحامل `field_visits.reassign_team`. لما الزيارة تبدأ (`in_progress`) → الزر يختفي، والخادم يرفض التبديل أيضاً (DEC-020 D8).
+### VDP-R004 — زر تغيير الفريق قبل البدء فقط
+يظهر فقط إذا `status = 'scheduled'` ولحامل `field_visits.reassign_team`، والخادم يرفض التبديل بعد البدء أيضاً (DEC-020 D8).
 
 ### VDP-R005 — لائحة الأسماء = عدد فقط في الزيارة
-الزيارة بتعرض العدد (SUM `proposed_count`). التفاصيل في `direct_suggestions` + `referral_sheets`.
+تُعرض «أُدخل س من ص» دون الأسماء نفسها (§٥.١).
 
 ### VDP-R006 — المحطة محسوبة تلقائياً
-النظام يحسب عنوان المحطة من `visit_tasks.contract_id` + `task_type_config.location_basis`. المستخدم لا يختار يدوياً.
+وفق §٣.١. المستخدم لا يختار يدوياً.
 
 ### VDP-R007 — خريطتا البدء والانتهاء
-خريطتان thumbnail صغيرتان. ضغطة على وحدة → تفتح خريطة كاملة.
+خريطة مضمّنة لكل موقع مسجّل، واحدة للبدء وواحدة للانتهاء، مع رابط «تكبير الخريطة». الموقع غير المسجّل يُكتب بجانب وقته «دون موقع» ولا تظهر له خريطة فارغة.
 
-### VDP-R008 — حالات الزيارة المرئية
-٩ حالات مدعومة في DB: `scheduled`, `in_progress`, `ended`, `completed`, `not_completed`, `postponed_by_company`, `postponed_by_customer`, `cancelled`, `needs_reschedule`.
+### VDP-R008 — مسار المراحل
+خمس مراحل طبيعية، وأي حالة أخرى مرحلة توقّف (§٧.٢).
 
 ---
 
-## ١٠) الفجوات — مُغلقة
+## ١٠) الفجوات
 
-| الكود | الوصف | القرار |
+| الكود | الوصف | الوضع |
 |-------|-------|--------|
-| VDP-G001 | أعمدة `target_*` للمحطة | **مُغلقة:** المحطة تُحسب live من `visit_tasks + task_type_config + contracts + geo_units` (نمط `eff_zone`). لا snapshot مستقل. |
-| VDP-G002 | `suggested_names_count` + `referral_sheets.field_visit_id` | **مُغلقة:** يُستخدم `visit_name_collections.proposed_count` (موجود). ربط الورقة عبر `visit_task → visit_name_collections → referral_sheets`. `referral_origin_channel = 'field_visit'` للتمييز. |
-| VDP-G003 | هيكل `customer_snapshot` — ماذا نحفظ؟ | **مُغلقة:** نحفظ: اسم كامل + أجزاء + تواصل + عنوان كامل (id+name) + gps + water_source + مهنة + تقييم. يحتاج migration. |
-| VDP-G004 | `cancellation_reason_id` — أي جدول؟ | **مُغلقة:** يُستخدم `system_lists` (category = `'visit_cancellation_reasons'`). + `cancellation_notes TEXT`. يحتاج migration. |
+| VDP-G001 | أعمدة `target_*` للمحطة | **مُغلقة:** المحطة تُحسب وفق §٣.١ |
+| VDP-G002 | ربط ورقة الإحالة بالزيارة | **مُغلقة:** `referral_sheets.field_visit_id` (DEC-007 D40/D41). استُبدل القرار السابق بالربط عبر `visit_name_collections` |
+| VDP-G003 | هيكل `customer_snapshot` | **مُغلقة:** العمود موجود، وتقرأ منه الشاشة العنوان ومصدر المياه فقط |
+| VDP-G004 | مصدر سبب الإلغاء | **مُغلقة:** `system_lists` بفئة `visit_cancellation_reasons` |
+| VDP-G005 | مصدر الزيارة `field_initiated` (زيارة فورية ميدانية) لا اسم عربي له في جزء «الحجز» | **مفتوحة** |
+| VDP-G006 | العنوان المُرحَّل يظهر ببادئة `LEGACY:` داخل بطاقة الزبون المشتركة، مع أنه منظَّف في «مكان الزيارة» | **مفتوحة** |
+| VDP-G007 | هل تبقى أسئلة الاستبيان الـ 11 كلها إلزامية؟ | **مفتوحة:** P-DEC007-02 |
 
 ---
 
 ## ١١) الخلاصة
 
-> **الزيارة = ٧ أقسام:** موعد + زبون (snapshot) + محطة (محسوبة) + فريق + أسماء + مهام + محصلة.
-> **Customer snapshot** يُحفظ في `customer_snapshot` JSONB — يحتاج migration.
-> **المحطة** تُحسب من `task_type_config.location_basis` + `contract_id` — لا snapshot مستقل.
-> **الفريق الجديد** (reassigned_*) يحل محل القديم في العرض. FK → `employees`.
-> **لائحة الأسماء** عبر `visit_name_collections` + `direct_suggestions` — موجودة.
-> **الإغلاق** عبر `field_visits.closed_by/closed_at` + `cancellation_*` — يحتاج migration.
+> **الشاشة تبدأ بما هو مطلوب الآن**، ثم تعرض التفاصيل.
+> **النتيجة والمحصلة** تُعرضان معاً فقط إذا اختلفتا.
+> **بطاقة الزبون** كاملة وحيّة، والعنوان ومصدر المياه يثبتان مع الزيارة.
+> **المكان** يُحسب آلياً، والزيارة المنتهية تحتفظ بمكان حجزها.
+> **لائحة الأسماء** عددها حد أعلى يُقفل من أول اسم. **الاستبيان** إلزامي أو يُتخطّى بسبب.
+> **الاكتمال آلي**، والإقفال يدوي.

@@ -1,3 +1,4 @@
+import { branchMembership, worksInBranch } from '../lib/worksInBranch';
 import { alertDialog } from '../lib/dialogs';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -48,6 +49,7 @@ interface HrUserOption {
     id: number;
     name: string;
     branchId?: number | null;
+    branchIds?: number[];
     role_display_name?: string | null;
 }
 
@@ -243,7 +245,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                 setHrUsers((rows ?? []).map((u: any) => ({
                     id: u.id,
                     name: u.name,
-                    branchId: u.branch_id ?? u.branchId ?? null,
+                    ...branchMembership(u),
                     role_display_name: u.role_display_name ?? null,
                 }))));
         } else {
@@ -415,7 +417,10 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                 setOriginChannel(normalizeOriginChannel(initialData.sourceChannel as string | undefined));
                 setReferralNameSnapshot(initialData.referrerName || '');
                 setClientSearch(initialData.referrerType === 'Client' ? (initialData.referrerName || '') : '');
-                setSelectedClientId(initialData.referrerType === 'Client' ? (initialData.referralEntityId || null) : null);
+                // DEF-051: a draft may name the referring client as referrerId.
+                setSelectedClientId(initialData.referrerType === 'Client'
+                    ? (initialData.referralEntityId || (initialData as { referrerId?: number | null }).referrerId || null)
+                    : null);
                 setGender((initialData.gender as any) || '');
                 setNationalId(initialData.nationalId || '');
                 setBirthDate(initialData.birthDate ? initialData.birthDate.slice(0, 10) : '');
@@ -692,7 +697,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
     const assignableHrUsers = useMemo(() => {
         if (!canChooseAssignedOwner) return [];
         if (effectiveBranchId == null) return hrUsers;
-        return hrUsers.filter(user => user.branchId == null || user.branchId === Number(effectiveBranchId));
+        return hrUsers.filter(user => worksInBranch(user, Number(effectiveBranchId)));
     }, [canChooseAssignedOwner, effectiveBranchId, hrUsers]);
 
     // -- fromCandidate locking helpers --
@@ -755,9 +760,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
         }
 
         if (primaryDup) {
-            void alertDialog(primaryDup.restricted
-                ? `الرقم الأساسي (${primaryNumber}) مسجَّل مسبقاً لدى زبون خارج نطاق صلاحيتك. يجب اختيار رقم أساسي فريد.`
-                : `الرقم الأساسي (${primaryNumber}) مكرر عند الزبون: ${primaryDup.name} (كرقم ${primaryDup.contactPrimary ? 'أساسي' : 'ثانوي'}). يجب اختيار رقم أساسي فريد.`);
+            void alertDialog('الرقم الأساسي مسجّل مسبقاً. اختر رقماً أساسياً آخر لحفظ البيانات.');
             return;
         }
 
@@ -917,7 +920,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                             onClick={handleSave}
                             disabled={Boolean(primaryDup) || isSaving}
                             aria-busy={isSaving}
-                            title={primaryDup ? `الرقم الأساسي مكرر عند: ${primaryDup.name}` : undefined}
+                            title={primaryDup ? 'الرقم الأساسي مسجّل مسبقاً' : undefined}
                             className="px-5 py-2 rounded-lg text-white bg-sky-600 hover:bg-sky-500 shadow-lg shadow-sky-500/20 font-bold transition-all flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
                         >
                             <Save className="w-4 h-4" />
@@ -1076,7 +1079,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                                                     )}
 
                                                     <p className="text-xs text-slate-400">
-                                                        القائمة تعرض فقط الأدوار المصرح لها بالإسناد (clients.can_be_assigned).
+                                                        تضم القائمة الموظفين المؤهلين لإسناد الزبائن إليهم.
                                                     </p>
                                                 </div>
                                             )}
@@ -1141,12 +1144,6 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                                             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
                                             <div>
                                                 <span className="font-bold">الرقم الأساسي مكرر!</span>{' '}
-                                                {primaryDup.restricted ? (
-                                                    <>مسجَّل مسبقاً لدى زبون خارج نطاق صلاحيتك.</>
-                                                ) : (
-                                                    <>موجود عند الزبون: <strong>{primaryDup.name}</strong> كرقم{' '}
-                                                    {primaryDup.contactPrimary ? 'أساسي' : 'ثانوي'}.</>
-                                                )}
                                                 يجب تغيير الرقم الأساسي لحفظ البيانات.
                                             </div>
                                         </div>
@@ -1277,7 +1274,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                                                             : 'bg-amber-100 text-amber-700 border-amber-200'
                                                     }`}>
                                                         <AlertCircle className="w-3 h-3 shrink-0" />
-                                                        مكرر عند: {dup.name} (#{dup.id}) — رقم {dup.contactPrimary ? 'أساسي' : 'ثانوي'}
+                                                        الرقم مسجّل مسبقاً
                                                     </div>
                                                 )}
 

@@ -7,7 +7,9 @@ import GeoSmartSearch, { buildPath, pathToSelection, type GeoSelection, deepestG
 import MapPicker from '../MapPicker';
 import Select from '../ui/Select';
 import Checkbox from '../ui/Checkbox';
-import ServiceAgreementForm, { emptyServiceAgreementDraft, serviceAgreementPayloadFromDraft } from './ServiceAgreementForm';
+import ServiceAgreementForm, { emptyServiceAgreementDraft, serviceAgreementDraftError, serviceAgreementPayloadFromDraft } from './ServiceAgreementForm';
+import { alertDialog } from '../../lib/dialogs';
+import { firstPeriodicNotice } from '../../lib/serviceAgreement';
 
 const EXTERNAL_DEVICE_STATUS_OPTIONS = [
   { value: 'delivered', label: 'موجود وغير مركب' },
@@ -128,6 +130,9 @@ export default function ExternalDeviceRegistration({ customerId, devices, comple
     if (!canSaveModel) return setError('اختر طرازاً معتمداً في فرع الخدمة.');
     if (!complete && !status) return setError('حدّد حالة الجهاز الحالية.');
     if (createServiceAgreement && !canCreateServiceAgreement) return setError('ألغِ الاتفاق أو اختر فرعاً يتيح إنشاءه.');
+    const agreementError = createServiceAgreement && serviceAgreementDraftError(serviceAgreement);
+    if (agreementError) return setError(agreementError);
+    let notice = '';
     savingRef.current = true;
     setSaving(true);
     setError('');
@@ -136,20 +141,21 @@ export default function ExternalDeviceRegistration({ customerId, devices, comple
         customerId, serviceBranchId: branch.id, deviceModelId: Number(deviceModelId),
         installationGeoUnitId: geoId, installationAddressText: address.trim(),
       });
-      else await api.installedDevices.createExternal({
+      else notice = firstPeriodicNotice((await api.installedDevices.createExternal({
         customerId, serviceBranchId: branch.id, submissionKey, serviceRequestId: request?.id,
         deviceModelId: Number(deviceModelId), serialNumber: externalSerial.trim() || null, status,
         installationGeoUnitId: geoId, installationAddressText: address.trim(),
         installationLat: mapPosition?.[0] ?? null, installationLng: mapPosition?.[1] ?? null,
         externalDeviceNotes: notes.trim() || null,
         serviceAgreement: createServiceAgreement ? serviceAgreementPayloadFromDraft(serviceAgreement) : null,
-      });
+      }))?.firstPeriodic);
     } catch (e: any) {
       savingRef.current = false;
       setSaving(false);
       setError(e.message || 'تعذر إضافة الجهاز الخارجي.');
       return;
     }
+    if (notice) void alertDialog(notice);
     onSaved();
   }
   return (

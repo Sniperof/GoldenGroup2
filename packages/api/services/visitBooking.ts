@@ -649,6 +649,45 @@ interface InstantVisitContext {
   zoneIds: number[];
 }
 
+/**
+ * DEC-026 D6 (D7 cancelled): the customer's granule (client + location + day)
+ * belongs to one team. Another team holds it while its contact target is still
+ * live, or closed on a visit that was not cancelled (a booking, or that team's
+ * own instant visit). A target closed without a visit (no answer, refusal…)
+ * holds nothing, so the instant visit may take the granule over.
+ *
+ * Shared by the options list and the create guard so both answer alike.
+ */
+function otherTeamHoldsGranuleSql(p: {
+  branch: string; client: string; location: string; date: string; team: string;
+}): string {
+  return `
+    FROM contact_targets held
+    LEFT JOIN field_visits held_visit ON held_visit.id = held.latest_visit_id
+   WHERE held.branch_id = ${p.branch}
+     AND held.target_type = 'client'
+     AND held.target_id = ${p.client}
+     AND held.work_location_geo_unit_id = ${p.location}
+     AND held.date = ${p.date}::date
+     AND held.team_key IS NOT NULL
+     AND held.team_key <> ${p.team}
+     AND (
+       held.status IN ('new', 'queued', 'in_call_list', 'contacted', 'booked')
+       OR (held.status = 'closed' AND held_visit.id IS NOT NULL AND held_visit.status <> 'cancelled')
+     )`;
+}
+
+/** Locks the holding row so a parallel booking cannot slip in before the insert. */
+export const INSTANT_VISIT_GRANULE_HELD_SQL = `
+  SELECT held.id
+  ${otherTeamHoldsGranuleSql({ branch: '$1', client: '$2', location: '$3', date: '$4', team: '$5' })}
+   LIMIT 1
+   FOR UPDATE OF held
+`;
+
+export const INSTANT_VISIT_GRANULE_HELD_MESSAGE =
+  'هذا الزبون ضمن خطة فريق آخر اليوم، فلا يمكن بدء زيارة فورية له.';
+
 export const INSTANT_VISIT_ELIGIBLE_CLIENTS_SQL = `
   SELECT c.id, c.name, c.mobile, c.detailed_address AS "detailedAddress"
   FROM clients c
@@ -662,6 +701,16 @@ export const INSTANT_VISIT_ELIGIBLE_CLIENTS_SQL = `
       ELSE NULL
     END = ANY($3::int[])
     AND ($4::text = '' OR c.name ILIKE $5 OR c.mobile ILIKE $5)
+    AND NOT EXISTS (
+      SELECT 1
+      ${otherTeamHoldsGranuleSql({
+        branch: '$1',
+        client: 'c.id',
+        location: `(CASE WHEN NULLIF(c.neighborhood::text, '') ~ '^[0-9]+$' THEN c.neighborhood::int END)`,
+        date: '$2',
+        team: '$6',
+      })}
+    )
   ORDER BY c.name ASC NULLS LAST, c.id ASC
   LIMIT 50
 `;
@@ -743,6 +792,7 @@ export async function getInstantVisitOptions(
         context.zoneIds,
         normalizedSearch,
         `%${normalizedSearch}%`,
+        context.teamKey,
       ],
     );
     return { available: true, teamKey: context.teamKey, clients: rows };
@@ -804,6 +854,16 @@ export async function createInstantVisit(input: CreateInstantVisitInput): Promis
     }
     if (!zoneIds.includes(neighborhood)) {
       throw new BookingError(403, 'منطقة الزبون ليست ضمن مسار فريقك اليوم (DEC-011).');
+    }
+
+    // 7b. DEC-026 D6: never take a granule another team still holds today —
+    // the upsert below would otherwise move its contact target to this team.
+    const { rows: heldRows } = await db.query(
+      INSTANT_VISIT_GRANULE_HELD_SQL,
+      [branchId, input.clientId, neighborhood, today, teamKey],
+    );
+    if (heldRows.length > 0) {
+      throw new BookingError(409, INSTANT_VISIT_GRANULE_HELD_MESSAGE);
     }
 
     // 8. GPS / location_missing (DEC-004 D17).

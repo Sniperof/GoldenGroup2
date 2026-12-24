@@ -1,3 +1,4 @@
+import { savedContractDiscount } from '../services/deviceOfferPricing.js';
 import { contractStatusLabel } from '@golden-crm/shared';
 import { Router } from 'express';
 import pool from '../db.js';
@@ -12,6 +13,7 @@ import { promoteClientToLifecycleStatus } from '../services/clientLifecycleServi
 import { annotateDuplicateLinkReferrers } from '../services/candidateReferrer.js';
 import { freezeContractDocument, freezeContractSettlementAmendment } from './contractDocuments.js'; // DEC-CT-15
 import { persistOpenTaskSnapshots } from './openTasks.js';
+import { isDeviceAtCustomer, openContractCancelReturnRetrieval } from '../services/contractCancelReturn.js';
 import { createInstallmentCollectionTasksForContract } from '../services/installmentCollectionTasks.js';
 import { syncContractMovements, recordMovement } from '../services/financialMovements.js';
 import { materializeContractGiftPromises } from '../services/giftPromises.js';
@@ -31,8 +33,23 @@ import {
   bindContractInputToVisitContext,
   contractSourceUniquenessConflictPayload,
   ContractCreationContextError,
+  contractCreationContextErrorBody,
   loadContractCreationContext,
 } from '../services/contractCreationContextService.js';
+import {
+  assertContractMatchesOffer,
+  assertDraftPaymentsKeepOffer,
+  assertDraftScheduleKeepsOffer,
+  assertSigningTotal,
+  bindDraftToOfferTerms,
+  insertLineItems,
+  loadLineItems,
+  loadOfferTerms,
+  normalizeLineItems,
+  offerSigningTotal,
+  replaceDraftLineItems,
+  type OfferTerms,
+} from '../services/contractOfferLock.js';
 import {
   ContractCustomerLookupError,
   loadContractCustomerContext,
@@ -782,6 +799,12 @@ router.get('/creation-context/visit/:visitId', requirePermission('contracts.crea
       code: 'INVALID_VISIT_ID',
     });
   }
+  // DEF-050: optional — the device-demo task, when the visit holds several.
+  const rawVisitTaskId = req.query.visitTaskId;
+  const visitTaskId = rawVisitTaskId === undefined || rawVisitTaskId === '' ? null : Number(rawVisitTaskId);
+  if (visitTaskId !== null && (!Number.isInteger(visitTaskId) || visitTaskId <= 0)) {
+    return res.status(400).json({ error: 'معرف مهمة عرض الجهاز غير صالح', code: 'INVALID_VISIT_TASK_ID' });
+  }
 
   try {
     const context = await loadContractCreationContext(
@@ -791,11 +814,12 @@ router.get('/creation-context/visit/:visitId', requirePermission('contracts.crea
         ? Number(req.user?.employeeId)
         : null,
       visitId,
+      visitTaskId,
     );
     return res.json(context);
   } catch (error) {
     if (error instanceof ContractCreationContextError) {
-      return res.status(error.status).json({ error: error.message, code: error.code });
+      return res.status(error.status).json(contractCreationContextErrorBody(error));
     }
     console.error('[contracts] creation context error:', error);
     return res.status(500).json({ error: 'فشل في تجهيز سياق إنشاء العقد' });
@@ -1014,8 +1038,12 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
        FROM contract_installments WHERE contract_id = $1 ORDER BY installment_number`,
       [contract.id],
     ),
-    contract.discountId
-      ? pool.query(`SELECT id, label, percentage FROM device_discounts WHERE id = $1`, [contract.discountId])
+    (contract.appliedDeviceDiscountId ?? contract.discountId)
+      ? pool.query(`SELECT d.id, d.label, d.percentage,
+                  (SELECT o.discount_percentage FROM open_task_pre_offers o
+                    WHERE o.id = $2 AND o.applied_device_discount_id = d.id) AS "offerPercentage"
+                  FROM device_discounts d WHERE d.id = $1`,
+        [contract.appliedDeviceDiscountId ?? contract.discountId, contract.sourceTaskOfferId ?? null])
       : Promise.resolve({ rows: [] as any[] }),
   ]);
   // USD link (migr 493): today's due for USD-linked installments + contract rate info.
@@ -1096,7 +1124,13 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
       remainingUsd: inst.usdDue?.remainingUsd ?? null,
     })),
     fx,
-    discount: discountResult.rows[0] ?? null,
+    discount: discountResult.rows[0] ? {
+      id: discountResult.rows[0].id,
+      label: discountResult.rows[0].label,
+      ...savedContractDiscount(contract.basePrice, lineItemResult.rows,
+        contract.sourceTaskOfferId ? discountResult.rows[0].offerPercentage : discountResult.rows[0].percentage,
+        Boolean(contract.sourceTaskOfferId)),
+    } : null,
   });
 });
 
@@ -1121,10 +1155,8 @@ router.get('/:id', requirePermission('contracts.view_list'), async (req, res) =>
  *         application/json:
  *           schema:
  *             type: object
- *             required: [contractNumber, customerId, customerName, basePrice, finalPrice]
+ *             required: [customerId, customerName, basePrice, finalPrice]
  *             properties:
- *               contractNumber:
- *                 type: string
  *               customerId:
  *                 type: integer
  *               customerName:
@@ -1215,6 +1247,12 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     if (!Number.isInteger(sourceVisitId) || sourceVisitId <= 0) {
       return res.status(400).json({ error: 'معرف الزيارة غير صالح', code: 'INVALID_VISIT_ID' });
     }
+    // DEF-050: the device-demo task the contract comes from (visits with several demos).
+    const rawSourceVisitTaskId = c.sourceVisitTaskId ?? c.source_visit_task_id ?? null;
+    const sourceVisitTaskId = rawSourceVisitTaskId === null || rawSourceVisitTaskId === '' ? null : Number(rawSourceVisitTaskId);
+    if (sourceVisitTaskId !== null && (!Number.isInteger(sourceVisitTaskId) || sourceVisitTaskId <= 0)) {
+      return res.status(400).json({ error: 'معرف مهمة عرض الجهاز غير صالح', code: 'INVALID_VISIT_TASK_ID' });
+    }
 
     try {
       const visitContext = await loadContractCreationContext(
@@ -1224,11 +1262,12 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
           ? Number(req.user?.employeeId)
           : null,
         sourceVisitId,
+        sourceVisitTaskId,
       );
       c = bindContractInputToVisitContext(c, visitContext);
     } catch (error) {
       if (error instanceof ContractCreationContextError) {
-        return res.status(error.status).json({ error: error.message, code: error.code });
+        return res.status(error.status).json(contractCreationContextErrorBody(error));
       }
       console.error('[contracts] visit-bound create validation error:', error);
       return res.status(500).json({ error: 'فشل في التحقق من سياق الزيارة' });
@@ -1270,6 +1309,20 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
       }
       console.error('[contracts] manual customer validation error:', error);
       return res.status(500).json({ error: 'فشل التحقق من الزبون المختار' });
+    }
+  }
+
+  // DEC-CT-26: a contract linked to an offer carries that offer's terms.
+  let offerTerms: OfferTerms | null = null;
+  if (c.sourceTaskOfferId) {
+    try {
+      offerTerms = await loadOfferTerms(pool, Number(c.sourceTaskOfferId), Number(c.customerId), c.sourceOpenTaskId);
+      assertContractMatchesOffer(c, offerTerms);
+    } catch (error) {
+      if (error instanceof ContractCreationContextError) {
+        return res.status(error.status).json({ error: error.message, code: error.code });
+      }
+      throw error;
     }
   }
 
@@ -1445,7 +1498,10 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
         old_contract_number, old_device_condition)
       VALUES (NULLIF($1::text, ''),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43)
       RETURNING id`,
-      [c.contractNumber, c.customerId, c.customerName, c.contractDate,
+      // contract_number is never taken from the client: trg_set_contract_number
+      // issues it (C-YYYY-NNNNN) and /approve keeps it. A client value would let
+      // a caller forge or collide with another contract's number.
+      [null, c.customerId, c.customerName, c.contractDate,
        c.sourceVisit || null, c.sourceVisitId || null, c.deviceModelId, c.deviceModelName,
        null, c.basePrice || 0, c.finalPrice || 0, c.paymentType,
        c.downPayment || 0, c.installmentsCount || 0,
@@ -1497,23 +1553,17 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
       throw new Error(`draft_contract_device_invariant_failed:${contractId}`);
     }
 
-    if (Array.isArray(c.lineItems) && c.lineItems.length > 0) {
-      for (const item of c.lineItems) {
-        await client.query(
-          `INSERT INTO contract_line_items
-            (contract_id, item_type, spare_part_id, description, quantity, unit_price, total_price)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-          [contract.id, item.itemType, item.sparePartId || null, item.description || null,
-           item.quantity || 1, item.unitPrice || 0, item.totalPrice || (item.quantity * item.unitPrice) || 0],
-        );
-      }
-    }
+    await insertLineItems(client, Number(contract.id), normalizeLineItems(c.lineItems));
 
-    if (Array.isArray(c.paymentEntries) && c.paymentEntries.length > 0) {
+    const signingEntries: any[] = Array.isArray(c.paymentEntries) ? c.paymentEntries : [];
+    if (signingEntries.length > 0 || offerTerms) {
       // USD down payment → the contract's rate (a new contract has no snapshot
       // yet, so today's rate; the confirmation below snapshots that same rate
       // and re-prices these entries if it ever differs).
-      const priced = await priceContractSigningEntries(client, null, c.paymentEntries);
+      const priced = await priceContractSigningEntries(client, null, signingEntries);
+      if (offerTerms && (c.saleSubtype || 'definitive') === 'definitive') {
+        assertSigningTotal(priced, offerSigningTotal(offerTerms));
+      }
       for (const entry of priced) {
         await insertContractSigningEntry(client, Number(contract.id), entry);
       }
@@ -1555,6 +1605,9 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
     res.json({ ...mapContract(contract), dues: duesResult });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (err instanceof ContractCreationContextError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err instanceof FxRateMissingError) {
       return res.status(err.status).json({ error: err.message, code: err.code });
     }
@@ -1596,8 +1649,6 @@ router.post('/', requirePermission('contracts.create'), async (req, res) => {
  *           schema:
  *             type: object
  *             properties:
- *               contractNumber:
- *                 type: string
  *               customerName:
  *                 type: string
  *     responses:
@@ -1631,6 +1682,11 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
             c.sale_reference_number AS "saleReferenceNumber",
             c.sale_owner_id AS "saleOwnerId",
             c.service_branch_id AS "serviceBranchId",
+            c.device_model_name AS "deviceModelName", c.discount_id AS "discountId",
+            c.applied_device_discount_id AS "appliedDeviceDiscountId",
+            c.sale_subtype AS "saleSubtype", c.payment_type AS "paymentType",
+            c.base_price AS "basePrice", c.final_price AS "finalPrice",
+            c.down_payment AS "downPayment", c.installments_count AS "installmentsCount",
             COALESCE(d.installation_geo_unit_id, NULLIF(c.draft_device_payload->>'installationGeoUnitId', '')::int) AS "installationGeoUnitId"
        FROM contracts c
        LEFT JOIN installed_devices d ON d.contract_id = c.id
@@ -1651,9 +1707,11 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
       status: prevStatus,
     });
   }
+  const storedLineItems = await loadLineItems(pool, Number(req.params.id));
   let c: Record<string, any>;
   try {
     c = bindContractInputToExistingProvenance(req.body, existing[0]);
+    c = bindDraftToOfferTerms(c, existing[0], storedLineItems);
   } catch (error) {
     if (error instanceof ContractCreationContextError) {
       return res.status(error.status).json({ error: error.message, code: error.code });
@@ -1810,6 +1868,16 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
     }
   }
 
+  // Parts added by this edit must be sellable; those already on the draft stay.
+  const storedPartIds = new Set(storedLineItems.map(item => item.sparePartId));
+  const unavailableSpareParts = await findUnavailableSparePartsForNewCommercialUse(
+    pool,
+    collectContractSparePartIds(c.lineItems).filter((id: any) => !storedPartIds.has(Number(id))),
+  );
+  if (unavailableSpareParts.length > 0) {
+    return res.status(400).json(catalogUnavailablePayload('spare_part', unavailableSpareParts));
+  }
+
   const pgClient = await pool.connect();
   try {
     await pgClient.query('BEGIN');
@@ -1859,7 +1927,8 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
         service_branch_id=$41
         -- offer_team_snapshot is deliberately NOT updated here: DEC-CT-13 freezes it at creation.
       WHERE id=$40`,
-      [c.contractNumber, c.customerId, c.customerName, c.contractDate,
+      // $1 stays null so contract_number is left as issued — an edit never renumbers.
+      [null, c.customerId, c.customerName, c.contractDate,
        c.sourceVisit || null, c.deviceModelId, c.deviceModelName,
        c.maintenancePlan, c.basePrice, c.finalPrice, c.paymentType,
        c.downPayment || 0, c.installmentsCount || 0,
@@ -1888,6 +1957,8 @@ router.put('/:id', requirePermission('contracts.edit'), async (req, res) => {
        req.params.id,
        serviceBranchIdToStore]
     );
+
+    await replaceDraftLineItems(pgClient, Number(req.params.id), c.lineItems);
 
     // وسم التجربة لزوم: التعديل قد يبدّل النوع الفرعي وهو ما زال مسودة.
     if (isTrialContract(c.saleSubtype)) {
@@ -2022,6 +2093,7 @@ router.post('/:id/payment-entries', requirePermission('contracts.edit'), async (
     // USD down payment → priced server-side at the contract's rate (snapshot
     // if the schedule is already confirmed, otherwise today's rate).
     const pricedEntries = await priceContractSigningEntries(pgClient, contractId, entries);
+    await assertDraftPaymentsKeepOffer(pgClient, contractId, pricedEntries);
     // D1: a draft re-save must not reset an unchanged entry (its received_at
     // and its reference rate). Existing rows whose content matches an incoming
     // entry are kept as they are; only the rest are deleted / inserted.
@@ -2059,6 +2131,9 @@ router.post('/:id/payment-entries', requirePermission('contracts.edit'), async (
     res.json({ success: true, kept: keptIds.size, inserted: toInsert.length });
   } catch (err) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof ContractCreationContextError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err instanceof FxRateMissingError) {
       return res.status(err.status).json({ error: err.message, code: err.code });
     }
@@ -2152,6 +2227,7 @@ router.post('/:id/installments', requirePermission('contracts.edit'), async (req
         status: contract.status,
       });
     }
+    await assertDraftScheduleKeepsOffer(pgClient, contractId, installments);
     // Confirmed installments are locked: we never delete or re-insert them.
     // We only replace the unconfirmed ones. Re-inserting a payload row whose
     // installment_number matches a surviving confirmed row would otherwise hit
@@ -2189,6 +2265,9 @@ router.post('/:id/installments', requirePermission('contracts.edit'), async (req
     res.json({ success: true });
   } catch (err) {
     await pgClient.query('ROLLBACK');
+    if (err instanceof ContractCreationContextError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err instanceof FxRateMissingError) {
       return res.status(err.status).json({ error: err.message, code: err.code });
     }
@@ -3298,6 +3377,7 @@ router.post('/:id/trial-retrieval', async (req, res) => {
 // عملية صريحة لأن PUT يرفض تعديل غير المسوّدة. الأثر: إبطال الذمم/الأقساط +
 // ضبط أجهزة العقد إلى contract_cancelled (تُسقطها من الصيانة الدورية) + إلغاء
 // مهامها الدورية المفتوحة. كفالة العقد تُلغى بلا شرط عبر trigger على الجدول.
+// والجهاز الموجود لدى الزبون تُفتح له مهمة سحب تعيده إلى الشركة.
 router.post('/:id/cancel', async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'غير مصرح' });
   const authContext = await getOrBuildAuthContext(req as any);
@@ -3437,13 +3517,17 @@ router.post('/:id/cancel', async (req, res) => {
     // `retrieved` حالة نهائية أيضاً ودالّة على أن الجهاز عاد فعلاً بالسحب؛
     // الكتابة فوقها بـ contract_cancelled تمحو هذا الدليل، وهو المسار الطبيعي
     // لعقد التجربة (سحب ثم إلغاء).
+    //
+    // 5) A device still at the customer goes back to the company: the cancel
+    // opens a retrieval for it (04a cancellation matrix), like a trial's return.
     const { rows: contractDevices } = await pgClient.query(
-      `SELECT id FROM installed_devices
+      `SELECT id, status, branch_id, customer_id FROM installed_devices
         WHERE contract_id = $1 AND status NOT IN ('contract_cancelled', 'retrieved')
         FOR UPDATE`,
       [contractId],
     );
     let cancelledPeriodicTasks = 0;
+    const returnRetrievalTaskIds: number[] = [];
     for (const dev of contractDevices) {
       const deviceId = Number(dev.id);
       const ids = await cancelUpcomingPeriodicMaintenanceForContractCancel(pgClient, {
@@ -3455,6 +3539,16 @@ router.post('/:id/cancel', async (req, res) => {
         `UPDATE installed_devices SET status = 'contract_cancelled', updated_at = NOW() WHERE id = $1`,
         [deviceId],
       );
+      const holderId = Number(dev.customer_id ?? c.customer_id);
+      const branchId = Number(dev.branch_id ?? c.branch_id);
+      if (isDeviceAtCustomer(dev.status) && holderId > 0 && branchId > 0) {
+        const taskId = await openContractCancelReturnRetrieval(
+          pgClient,
+          { contractId, deviceId, clientId: holderId, branchId },
+          persistOpenTaskSnapshots,
+        );
+        if (taskId != null) returnRetrievalTaskIds.push(taskId);
+      }
     }
 
     await pgClient.query('COMMIT');
@@ -3464,6 +3558,8 @@ router.post('/:id/cancel', async (req, res) => {
       // توصيل + تركيب + تشغيل (الاسم محفوظ للتوافق مع المستهلكين).
       cancelledDeliveryTasks: cancelledDelivery.length,
       cancelledPeriodicTasks, affectedDevices: contractDevices.length,
+      // The retrieval tasks that return the customer's devices to the company.
+      returnRetrievalTaskIds,
     });
   } catch (err: any) {
     await pgClient.query('ROLLBACK');

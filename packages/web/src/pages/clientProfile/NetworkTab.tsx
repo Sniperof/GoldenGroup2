@@ -82,7 +82,7 @@ function mediatorType(type: string) {
 
 function referralStage(ref: NetworkReferral) {
     if (ref.isClient) return CLIENT_STAGES[ref.stage ?? 'LEAD'] ?? CLIENT_STAGES.LEAD;
-    return CANDIDATE_STATUSES[ref.status] ?? { label: ref.status || 'غير محدد', className: 'bg-slate-100 text-slate-500' };
+    return CANDIDATE_STATUSES[ref.status] ?? { label: 'حالة غير محددة', className: 'bg-slate-100 text-slate-500' };
 }
 
 function referralMethod(sheetId: number | null) {

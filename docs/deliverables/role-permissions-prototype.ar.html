@@ -1,0 +1,312 @@
+<!doctype html>
+<html dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>نموذج صلاحيات الدور • Golden Group</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;500;600;700&display=swap">
+<style>
+:root{--b50:#EFF4FB;--b100:#D7E6F5;--b200:#BCD3EC;--b500:#1B5FA8;--b600:#154E84;--b700:#12426F;
+--ink:#1c2b3d;--mid:#4d6077;--soft:#6a7c92;--line:#e2e8f0;--bg:#f4f6f9;--red:#a8323e;--red50:#fdf1f1;--redl:#efc9cb;--am:#8a5a0b;--am50:#fdf6e7;--aml:#ecd6a4;--gr:#17704f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.7 Alexandria,"Segoe UI",Tahoma,sans-serif}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;text-align:right}
+button:disabled{cursor:not-allowed}
+:focus-visible{outline:2px solid var(--b500);outline-offset:2px}
+h1,h2,h3,p{margin:0}
+svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.proto{background:var(--b700);color:#fff;font-size:12.5px;padding:7px 24px}
+.wrap{max-width:1360px;margin:auto;padding:20px 24px 110px}
+.head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+.head h1{font-size:21px;line-height:1.5}
+.head .sub{color:var(--mid);font-size:13px}
+.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 16px;border-radius:10px;border:1px solid #cdd7e3;background:#fff;font-weight:500;white-space:nowrap}
+.btn:hover:not(:disabled){background:var(--b50);border-color:var(--b200)}
+.btn.main{background:var(--b500);border-color:var(--b500);color:#fff}
+.btn.main:hover:not(:disabled){background:var(--b600)}
+.btn:disabled{opacity:.5}
+select{border:1px solid #cdd7e3;border-radius:10px;padding:8px 12px;background:#fff;max-width:100%}
+.seg{display:inline-flex;background:#e7ecf2;border-radius:11px;padding:3px;flex-wrap:wrap}
+.seg button{padding:6px 15px;border-radius:9px;color:var(--mid);font-weight:500}
+.seg button[aria-checked=true],.seg button[aria-selected=true]{background:#fff;color:var(--b600);box-shadow:0 1px 3px #1c2b3d26}
+.seg button:disabled{color:#a3afbd}
+.cols{display:grid;grid-template-columns:270px minmax(0,1fr);gap:20px;align-items:start}
+.menu{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px;position:sticky;top:14px}
+.menu h2{font-size:14px;padding:2px 8px}
+.menu .hint{font-size:12.5px;color:var(--soft);padding:0 8px 8px}
+.search{width:100%;border:1px solid #cdd7e3;border-radius:10px;padding:8px 12px;margin-bottom:8px}
+.sec{font-size:12.5px;font-weight:600;color:var(--mid);padding:8px 8px 4px}
+.mi{display:flex;align-items:center;gap:10px;width:100%;padding:8px;border-radius:9px}
+.mi:hover{background:#f4f7fb}
+.mi[aria-current=true]{background:var(--b50);color:var(--b700)}
+.mi b{font-weight:500;display:block;line-height:1.5}
+.mi small{font-size:12px;color:var(--soft);display:block;line-height:1.5}
+.mi.off b{color:#8492a3}
+.mi.off svg{color:#a9b5c3}
+.other{border-top:1px solid var(--line);margin-top:10px;padding:10px 8px 2px;font-size:12.5px;color:var(--soft)}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px}
+.page-h{display:flex;align-items:center;gap:14px;padding:18px 22px;flex-wrap:wrap}
+.page-h h2{font-size:18px}
+.block{padding:18px 22px;border-top:1px solid var(--line)}
+.block>.t{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.block h3{font-size:14.5px}
+.block .d{color:var(--soft);font-size:13px}
+.acts{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:4px 14px}
+.a{display:flex;gap:11px;align-items:flex-start;width:100%;padding:8px;border-radius:9px}
+.a:hover:not(:disabled){background:#f4f7fb}
+.a .box{width:20px;height:20px;border-radius:6px;border:1.6px solid #a9b7c7;display:grid;place-items:center;color:#fff;margin-top:2px;flex:none}
+.a .box svg{width:14px;height:14px;stroke-width:3;opacity:0}
+.a[aria-checked=true] .box{background:var(--b500);border-color:var(--b500)}
+.a[aria-checked=true] .box svg{opacity:1}
+.a.s[aria-checked=true] .box{background:var(--red);border-color:var(--red)}
+.a:disabled{color:#94a1b0}
+.a span.n{line-height:1.6}
+.a small{display:block;font-size:12.5px;color:var(--soft);line-height:1.55}
+.cell .match{margin:0 39px 6px 0;font-size:12.5px;color:var(--am);display:flex;gap:4px 8px;flex-wrap:wrap}
+.lnk{color:var(--b500);text-decoration:underline;text-underline-offset:3px;padding:0}
+.sens{background:linear-gradient(var(--red50),#fff 90px)}
+.sens h3{color:var(--red)}
+.sw{width:46px;height:26px;border-radius:20px;background:#b9c4d1;position:relative;flex:none;transition:background .15s}
+.sw::after{content:"";position:absolute;top:3px;right:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .15s}
+.sw[aria-checked=true]{background:var(--b500)}
+.sw[aria-checked=true]::after{transform:translateX(-20px)}
+.swl{display:flex;align-items:center;gap:10px;font-weight:500}
+.note{border:1px solid var(--aml);background:var(--am50);color:#6d4707;border-radius:10px;padding:10px 14px;font-size:13px}
+details summary{cursor:pointer;color:var(--mid);font-size:13px;font-weight:500}
+.keys{margin-top:10px;font-size:12.5px;width:100%;border-collapse:collapse}
+.keys td{padding:5px 8px;border-top:1px solid var(--line)}
+.keys code{direction:ltr;unicode-bidi:isolate;font:12px Consolas,monospace;color:var(--mid)}
+.sums{display:grid;gap:12px}
+.sum{padding:16px 20px;display:grid;grid-template-columns:200px minmax(0,1fr) auto;gap:18px;align-items:start}
+.sum .nm{display:flex;gap:10px;align-items:center;font-weight:600;font-size:15px}
+.sum .nm svg{color:var(--b500)}
+.sum p{line-height:1.85}
+.sum .no{color:var(--soft)}
+.sum .hot{color:var(--red)}
+.closed{padding:14px 20px;color:var(--mid)}
+.bar{position:fixed;inset:auto 0 0 0;background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 18px #1c2b3d14;padding:12px 24px;z-index:5}
+.bar>div{max-width:1312px;margin:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+dialog{border:0;border-radius:16px;padding:0;width:min(640px,calc(100vw - 32px));max-height:86vh;color:inherit;box-shadow:0 20px 60px #1c2b3d4d}
+dialog::backdrop{background:#1c2b3d80}
+.dh{padding:20px 24px 12px}.dh h2{font-size:18px}
+.db{padding:0 24px 16px;overflow:auto;max-height:56vh}
+.df{padding:14px 24px;border-top:1px solid var(--line);display:flex;gap:10px;flex-wrap:wrap}
+.g{margin-top:14px}.g h3{font-size:14px;margin-bottom:4px}
+.li{display:flex;gap:10px;padding:7px 0;border-top:1px solid #edf1f5;align-items:baseline}
+.li .pg{color:var(--soft);font-size:12.5px;margin-inline-start:auto;white-space:nowrap}
+.imp{background:var(--b50);border-radius:10px;padding:10px 14px;color:var(--b700)}
+.chk{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:12px 14px;border:1px solid var(--redl);background:var(--red50);border-radius:10px;cursor:pointer}
+.chk input{width:18px;height:18px;margin:3px 0 0;accent-color:var(--red);flex:none}
+.scroll{overflow-x:auto}
+table.cmp{width:100%;border-collapse:collapse}
+.cmp th,.cmp td{padding:10px 20px;text-align:right;border-top:1px solid var(--line);vertical-align:top}
+.cmp th{font-weight:600;font-size:13px;color:var(--mid)}
+.cmp .grp td{background:#f7f9fc;font-weight:600}
+.cmp .n{color:#8492a3}
+.toast{position:fixed;bottom:86px;right:50%;transform:translateX(50%);background:var(--ink);color:#fff;border-radius:10px;padding:10px 18px;z-index:9;max-width:90vw}
+@media(max-width:900px){.cols{grid-template-columns:1fr}.menu{position:static}.sum{grid-template-columns:1fr;gap:6px}.wrap{padding:16px 14px 150px}.head .grow{flex-basis:100%}.block,.page-h{padding-inline:16px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="proto">نموذج للتجربة: قسم «المبيعات والزبائن» فقط. الحفظ هنا لا يغيّر أي شيء في النظام.</div>
+<div class="wrap" id="app"></div>
+<div id="bar"></div>
+<dialog id="dlg" aria-labelledby="dt"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+const I={users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5c2.2.8 3.5 2.800 3.500 5.500"/>',
+add:'<circle cx="9" cy="8" r="3.500"/><path d="M2.500 20c0-3.600 2.900-6 6.500-6s6.500 2.400 6.500 6M19 8v6M16 11h6"/>',
+phone:'<path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z"/>',
+screen:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+file:'<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6"/>',
+cash:'<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.500"/>',
+warn:'<path d="M12 4 2.500 20h19zM12 10v4M12 17v.01"/>',
+check:'<path d="m5 12 5 5 9-10"/>',badge:'<circle cx="12" cy="9" r="5"/><path d="m9 13.500-1.500 7L12 18l4.500 2.500-1.500-7"/>',
+list:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 9h6M9 13h6M9 17h3"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const SC={GLOBAL:'كل الفروع',BRANCH:'فرعه',ASSIGNED:'المسند إليه'},RANK={ASSIGNED:1,BRANCH:2,GLOBAL:3},ORD=['ASSIGNED','BRANCH','GLOBAL'];
+const all='AGB',gb='GB',g='G';
+// [key, label, accepted scopes, options]
+const P=[
+{id:'clients',label:'الزبائن',icon:'users',q:'أي زبائن يرى؟',see:{ASSIGNED:'الزبائن المسندين إليه فقط',BRANCH:'كل زبائن فرعه',GLOBAL:'زبائن كل الفروع'},
+ gate:[['clients.view_list','صفحة الزبائن',all]],file:['clients.view','يفتح ملف الزبون',all],
+ tabsT:'ماذا يرى داخل ملف الزبون؟',
+ tabs:[['clients.contacts.view','جهات التواصل',all],['clients.call_log.view','سجل الاتصالات',all],['clients.visits.view','الزيارات والمهام',all],['clients.devices.view','الأجهزة',all],['clients.device_warranties.view','كفالات الأجهزة',all],['clients.account_statement.view','كشف الحساب',all],['clients.purchase_history.view','سجل المشتريات',all],['clients.parts_stock.view','مخزون القطع عنده',all],['clients.pre_offers.view','العروض المسبقة',all],['clients.network.view','شبكة الإحالات',all],['clients.lifecycle.view','دورة الحياة',all],['clients.rating.view','تقييم الالتزام',all],['clients.ownership.view','الملكية وسجلها',gb],['clients.activity_log.view','سجل التغييرات',gb]],
+ daily:[['clients.create','يضيف زبوناً',gb,{fresh:1}],['clients.edit','يعدّل بيانات الزبون',all],['clients.contacts.edit','يعدّل جهات التواصل',all,{req:'clients.contacts.view'}],['clients.call_log.create','يسجّل اتصالاً',all],['clients.rating.edit','يعدّل تقييم الالتزام',all,{req:'clients.rating.view'}]],
+ sens:[['clients.delete','يحذف زبوناً',gb],['clients.assignment.manage','ينقل ملكية الزبون لموظف آخر',all],['clients.cooldown_unlock','يفكّ فترة التهدئة',all],['clients.contact_control.edit','يغيّر حالة التواصل مع الزبون',all],['clients.call_log.edit','يعدّل اتصالاً مسجّلاً',all,{req:'clients.call_log.view'}]],
+ props:[['clients.can_be_assigned','يمكن إسناد زبائن إليه',all]]},
+{id:'candidates',label:'الأسماء المقترحة',icon:'add',q:'أي أسماء يرى؟',see:{ASSIGNED:'الأسماء المسندة إليه فقط',BRANCH:'كل أسماء فرعه',GLOBAL:'أسماء كل الفروع'},
+ gate:[['candidates.view_list','صفحة الأسماء المقترحة',all]],tabsT:'ماذا يرى أيضاً في الصفحة؟',
+ tabs:[['candidates.name_lists.view_list','لوائح الأسماء',all]],
+ daily:[['candidates.create','يضيف اسماً',gb,{fresh:1}],['candidates.edit','يعدّل اسماً',all],['candidates.name_lists.create','ينشئ لائحة أسماء',gb,{fresh:1,req:'candidates.name_lists.view_list'}],['candidates.name_lists.edit','يعدّل لائحة أسماء',all,{req:'candidates.name_lists.view_list'}]],
+ sens:[['candidates.delete','يحذف اسماً',all],['candidates.assignment.manage','يغيّر المسؤول عن الاسم',gb],['candidates.name_lists.delete','يحذف لائحة أسماء',all,{req:'candidates.name_lists.view_list'}],['candidates.name_lists.assignment.manage','يسند اللوائح للموظفين',all,{req:'candidates.name_lists.view_list'}]],
+ props:[['candidates.can_be_assigned','يمكن إسناد أسماء إليه',all],['candidates.name_lists.can_be_assigned','يمكن إسناد لوائح إليه',all]],
+ old:[['candidates.link_restricted_lead','ربط مقيّد ضمن الفرع (لم تعد مؤثرة)',all]]},
+{id:'tele',label:'الاتصالات والمواعيد',icon:'phone',q:'أي جهات اتصال يرى؟',see:{ASSIGNED:'جهات الاتصال المسندة إليه فقط',BRANCH:'جهات اتصال فرعه',GLOBAL:'جهات اتصال كل الفروع'},
+ gateQ:'أي قوائم اتصال؟',gate:[['telemarketing.lists.view','كل القوائم',all],['telemarketing.lists.view_device_demo','عروض الأجهزة فقط',all]],
+ daily:[['telemarketing.calls.create','يسجّل نتيجة اتصال',all],['telemarketing.appointments.book','يحجز موعد زيارة',all],['telemarketing.lists.generate','يولّد قائمة الاتصال اليومية',all]]},
+{id:'demo',label:'عروض الأجهزة',icon:'screen',q:'أي مهام عرض يرى؟',see:{ASSIGNED:'مهام العرض المسندة إليه فقط',BRANCH:'مهام العرض في فرعه',GLOBAL:'مهام العرض في كل الفروع'},
+ gate:[['tasks.demo.view','صفحة عروض الأجهزة',all]],
+ daily:[['tasks.create.device_demo','ينشئ مهمة عرض جهاز',all],['tasks.results.record','يسجّل نتيجة المهمة',all,{shared:1}]],
+ sens:[['tasks.results.record_office','يسجّل النتيجة من المكتب دون زيارة',gb,{shared:1}]]},
+{id:'contracts',label:'العقود',icon:'file',q:'أي عقود يرى؟',see:{ASSIGNED:'العقود المسندة إليه فقط',BRANCH:'كل عقود فرعه',GLOBAL:'عقود كل الفروع'},
+ gate:[['contracts.view_list','صفحة العقود',all]],
+ daily:[['contracts.create','ينشئ عقداً',gb,{fresh:1}],['contracts.edit','يعدّل عقداً',all]],
+ sens:[['contracts.close','يسكّر العقد ويعتمده',gb],['contracts.assign_sale_owner','ينسب البيعة لموظف آخر',gb],['contracts.delete','يحذف عقداً',gb]]},
+{id:'collect',label:'تحصيل الذمم',icon:'cash',q:'أي مهام تحصيل يرى؟',see:{ASSIGNED:'مهام التحصيل المسندة إليه فقط',BRANCH:'مهام التحصيل في فرعه',GLOBAL:'مهام التحصيل في كل الفروع'},
+ gate:[['tasks.collection.view','صفحة تحصيل الذمم',all]],extra:'تفتح معها صفحة «ذمم بلا مهمة تحصيل».',
+ daily:[['tasks.create.installment_collection','ينشئ مهمة تسديد ذمة',all],['tasks.results.record','يسجّل نتيجة المهمة',all,{shared:1}]],
+ sens:[['collections.record_office','يسجّل تحصيلاً من المكتب',gb],['collections.reverse','يعكس تحصيلاً مسجّلاً',gb],['tasks.results.record_office','يسجّل النتيجة من المكتب دون زيارة',gb,{shared:1}]]},
+{id:'complaints',label:'الشكاوى',icon:'warn',q:'أي شكاوى يرى؟',see:{ASSIGNED:'الشكاوى المسندة إليه فقط',BRANCH:'شكاوى فرعه',GLOBAL:'شكاوى كل الفروع'},
+ gate:[['complaints.view_list','صفحة الشكاوى',all]],file:['complaints.view_details','يفتح تفاصيل الشكوى',all],tabsT:'ماذا يرى داخل الشكوى؟',
+ tabs:[['complaints.view_attachments','الصور',all],['complaints.download_attachments','تنزيل الصور',all,{req:'complaints.view_attachments'}],['complaints.view_audit','سجل التدقيق',all],['complaints.view_reports','تقارير الشكاوى',gb],['complaints.export','تصدير الشكاوى',gb]],
+ daily:[['complaints.create_internal','يسجّل شكوى',gb,{fresh:1}],['complaints.start_processing','يبدأ المعالجة',all],['complaints.request_information','يطلب معلومات من مقدّم الشكوى',all],['complaints.resume_processing','يستأنف المعالجة',all],['complaints.add_internal_note','يضيف ملاحظة داخلية',all],['complaints.link_visit','يربط زيارة',all],['complaints.link_device','يربط جهازاً',all],['complaints.link_target','يربط الجهة المشكو عليها',all],['complaints.link_operational_work','يربط عملاً تشغيلياً',all],['complaints.withdraw','يسجّل سحب الشكوى',all],['complaints.triage','يفرز الشكاوى',g],['complaints.change_type','يغيّر النوع',g],['complaints.change_priority','يغيّر الأولوية',g],['complaints.link_requester','يربط مقدّم الشكوى',g],['complaints.review_duplicates','يراجع المكرّر',g]],
+ sens:[['complaints.resolve','يحلّ الشكوى',all],['complaints.publish_update','ينشر تحديثاً لمقدّم الشكوى',all],['complaints.assign_handler','يعيّن المعالِج',gb],['complaints.reassign_handler','يبدّل المعالِج',gb],['complaints.assign_branch','يعيّن فرع المعالجة',g],['complaints.transfer_branch','ينقل الشكوى لفرع آخر',g],['complaints.close','يغلق الشكوى',g],['complaints.reject','يرفض الشكوى',g],['complaints.reopen','يعيد فتح الشكوى',g],['complaints.manage_duplicate_settings','يضبط قواعد التكرار',g],['complaints.manage_abuse_settings','يضبط حدود تقديم الشكاوى',g]]},
+...[['name_nomination','طلبات ترشيح الأسماء','badge'],['agent_license','طلبات ترخيص الوكلاء','list']].map(([k,l,i])=>({id:k,label:l,icon:i,q:'أي طلبات يرى؟',see:{GLOBAL:'طلبات كل الفروع'},gate:[[k+'.view','صفحة '+l,g]],
+ daily:[[k+'.review',k==='agent_license'?'يراجع الطلبات ويربطها':'يراجع الطلبات',g]],sens:[[k+'.decide','يحسم الطلب',g],[k+'.resolve_escalation','يفكّ التصعيد',g],[k+'.archive','يؤرشف الطلب',g]]}))
+];
+const TECH={'geo_units.lookup':'اختيار المنطقة داخل النماذج','reference_data.lookup':'القيم المرجعية داخل النماذج','employees.lookup':'اختيار الموظف داخل النماذج','branches.lookup':'اختيار الفرع داخل النماذج','device_models.task_lookup':'اختيار الجهاز داخل النماذج'};
+const NEED={'clients.create':['geo_units.lookup','reference_data.lookup','employees.lookup'],'clients.edit':['geo_units.lookup','reference_data.lookup'],'candidates.create':['geo_units.lookup','reference_data.lookup'],'candidates.edit':['geo_units.lookup','reference_data.lookup'],'clients.assignment.manage':['employees.lookup'],'contracts.create':['device_models.task_lookup','reference_data.lookup'],'contracts.edit':['device_models.task_lookup'],'contracts.assign_sale_owner':['employees.lookup'],'tasks.create.device_demo':['device_models.task_lookup']};
+// المنح الفعلية من القاعدة المحلية (قراءة فقط، 2026-12-22)
+const parse=(A,B,G)=>{const m={};for(const[s,t]of[['ASSIGNED',A],['BRANCH',B],['GLOBAL',G]])t.split(' ').filter(Boolean).forEach(k=>m[k]=s);return m};
+const ROLES={
+5:{name:'مشرفة خدمة زبائن',users:16,grants:parse('candidates.view_list clients.view_list contracts.view_list clients.view candidates.edit clients.edit reference_data.lookup candidates.name_lists.view_list clients.contacts.view clients.call_log.view clients.call_log.create clients.visits.view candidates.name_lists.edit clients.lifecycle.view clients.assignment.manage telemarketing.lists.view_device_demo telemarketing.calls.create telemarketing.appointments.book device_models.task_lookup tasks.demo.view tasks.collection.view tasks.results.record','contracts.create candidates.create contracts.assign_sale_owner clients.create contracts.edit candidates.name_lists.create clients.devices.view clients.device_warranties.view clients.account_statement.view employees.lookup clients.can_be_assigned candidates.can_be_assigned candidates.link_restricted_lead branches.lookup geo_units.lookup candidates.name_lists.can_be_assigned tasks.create.device_demo tasks.create.installment_collection','')},
+2:{name:'مشرفة خدمة زبائن (الدور الآخر)',users:0,grants:parse('','candidates.view_list candidates.create candidates.edit clients.create telemarketing.lists.view telemarketing.calls.create tasks.create.device_demo','reference_data.lookup branches.lookup geo_units.lookup device_models.task_lookup')},
+7:{name:'مدير فرع',users:4,grants:parse('','candidates.view_list clients.view_list contracts.view_list clients.view contracts.assign_sale_owner contracts.edit contracts.close candidates.name_lists.view_list clients.contacts.view clients.call_log.view clients.call_log.create clients.visits.view clients.devices.view clients.device_warranties.view clients.purchase_history.view clients.parts_stock.view clients.pre_offers.view clients.network.view clients.account_statement.view clients.rating.view clients.ownership.view clients.lifecycle.view clients.cooldown_unlock clients.can_be_assigned clients.assignment.manage candidates.can_be_assigned candidates.assignment.manage telemarketing.lists.view telemarketing.lists.generate branches.lookup geo_units.lookup collections.reverse collections.record_office tasks.demo.view tasks.collection.view tasks.results.record tasks.results.record_office','')}};
+
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const PAGE={},ACT={};
+P.forEach(p=>{PAGE[p.id]=p;p.tabs??=[];p.daily??=[];p.sens??=[];p.props??=[];p.old??=[];
+ const reg=(a,kind)=>{const o=a[3]||{};const x={key:a[0],label:a[1],sc:ORD.filter(s=>a[2].includes(s[0])),kind,page:p,...o};
+  if(kind==='tab'&&p.file&&!x.req)x.req=p.file[0];if(ACT[x.key])ACT[x.key].pages.push(p);else{x.pages=[p];ACT[x.key]=x}return x.key};
+ p.gk=p.gate.map(a=>reg(a,'gate'));p.fk=p.file&&reg(p.file,'file');
+ for(const[f,k]of[['tabs','tab'],['daily','daily'],['sens','sens'],['props','prop'],['old','old']])p[f+'K']=p[f].map(a=>reg(a,k));
+ p.keys=[...p.gk,...(p.fk?[p.fk]:[]),...p.tabsK,...p.dailyK,...p.sensK,...p.propsK,...p.oldK];p.own=p.keys.filter(k=>!ACT[k].shared)});
+
+let S={role:5,mode:'read',page:'clients',q:'',cmp:2,adv:false};
+let cur={...ROLES[5].grants},hist=[],stash={},wanted={};
+const saved=()=>ROLES[S.role].grants;
+const gateOf=p=>p.gk.find(k=>cur[k]);
+const pscope=p=>cur[gateOf(p)]||wanted[p.id]||ACT[p.gk[0]].sc.find(s=>s==='BRANCH')||ACT[p.gk[0]].sc[0];
+const fit=(k,s)=>{const a=ACT[k].sc;return a.includes(s)?s:a.find(x=>RANK[x]>RANK[s])||a[a.length-1]};
+const wider=(k,s)=>RANK[fit(k,s)]>RANK[s];
+const same=(a,b)=>{const x=Object.keys(a),y=Object.keys(b);return x.length===y.length&&x.every(k=>a[k]===b[k])};
+const join=a=>a.length<2?a.join(''):a.slice(0,-1).join('، ')+' و'+a[a.length-1];
+function num(n,one,two,few,many){return n===1?one:n===2?two:n<=10?`${n} ${few}`:`${n} ${many}`}
+const nUsers=n=>n===0?'لا مستخدمين عليه حالياً':num(n,'مستخدم واحد','مستخدمان','مستخدمين','مستخدماً');
+const nChg=n=>num(n,'تغيير واحد','تغييران','تغييرات','تغييراً');
+const nAct=n=>n?num(n,'إجراء واحد','إجراءان','إجراءات','إجراءً'):'عرض فقط';
+
+function change(fn){const before={...cur};fn();if(same(before,cur))return render();hist.push(before);render()}
+function grant(k,s){if(ACT[k].req&&!cur[ACT[k].req])grant(ACT[k].req,s);if(!cur[k])cur[k]=fit(k,ACT[k].kind==='prop'&&s==='ASSIGNED'?'BRANCH':s);(NEED[k]||[]).forEach(t=>cur[t]??=s)}
+function drop(k){delete cur[k];Object.values(ACT).forEach(a=>{if(a.req===k&&cur[a.key])drop(a.key)})}
+function toggle(k,p){change(()=>cur[k]?drop(k):grant(k,pscope(p)))}
+function gateToggle(p){change(()=>{if(gateOf(p)){stash[p.id]=Object.fromEntries(p.own.filter(k=>cur[k]).map(k=>[k,cur[k]]));p.own.forEach(k=>delete cur[k]);toast(`أُغلقت «${p.label}» وأُزيلت صلاحياتها. إعادة فتحها تسترجعها.`)}
+ else{const s=pscope(p);if(stash[p.id]){for(const k in stash[p.id])cur[k]??=stash[p.id][k]}else{grant(p.gk[0],s);if(p.fk)grant(p.fk,s)}}})}
+function setScope(p,s){change(()=>{const o=pscope(p);wanted[p.id]=s;p.own.forEach(k=>{if(!cur[k])return;if(p.gk.includes(k)||cur[k]===o||cur[k]===fit(k,o))cur[k]=fit(k,s)})})}
+function presetKeys(p,n){const s=pscope(p),ok=k=>!wider(k,s)||ACT[k].fresh;
+ const base=[gateOf(p)||p.gk[0],...(p.fk?[p.fk]:[]),...p.tabsK.filter(ok)];
+ return n==='view'?base:n==='daily'?[...base,...p.dailyK.filter(ok)]:[...base,...p.dailyK.filter(ok),...p.sensK.filter(ok)]}
+function skipped(p,n){const s=pscope(p),l=[...p.tabsK,...(n==='view'?[]:p.dailyK),...(n==='full'?p.sensK:[])];return l.filter(k=>wider(k,s)&&!ACT[k].fresh)}
+function preset(p,n){const s=pscope(p);change(()=>{const w=presetKeys(p,n);[...p.tabsK,...p.dailyK,...p.sensK].forEach(k=>{if(!w.includes(k)&&!ACT[k].shared)delete cur[k]});w.forEach(k=>grant(k,s))});
+ const x=skipped(p,n).length;toast(x?`تمّت التعبئة. ${num(x,'خيار واحد لم يُحدَّد','خياران لم يُحدَّدا','خيارات لم تُحدَّد','خياراً لم تُحدَّد')} لأن المتاح منها أوسع من نطاق «${SC[s]}».`:'تمّت التعبئة. راجع الخيارات وعدّل ما تريد.')}
+function activePreset(p){const have=[...p.tabsK,...p.dailyK,...p.sensK].filter(k=>cur[k]&&!ACT[k].shared);
+ return ['view','daily','full'].find(n=>{const w=presetKeys(p,n).filter(k=>['tab','daily','sens'].includes(ACT[k].kind));const own=w.filter(k=>!ACT[k].shared);return own.length===have.length&&w.every(k=>cur[k])})}
+
+function actRow(k,p){const a=ACT[k],on=!!cur[k],s=pscope(p),f=fit(k,s);
+ const locked=!on&&a.kind==='tab'&&p.fk&&!cur[p.fk];
+ let sub='';if(a.shared)sub='مشترك: ينطبق على كل صفحات المهام';else if(!on&&f!==s)sub=a.fresh?`في ${SC[f]}`:`يعمل على مستوى «${SC[f]}» فقط`;
+ let m='';if(a.kind==='prop');else if(on&&RANK[cur[k]]>RANK[s]&&!(a.fresh&&cur[k]===f))m=`<div class="match">نطاقه «${SC[cur[k]]}»، أوسع من الصفحة ${a.sc.includes(s)?`<button class="lnk" data-do="match" data-k="${k}">اجعله «${SC[s]}»</button>`:''}</div>`;
+ else if(on&&RANK[cur[k]]<RANK[s])m=`<div class="match">نطاقه «${SC[cur[k]]}»، أضيق من الصفحة <button class="lnk" data-do="match" data-k="${k}">اجعله «${SC[f]}»</button></div>`;
+ return `<div class="cell"><button class="a ${a.kind==='sens'?'s':''}" role="checkbox" aria-checked="${on}" data-do="act" data-k="${k}" ${locked?'disabled':''}><span class="box">${ic('check')}</span><span class="n">${esc(a.label)}${sub?`<small>${sub}</small>`:''}</span></button>${m}</div>`}
+const block=(t,d,keys,p,c='')=>keys.length?`<section class="block ${c}"><div class="t"><h3>${t}</h3>${d?`<span class="d">${d}</span>`:''}</div><div class="acts">${keys.map(k=>actRow(k,p)).join('')}</div></section>`:'';
+
+function menu(){let h=`<nav class="menu" aria-label="صفحات القسم"><h2>القائمة كما يراها صاحب الدور</h2><p class="hint">الصفحات الباهتة لا تظهر له.</p>`;
+ h+=`<input class="search" id="q" type="search" placeholder="ابحث: حذف، كشف حساب…" aria-label="ابحث عن صلاحية" value="${esc(S.q)}"><div id="ml">${menuList()}</div>`;
+ return h+`<div class="other">أقسام أخرى خارج هذا النموذج: الخدمة الميدانية، الهدايا، الأجهزة والمخزون، الموارد البشرية، التقارير، الإدارة والإعدادات.</div></nav>`}
+function menuList(){const q=S.q.trim();
+ if(q){const n=s=>s.replace(/[ًٌٍَُِّْ]/g,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ال/g,'');const r=[];P.forEach(p=>p.keys.forEach(k=>{const l=p.gk.includes(k)?p.label:ACT[k].label;if(n(l).includes(n(q))||n(p.label).includes(n(q)))r.push([p,k,l])}));
+  return r.length?r.slice(0,14).map(([p,k,l])=>`<button class="mi ${cur[k]?'':'off'}" data-do="page" data-p="${p.id}" data-focus="${k}"><span><b>${esc(l)}</b><small>${p.label}، ${cur[k]?'ممنوحة: '+SC[cur[k]]:'غير ممنوحة'}</small></span></button>`).join(''):`<p class="hint">لا نتائج. جرّب كلمة أخرى.</p>`}
+ return `<div class="sec">المبيعات والزبائن</div>`+P.map(p=>{const o=gateOf(p),n=[...p.dailyK,...p.sensK].filter(k=>cur[k]&&(o||!ACT[k].shared)).length;
+  return `<button class="mi ${o?'':'off'}" data-do="page" data-p="${p.id}" ${S.mode==='edit'&&S.page===p.id?'aria-current="true"':''}>${ic(p.icon)}<span><b>${p.label}</b><small>${o?`${SC[cur[o]]}، ${nAct(n)}`:n?`مغلقة، و${nAct(n)} خارجها`:'مغلقة'}</small></span></button>`}).join('')}
+
+function editor(){const p=PAGE[S.page],o=gateOf(p),s=pscope(p);
+ let h=`<article class="card"><div class="page-h"><div class="grow"><h2>${p.label}</h2>${p.extra?`<p class="d" style="color:var(--soft)">${p.extra}</p>`:''}</div><label class="swl"><span>${o?'يفتح هذه الصفحة':'لا يفتح هذه الصفحة'}</span><button class="sw" role="switch" aria-checked="${!!o}" aria-label="يفتح صفحة ${p.label}" data-do="gate"></button></label></div>`;
+ if(!o){const left=p.own.filter(k=>cur[k]);
+  h+=`<section class="block">${left.length?`<p class="note">الصفحة مغلقة، لكن الدور يحمل صلاحيات منها قد تعمل من شاشات أخرى. أزل ما لا يحتاجه، أو افتح الصفحة.</p><div class="acts" style="margin-top:10px">${left.map(k=>actRow(k,p)).join('')}</div>`:`<p style="color:var(--mid)">لا تظهر هذه الصفحة في قائمته. افتحها لتحدّد ماذا يرى وماذا يفعل فيها.</p>`}</section></article>`;return h}
+ if(p.gk.length>1)h+=`<section class="block"><div class="t"><h3>${p.gateQ}</h3></div><div class="seg" role="radiogroup" aria-label="${p.gateQ}">${p.gk.map(k=>`<button role="radio" aria-checked="${o===k}" data-do="variant" data-k="${k}">${ACT[k].label}</button>`).join('')}</div></section>`;
+ const acc=ACT[o].sc;
+ h+=`<section class="block"><div class="t"><h3>${p.q}</h3></div>${acc.length>1?`<div class="seg" role="radiogroup" aria-label="${p.q}">${acc.map(x=>`<button role="radio" aria-checked="${s===x}" data-do="scope" data-s="${x}">${p.see[x]}</button>`).join('')}</div>`:`<p style="color:var(--mid)">${p.see[acc[0]]}. هذه الصفحة لا تقبل نطاقاً أضيق.</p>`}</section>`;
+ const ap=activePreset(p),pr=[['view','عرض فقط'],['daily','عمل يومي'],...(p.sensK.length?[['full','كامل']]:[])];
+ h+=`<section class="block"><div class="t" style="margin:0"><h3>تعبئة سريعة</h3><div class="seg" role="radiogroup" aria-label="تعبئة سريعة">${pr.map(([n,l])=>`<button aria-checked="${ap===n}" role="radio" data-do="preset" data-n="${n}">${l}</button>`).join('')}</div><span class="d">${ap?'':'اختيارك الحالي مخصّص. '}تحدّد الخيارات أدناه، وتستطيع تعديلها.</span></div></section>`;
+ h+=block('ماذا يفعل؟','',p.dailyK,p);
+ h+=block('إجراءات حسّاسة','امنحها لمن يحتاجها فقط',p.sensK,p,'sens');
+ if(p.tabsK.length||p.fk)h+=`<section class="block"><div class="t"><h3>${p.tabsT}</h3>${p.tabsK.length>3?`<button class="lnk" data-do="tabs">${p.tabsK.every(k=>cur[k]||wider(k,s))?'إلغاء الكل':'تحديد الكل'}</button>`:''}</div><div class="acts">${p.fk?actRow(p.fk,p):''}${p.tabsK.map(k=>actRow(k,p)).join('')}</div></section>`;
+ h+=block('كيف يظهر لزملائه؟','عن صاحب الدور نفسه، لا عمّا يفعله',p.propsK,p);
+ const tk=[...new Set(p.keys.filter(k=>cur[k]).flatMap(k=>NEED[k]||[]))];
+ h+=`<section class="block"><details ${S.adv?'open':''}><summary>تفاصيل متقدمة</summary>${tk.length?`<p style="margin-top:10px;color:var(--mid)">تُمنح تلقائياً مع اختياراتك: ${tk.map(t=>TECH[t]).join('، ')}.</p>`:''}${p.oldK.length?`<div class="acts">${p.oldK.map(k=>actRow(k,p)).join('')}</div>`:''}<table class="keys"><tbody>${[...p.keys.filter(k=>cur[k]),...tk.filter(t=>cur[t])].map(k=>`<tr><td>${ACT[k]?ACT[k].label:TECH[k]}</td><td><code>${k}</code></td><td>${SC[cur[k]]}</td></tr>`).join('')}</tbody></table></details></section>`;
+ return h+'</article>'}
+
+function reader(){const open=P.filter(gateOf),shut=P.filter(p=>!gateOf(p));
+ let h='<div class="sums">';
+ if(!open.length)h+=`<div class="card closed">لا يفتح هذا الدور أي صفحة في القسم.</div>`;
+ h+=open.map(p=>{const s=pscope(p),L=k=>ACT[k].label,d=p.dailyK.filter(k=>cur[k]).map(L),x=p.sensK.filter(k=>cur[k]).map(L),no=p.sensK.filter(k=>!cur[k]).map(L),t=p.tabsK.filter(k=>cur[k]).map(L),nt=p.tabsK.filter(k=>!cur[k]).map(L);
+  const w=p.own.filter(k=>cur[k]&&RANK[cur[k]]>RANK[s]&&!(ACT[k].fresh&&cur[k]===fit(k,s))&&['tab','daily','sens','file'].includes(ACT[k].kind));
+  return `<article class="card sum"><div class="nm">${ic(p.icon)}${p.label}</div><div><p>يرى <b>${p.see[s]}</b>${p.gk.length>1?` (${ACT[gateOf(p)].label})`:''}${d.length?`، ${d.map(v=>'و'+v).join('، ')}`:'، دون أي إجراء يومي'}.</p>${x.length?`<p class="hot">حسّاس: ${join(x)}.</p>`:''}${t.length?`<p>يطّلع على: ${join(t)}.</p>`:''}${no.length||nt.length?`<p class="no">غير متاح له: ${[...no,...nt].slice(0,6).join('، ')}${no.length+nt.length>6?`، و${no.length+nt.length-6} غيرها`:''}.</p>`:''}${w.length?`<p style="color:var(--am)">نطاق أوسع من الصفحة: ${join(w.map(L))}.</p>`:''}</div><button class="btn" data-do="page" data-p="${p.id}" aria-label="تعديل ${p.label}">تعديل</button></article>`}).join('');
+ if(shut.length)h+=`<div class="card closed"><b>لا يفتح:</b> ${shut.map(p=>`<button class="lnk" data-do="page" data-p="${p.id}">${p.label}</button>`).join('، ')}</div>`;
+ return h+'</div>'}
+
+function compare(){const A=cur,B=ROLES[S.cmp].grants;let rows='',n=0;const seen=new Set();
+ P.forEach(p=>{const d=p.keys.filter(k=>!seen.has(k)&&A[k]!==B[k]);d.forEach(k=>seen.add(k));if(!d.length)return;n+=d.length;const c=v=>v?SC[v]:'<span class="n">لا</span>';
+  rows+=`<tr class="grp"><td colspan="3">${p.label}</td></tr>`+d.map(k=>`<tr><td>${ACT[k].kind==='gate'&&p.gk.length===1?'يفتح الصفحة':ACT[k].label}</td><td>${c(A[k])}</td><td>${c(B[k])}</td></tr>`).join('')});
+ return `<div class="card"><div class="page-h"><div class="grow"><h2>مقارنة دورين</h2><p style="color:var(--mid)">${n?`الفروق فقط: ${num(n,'فرق واحد','فرقان','فروق','فرقاً')} في هذا القسم`:'لا فروق في هذا القسم'}</p></div><label>قارن مع <select id="cmp">${Object.entries(ROLES).filter(([i])=>i!=S.role).map(([i,r])=>`<option value="${i}" ${i==S.cmp?'selected':''}>${r.name}</option>`).join('')}</select></label></div>${n?`<div class="scroll"><table class="cmp"><thead><tr><th>الصلاحية</th><th>${ROLES[S.role].name}</th><th>${ROLES[S.cmp].name}</th></tr></thead><tbody>${rows}</tbody></table></div>`:''}</div>`}
+
+function diff(){const o=saved(),add=[],rem=[],sco=[],auto=[];new Set([...Object.keys(o),...Object.keys(cur)]).forEach(k=>{if(o[k]===cur[k])return;if(TECH[k])return auto.push(k);(!o[k]?add:!cur[k]?rem:sco).push(k)});return{add,rem,sco,auto,n:add.length+rem.length+sco.length}}
+const nameOf=k=>ACT[k].kind==='gate'?(ACT[k].page.gk.length>1?`قوائم الاتصال: ${ACT[k].label}`:`يفتح ${ACT[k].label}`):ACT[k].label;
+function review(){const d=diff(),r=ROLES[S.role],hot=d.add.concat(d.sco.filter(k=>RANK[cur[k]]>RANK[saved()[k]])).filter(k=>ACT[k].kind==='sens'),o=saved();
+ const pg=k=>ACT[k].shared?'كل صفحات المهام':ACT[k].page.label;
+ const G=(t,l,f)=>l.length?`<div class="g"><h3>${t}</h3>${l.map(k=>`<div class="li"><span>${nameOf(k)}${f(k)}</span><span class="pg">${pg(k)}</span></div>`).join('')}</div>`:'';
+ const norm=d.add.filter(k=>ACT[k].kind!=='sens'),sa=d.add.filter(k=>ACT[k].kind==='sens');
+ openDlg(`<div class="dh"><h2 id="dt">مراجعة قبل الحفظ</h2></div><div class="db"><p class="imp">${r.users?`يؤثر على ${nUsers(r.users)} بدور «${r.name}».`:`لا مستخدمين على «${r.name}» حالياً، فلن يتأثر أحد الآن.`}</p>
+ ${G('<span style="color:var(--red)">أُضيف: حسّاس</span>',sa,k=>` (${SC[cur[k]]})`)}${G('<span style="color:var(--gr)">أُضيف</span>',norm,k=>` (${SC[cur[k]]})`)}${G('أُزيل',d.rem,()=>'')}${G('تغيّر نطاقه',d.sco,k=>`: من «${SC[o[k]]}» إلى «${SC[cur[k]]}»`)}
+ ${d.auto.length?`<div class="g"><h3>أُضيف تلقائياً ليعمل ما سبق</h3><div class="li">${d.auto.map(k=>TECH[k]).join('، ')}</div></div>`:''}
+ ${hot.length?`<label class="chk"><input type="checkbox" id="ok"><span>أؤكد منح ${num(hot.length,'إجراء حسّاس واحد','إجراءين حسّاسين','إجراءات حسّاسة','إجراءً حسّاساً')} لهذا الدور.</span></label>`:''}</div>
+ <div class="df"><button class="btn main" data-do="save" id="sv" ${hot.length?'disabled':''}>حفظ التغييرات</button><button class="btn" data-do="close">متابعة التعديل</button></div>`)}
+function openDlg(h){const d=document.getElementById('dlg');d.innerHTML=h;d.showModal()}
+const closeDlg=()=>document.getElementById('dlg').close();
+let tt;function toast(m){const t=document.getElementById('toast');t.innerHTML=`<div class="toast">${m}</div>`;clearTimeout(tt);tt=setTimeout(()=>t.innerHTML='',5000)}
+
+function render(){const act=document.activeElement,sel=act&&act.dataset&&act.dataset.do?['do','k','p','s','n'].filter(x=>act.dataset[x]).map(x=>`[data-${x}="${act.dataset[x]}"]`).join(''):null,isQ=act&&act.id==='q';
+ const r=ROLES[S.role];
+ document.getElementById('app').innerHTML=`<header class="head"><div class="grow"><h1>صلاحيات «${r.name}»</h1><p class="sub">${r.users?`${nUsers(r.users)} على هذا الدور`:nUsers(0)}</p></div>
+ <label>الدور <select id="role">${Object.entries(ROLES).map(([i,x])=>`<option value="${i}" ${i==S.role?'selected':''}>${x.name}</option>`).join('')}</select></label>
+ <div class="seg" role="tablist" aria-label="طريقة العرض">${[['read','الملخّص'],['edit','التعديل'],['cmp','المقارنة']].map(([m,l])=>`<button role="tab" aria-selected="${S.mode===m}" data-do="mode" data-n="${m}">${l}</button>`).join('')}</div></header>
+ ${S.mode==='cmp'?compare():`<div class="cols">${menu()}<main>${S.mode==='edit'?editor():reader()}</main></div>`}`;
+ bar();if(isQ){const q=document.getElementById('q');q&&q.focus()}else if(sel){const e=document.querySelector(sel);e&&e.focus({preventScroll:true})}}
+function bar(){const n=diff().n;document.getElementById('bar').innerHTML=n?`<div class="bar"><div><b class="grow">${nChg(n)} غير محفوظ${n===2?'ين':n>2?'ة':''}</b><button class="btn" data-do="undo" ${hist.length?'':'disabled'}>تراجع خطوة</button><button class="btn" data-do="reset">إلغاء التغييرات</button><button class="btn main" data-do="review">مراجعة وحفظ</button></div></div>`:''}
+function switchRole(i){S.role=+i;cur={...saved()};hist=[];stash={};wanted={};if(S.cmp==S.role)S.cmp=+Object.keys(ROLES).find(x=>x!=S.role);render()}
+
+document.addEventListener('click',e=>{const b=e.target.closest('[data-do]');if(!b||b.disabled)return;const D=b.dataset,p=PAGE[S.page];
+ ({mode(){S.mode=D.n;render()},
+ page(){S.page=D.p;S.mode='edit';S.q='';if(D.focus&&ACT[D.focus].kind==='old')S.adv=true;render();scrollTo({top:0});const f=D.focus&&document.querySelector(`main [data-k="${D.focus}"]`);if(f){f.scrollIntoView({block:'center'});f.focus()}},
+ gate(){gateToggle(p)},variant(){change(()=>{const s=pscope(p);p.gk.forEach(k=>delete cur[k]);cur[D.k]=s})},scope(){setScope(p,D.s)},
+ act(){toggle(D.k,p)},match(){change(()=>cur[D.k]=fit(D.k,pscope(p)))},
+ tabs(){change(()=>{const s=pscope(p),l=p.tabsK.filter(k=>!wider(k,s));if(l.every(k=>cur[k]))p.tabsK.forEach(drop);else l.forEach(k=>grant(k,s))})},
+ preset(){if(D.n!=='full')return preset(p,D.n);const x=presetKeys(p,'full').filter(k=>ACT[k].kind==='sens');if(!x.length)return preset(p,'full');
+  openDlg(`<div class="dh"><h2 id="dt">«كامل» يشمل إجراءات حسّاسة</h2></div><div class="db"><p>سيستطيع صاحب الدور أن:</p>${x.map(k=>`<div class="li">${ACT[k].label}</div>`).join('')}</div><div class="df"><button class="btn main" data-do="full">منحها كلها</button><button class="btn" data-do="nofull">عمل يومي فقط</button><button class="btn" data-do="close">إلغاء</button></div>`)},
+ full(){closeDlg();preset(p,'full')},nofull(){closeDlg();preset(p,'daily')},
+ undo(){cur=hist.pop();render()},reset(){hist.push({...cur});cur={...saved()};stash={};render();toast('أُلغيت كل التغييرات.')},
+ review,close:closeDlg,save(){ROLES[S.role].grants={...cur};hist=[];stash={};closeDlg();S.mode='read';render();toast('حُفظت داخل النموذج فقط. لم يتغيّر شيء في النظام.')}
+ })[D.do]()});
+document.addEventListener('input',e=>{if(e.target.id==='q'){S.q=e.target.value;document.getElementById('ml').innerHTML=menuList()}
+ if(e.target.id==='ok')document.getElementById('sv').disabled=!e.target.checked});
+document.addEventListener('change',e=>{if(e.target.id==='cmp'){S.cmp=+e.target.value;render()}
+ if(e.target.id==='role'){const v=e.target.value;if(diff().n){e.target.value=S.role;openDlg(`<div class="dh"><h2 id="dt">لديك تغييرات غير محفوظة</h2></div><div class="db"><p>الانتقال إلى «${ROLES[v].name}» يلغي ${nChg(diff().n)} على «${ROLES[S.role].name}».</p></div><div class="df"><button class="btn main" data-do="close">البقاء هنا</button><button class="btn" id="go">إلغاؤها والانتقال</button></div>`);document.getElementById('go').onclick=()=>{closeDlg();switchRole(v)}}else switchRole(v)}});
+document.addEventListener('toggle',e=>{if(e.target.matches&&e.target.matches('main details'))S.adv=e.target.open},true);
+render();
+</script>
+</body>
+</html>

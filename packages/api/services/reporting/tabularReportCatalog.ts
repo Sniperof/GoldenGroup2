@@ -1,7 +1,7 @@
 import type { AuthContext } from '@golden-crm/shared';
 import { resolveListAccessScope } from '../authorizationService.js';
 
-export type ReportColumnType = 'text' | 'integer' | 'decimal' | 'date' | 'datetime' | 'link';
+export type ReportColumnType = 'text' | 'integer' | 'decimal' | 'percent' | 'date' | 'datetime' | 'link';
 
 export interface TabularReportColumn {
   key: string;
@@ -9,6 +9,7 @@ export interface TabularReportColumn {
   type: ReportColumnType;
   width: number;
   sortable?: boolean;
+  headerGroup?: string;
 }
 
 export interface TabularReportDefinition {

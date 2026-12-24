@@ -4,6 +4,7 @@ import { FileText, Zap, Wrench } from '../../components/ui/icons';
 import TaskDetailLayout from '../../components/tasks/TaskDetailLayout';
 import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/types';
 import EmergencyDetailsTab, { MaintenanceIndicator } from '../../taskTypes/emergency_maintenance/EmergencyDetailsTab';
+import TaskFaultsSection from '../../taskTypes/emergency_maintenance/TaskFaultsSection';
 import MaintenanceReceiptModal from '../../components/emergency/MaintenanceReceiptModal';
 import Button from '../../components/ui/Button';
 
@@ -35,7 +36,8 @@ export default function EmergencyTaskDetail() {
       },
     ],
     indicator: (data: TaskDetailData) => <MaintenanceIndicator task={data.task} />,
-    headerActions: (data: TaskDetailData) => hasResultFor(data) && (
+    resultSections: (data: TaskDetailData) => <TaskFaultsSection task={data.task} />,
+    headerActions: (data: TaskDetailData) => hasResultFor(data) && !data.task.hasPostActivationResult && !data.task.hasIssuedReceipts && (
       <Button
         variant="secondary"
         size="sm"

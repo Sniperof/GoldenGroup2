@@ -1,3 +1,4 @@
+import ContextClientCard from '../components/ContextClientCard';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -8,14 +9,16 @@ import {
 } from '../components/ui/icons';
 import { toCallInstant } from '../lib/callDateTime';
 import { api } from '../lib/api';
+import { teamDisplayName } from '../lib/planningLabels';
+import { publicErrorText, readErrorMessage, writeErrorMessage } from '../lib/uiErrors';
 import { getOpenTaskDetailPath } from '../lib/taskRoutes';
 import { legacyVisitOutcomeLabel } from '../lib/taskDecisionLabels';
 import IconButton from '../components/ui/IconButton';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
-import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf } from '@golden-crm/shared';
+import { OPEN_TASK_TYPE_LABELS, OPEN_TASK_REASON_LABELS, isHiddenOperationalTaskType, taskRequiresInstalledDevice, labelOf, contactTargetStatusLabel } from '@golden-crm/shared';
 import type { OpenTask, OpenTaskType, OpenTaskReason } from '@golden-crm/shared';
 import { useTelemarketingStore } from '../hooks/useTelemarketingStore';
-import TeamAgendaPanel, { getAppointmentDisplayKey } from '../components/telemarketing/TeamAgendaPanel';
+import { getAppointmentDisplayKey } from '../components/telemarketing/TeamAgendaPanel';
 import { buildStationFilterOptions } from '../components/telemarketing/stationFilterOptions';
 import AppointmentsWorkspacePanel from '../components/telemarketing/AppointmentsWorkspacePanel';
 import OutcomeRecorderModal, { SaveExtras } from '../components/telemarketing/OutcomeRecorderModal';
@@ -30,7 +33,9 @@ import { DevicesTab } from './clientProfile/DevicesTab';
 import { PurchaseHistoryTab } from './clientProfile/PurchaseHistoryTab';
 import { AccountStatementTab } from './clientProfile/AccountStatementTab';
 import GiftsTab from './clientProfile/GiftsTab';
-import { VisitsTab } from './ClientProfile';
+import { ProfileTabsBar, PROFILE_TABS } from './ClientProfile';
+import LifecycleTab from './clientProfile/LifecycleTab';
+import { ContactReadContext } from '../lib/contactRead';
 import ClientModal from '../components/ClientModal';
 import Select from '../components/ui/Select';
 import Button from '../components/ui/Button';
@@ -38,7 +43,7 @@ import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
 import DataTable from '../components/ui/DataTable';
 import DatePicker from '../components/ui/DatePicker';
-import type { Contract, Visit, TaskListItem, Appointment, CustomerOwnership, ContactEntry, Client, Candidate } from '../lib/types';
+import type { Contract, Visit, TaskListItem, Appointment, ContactEntry, Client, Candidate } from '../lib/types';
 import type { TelemarketingOutcomeCode, GeoUnit } from '@golden-crm/shared';
 import { OUTCOME_MAP, getOutcomeMeta, normaliseOutcomeCode } from '@golden-crm/shared';
 import { buildGeoHierarchyLabel } from '../utils/addressUtils';
@@ -55,6 +60,8 @@ const formatDateKey = (date: Date) => {
     return `${y}-${m}-${d}`;
 };
 const parseDateKey = (value: string) => { const [y, m, d] = value.split('-').map(Number); return new Date(y, m - 1, d); };
+const EMPTY_TEAMS: Array<{ key: string; label: string }> = [];
+const NO_CROSS_TEAM_TARGETS: Record<number, CrossTeamTarget[]> = {};
 const getToday = () => formatDateKey(new Date());
 const shiftDate = (dateStr: string, days: number) => { const d = parseDateKey(dateStr); d.setDate(d.getDate() + days); return formatDateKey(d); };
 const getPlanningDate = () => shiftDate(getToday(), 1);
@@ -63,7 +70,7 @@ const getPlanningDate = () => shiftDate(getToday(), 1);
 // server rejection (PLANNING_DAY_CLOSED). Word it so the telemarketer refreshes.
 const PLAN_CLOSED_MESSAGE = 'انتهت خطة هذا الفريق لهذا اليوم، فلا يمكن تنفيذ هذا الإجراء. اضغط «تحديث البيانات» لعرض حالتها الحالية.';
 const actionErrorMessage = (err: any, fallback: string): string =>
-    err?.payload?.code === 'PLANNING_DAY_CLOSED' ? PLAN_CLOSED_MESSAGE : (err?.message || fallback);
+    err?.payload?.code === 'PLANNING_DAY_CLOSED' ? PLAN_CLOSED_MESSAGE : writeErrorMessage(err, fallback, 'تعذّر التأكد من حفظ نتيجة التواصل. راجع حالة جهة الاتصال قبل إعادة المحاولة');
 const formatDateArabic = (dateStr: string) => parseDateKey(dateStr).toLocaleDateString('ar-SY', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
 // ─── Customer grouping ────────────────────────────────────────────────────────
@@ -101,6 +108,7 @@ interface CrossTeamTarget {
     id: number;
     customerId: number;
     teamKey: string | null;
+    teamLabel?: string | null;
     date: string;
     status: string;
     visitType: string | null;
@@ -124,6 +132,7 @@ interface CrossTeamTarget {
 }
 
 interface SelectedClientDetailRequest {
+    context: string;
     clientId: number;
     client: Client | null;
     loading: boolean;
@@ -268,20 +277,6 @@ const getPriorityLabel = (priority: string | null | undefined) => {
     return priority;
 };
 
-const OwnershipBadge = ({ ownership }: { ownership?: CustomerOwnership | null }) => {
-    const label = ownership?.ownerLabel || 'الشركة العامة';
-    const isPersonal = (ownership?.ownerType ?? '').startsWith('personal');
-    return (
-        <span className={`text-xs px-1.5 py-0.5 rounded font-bold border ${
-            isPersonal
-                ? 'bg-indigo-50 text-indigo-700 border-indigo-100'
-                : 'bg-slate-50 text-slate-600 border-slate-200'
-        }`}>
-            {label}
-        </span>
-    );
-};
-
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function TelemarketerWorkspace() {
@@ -293,8 +288,9 @@ export default function TelemarketerWorkspace() {
     // details panel). Loaded per list — never the branch's whole client roster,
     // which took over a minute and >100 MB on large branches.
     const [listClients, setListClients] = useState<Client[]>([]);
-    const { taskLists, appointments, callLogs, availableTeams, loadData, addCallLog, addAppointment, addDirectAppointment, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
+    const { taskLists, appointments, callLogs, availableTeams: snapshotTeams, loadedPlanKey, planLoadError, loadData, addCallLog, addAppointment, addDirectAppointment, getTaskList, getAppointmentsForTeamDate } = useTelemarketingStore();
     const canBook = useAuthStore(state => state.hasPermission('telemarketing.appointments.book'));
+    const canEditCalls = useAuthStore(state => state.hasPermission('clients.call_log.edit') || state.hasPermission('telemarketing.calls.create'));
     const authUser = useAuthStore(state => state.user);
     const { items: rejectionReasons } = useSystemList('telemarketing_rejection_reason');
     const [taskTypeOptions, setTaskTypeOptions] = useState<{ taskType: string; arabicLabel: string }[]>([]);
@@ -305,12 +301,13 @@ export default function TelemarketerWorkspace() {
     const [searchParams, setSearchParams] = useSearchParams();
     const workspaceView = searchParams.get('view') === 'appointments' ? 'appointments' : 'contacts';
 
-    const [contracts, setContracts] = useState<Contract[]>([]);
-    const [visits, setVisits] = useState<Visit[]>([]);
     const [geoUnits, setGeoUnits] = useState<GeoUnit[]>([]);
     // React to the external branch switcher (no full reload — §4).
     const branchId = useBranchContextStore(s => s.branchId);
     const [date, setDate] = useState(getPlanningDate());
+    const planKey = JSON.stringify([date, branchId]);
+    const hasPlanSnapshot = loadedPlanKey === planKey;
+    const availableTeams = hasPlanSnapshot ? snapshotTeams : EMPTY_TEAMS;
     // Manual date selection — the calendar icon in the header opens this popover.
     const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
     const dateAnchorRef = useRef<HTMLButtonElement>(null);
@@ -349,7 +346,6 @@ export default function TelemarketerWorkspace() {
         api.geoUnits.list()
             .then(g => { if (active) setGeoUnits(g); })
             .catch(() => { if (active) setGeoUnits([]); });
-        setVisits([]); // reset while a new date/customer set is loading
         return () => { active = false; };
     }, [loadData, date, appointmentDate, branchId]);
 
@@ -426,9 +422,9 @@ export default function TelemarketerWorkspace() {
     }, [availableTeams, selectedTeamKey]);
 
     const activeTaskList = useMemo(() => {
-        if (!selectedTeamKey) return null;
+        if (!hasPlanSnapshot || !selectedTeamKey) return null;
         return getTaskList(selectedTeamKey, date);
-    }, [getTaskList, selectedTeamKey, date, taskLists]);
+    }, [getTaskList, hasPlanSnapshot, selectedTeamKey, date, taskLists]);
 
     // Group task list items by customer — each customer appears exactly once.
     const customerGroups = useMemo((): CustomerGroup[] => {
@@ -464,7 +460,7 @@ export default function TelemarketerWorkspace() {
     useEffect(() => {
         const clientIds = clientIdsKey ? clientIdsKey.split(',').map(Number) : [];
         if (clientIds.length === 0) {
-            setCrossTeamTargetsByClient({});
+            setCrossTeamData(null);
             setCrossTeamLoading(false);
             return;
         }
@@ -480,10 +476,10 @@ export default function TelemarketerWorkspace() {
                 clientIds.forEach(clientId => {
                     next[clientId] = (result.itemsByCustomer?.[String(clientId)] || []) as CrossTeamTarget[];
                 });
-                setCrossTeamTargetsByClient(next);
+                setCrossTeamData({ planKey, targets: next });
             })
             .catch(() => {
-                if (!cancelled) setCrossTeamTargetsByClient({});
+                if (!cancelled) setCrossTeamData(null);
             })
             .finally(() => {
                 if (!cancelled) setCrossTeamLoading(false);
@@ -492,7 +488,7 @@ export default function TelemarketerWorkspace() {
         return () => {
             cancelled = true;
         };
-    }, [clientIdsKey, date, crossTeamReloadKey]);
+    }, [clientIdsKey, date, planKey, crossTeamReloadKey]);
 
     // Client rows for the open list: one contextual request per list, reloaded
     // with «تحديث البيانات». Same access as the per-item client-details call.
@@ -643,7 +639,7 @@ export default function TelemarketerWorkspace() {
         cardData.forEach(d => d.taskTypes.forEach(t => s.add(t)));
         return Array.from(s)
             .filter(t => !isHiddenOperationalTaskType(t))
-            .map(t => ({ value: t, label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[t] || t }));
+            .map(t => ({ value: t, label: labelOf(OPEN_TASK_TYPE_LABELS, t) }));
     }, [cardData]);
 
     const toggleClassification = useCallback((v: string) => setClassificationFilter(prev => prev.includes(v) ? prev.filter(x => x !== v) : [...prev, v]), []);
@@ -669,7 +665,7 @@ export default function TelemarketerWorkspace() {
         if (referrerFilter) chips.push({ key: 'ref', label: `وسيط: ${referrerFilter}`, onRemove: () => setReferrerFilter('') });
         if (stationFilter) chips.push({ key: 'st', label: stationOptions.find(o => o.value === stationFilter)?.label || 'محطة', onRemove: () => setStationFilter('') });
         if (lastOutcomeFilter) chips.push({ key: 'oc', label: getOutcomeMeta(lastOutcomeFilter).label, onRemove: () => setLastOutcomeFilter('') });
-        if (taskTypeFilter) chips.push({ key: 'tt', label: (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskTypeFilter] || taskTypeFilter, onRemove: () => setTaskTypeFilter('') });
+        if (taskTypeFilter) chips.push({ key: 'tt', label: labelOf(OPEN_TASK_TYPE_LABELS, taskTypeFilter), onRemove: () => setTaskTypeFilter('') });
         classificationFilter.forEach(v => chips.push({ key: `cl_${v}`, label: v, onRemove: () => toggleClassification(v) }));
         ratingFilter.forEach(v => chips.push({ key: `rt_${v}`, label: v === 'Committed' ? 'ملتزم' : 'غير ملتزم', onRemove: () => toggleRating(v) }));
         const periodicLabel: Record<string, string> = { outside: 'خارج الالتزام', within: 'ضمن الالتزام', neutral: 'حيادي' };
@@ -756,21 +752,17 @@ export default function TelemarketerWorkspace() {
         }
     }, [filteredGroups, selectedCustomerKey, isMobile, pinnedCustomerKey]);
 
-    const [activeTab, setActiveTab] = useState<'calllog' | 'devices' | 'purchase' | 'gifts' | 'account' | 'openTasks' | 'visits'>('calllog');
-    // Team-agenda ("مواعيد الفريق"): a persistent, collapsible rail on desktop (lg+)
-    // and an on-demand drawer on mobile/tablet — replacing the old dual placement
-    // (giant empty-state block when idle + a buried 8th tab while working).
-    const [agendaRailOpen, setAgendaRailOpen] = useState(true);
-    const [agendaDrawerOpen, setAgendaDrawerOpen] = useState(false);
+    const [requestedTab, setActiveTab] = useState('card');
     // Mobile detail view: the secondary customer info collapses so the working
     // tabs (call log, …) get the screen. Desktop/tablet always show it.
     const [mobileInfoOpen, setMobileInfoOpen] = useState(false);
     const [isOutcomeModalOpen, setIsOutcomeModalOpen] = useState(false);
     const [isAppointmentModalOpen, setIsAppointmentModalOpen] = useState(false);
     const [appointmentMode, setAppointmentMode] = useState<'call_result' | 'direct'>('call_result');
-    const [isClientEditModalOpen, setIsClientEditModalOpen] = useState(false);
+    const [editor, setEditor] = useState<{ key: string; client: Client } | null>(null);
     const [callLogSaveError, setCallLogSaveError] = useState<string | null>(null);
-    const [openTaskDetails, setOpenTaskDetails] = useState<Record<number, OpenTask>>({});
+    type ContactTask = Pick<OpenTask, 'id' | 'taskType' | 'reason' | 'priority'>;
+    const [taskResult, setTaskResult] = useState<{ key: string; rows: ContactTask[]; error?: string } | null>(null);
     const [openTaskDetailsLoading, setOpenTaskDetailsLoading] = useState(false);
     // Manual close modal (also used as step-2 after reject-scheduling)
     const [isManualCloseOpen, setIsManualCloseOpen] = useState(false);
@@ -808,7 +800,8 @@ export default function TelemarketerWorkspace() {
     // Message reply modal — used when updating outcome of a previously sent message
     const [isMessageReplyOpen, setIsMessageReplyOpen] = useState(false);
     const [messageReplyContactId, setMessageReplyContactId] = useState<string>('');
-    const [crossTeamTargetsByClient, setCrossTeamTargetsByClient] = useState<Record<number, CrossTeamTarget[]>>({});
+    const [crossTeamData, setCrossTeamData] = useState<{ planKey: string; targets: Record<number, CrossTeamTarget[]> } | null>(null);
+    const crossTeamTargetsByClient = crossTeamData?.planKey === planKey ? crossTeamData.targets : NO_CROSS_TEAM_TARGETS;
     const [crossTeamLoading, setCrossTeamLoading] = useState(false);
     const [selectedClientDetailRequest, setSelectedClientDetailRequest] = useState<SelectedClientDetailRequest | null>(null);
     const [selectedClientDetailReloadKey, setSelectedClientDetailReloadKey] = useState(0);
@@ -823,7 +816,7 @@ export default function TelemarketerWorkspace() {
     // Pin the customer while any step of an outcome flow is open; release once the
     // last one closes (the list then re-selects as usual).
     const outcomeFlowOpen = isContactPickerOpen || isOutcomeModalOpen || isManualCloseOpen
-        || isServiceTaskOpen || isAppointmentModalOpen || isClientEditModalOpen
+        || isServiceTaskOpen || isAppointmentModalOpen || editor != null
         || isMessageReplyOpen || pendingEmergencyCall != null;
     useEffect(() => {
         setPinnedCustomerKey(prev => (outcomeFlowOpen ? prev ?? selectedCustomerKey : null));
@@ -862,7 +855,7 @@ export default function TelemarketerWorkspace() {
             .catch((error: any) => {
                 if (!cancelled) {
                     setServiceTaskDevices([]);
-                    setServiceTaskDeviceError(error?.message || 'تعذر تحميل أجهزة الزبون');
+                    setServiceTaskDeviceError(readErrorMessage(error, 'تعذّر تحميل أجهزة الزبون. حاول تحديث البيانات.'));
                 }
             })
             .finally(() => { if (!cancelled) setServiceTaskDevicesLoading(false); });
@@ -873,6 +866,32 @@ export default function TelemarketerWorkspace() {
         return clientsById.get(selectedCustomer.entityId) || null;
     }, [selectedCustomer, clientsById]);
 
+    const cardContext = JSON.stringify([activeTaskList?.id, selectedCustomer?.primaryItem.id]);
+    const contact = useMemo(() => selectedCustomer?.entityType === 'client' && activeTaskList
+        ? { contactList: String(activeTaskList.id), contactItem: String(selectedCustomer.primaryItem.id) }
+        : undefined, [selectedCustomer?.entityType, activeTaskList?.id, selectedCustomer?.primaryItem.id]);
+    const [rights, setRights] = useState<{ key: string; tabs: Record<string, boolean> } | null>(null);
+    const allowedTabs = rights?.key === cardContext ? rights.tabs : undefined;
+    useEffect(() => {
+        setActiveTab('card');
+        setEditor(null);
+        setRights(null);
+        if (!contact) return;
+        const controller = new AbortController();
+        api.contactView<Record<string, boolean>>(contact, 'tabs', controller.signal)
+            .then(tabs => { if (!controller.signal.aborted) setRights({ key: cardContext, tabs }); })
+            .catch(() => { if (!controller.signal.aborted) setCallLogSaveError('تعذّر تحميل صلاحيات التبويبات'); });
+        return () => controller.abort();
+    }, [contact, cardContext, selectedClientDetailReloadKey]);
+    async function openClientEditor() {
+        if (!contact || !allowedTabs?.edit) return;
+        try {
+            const client = await api.contactView<Client>(contact, 'edit');
+            setEditor({ key: cardContext, client });
+        } catch {
+            setCallLogSaveError('تعذّر فتح بيانات التعديل');
+        }
+    }
     useEffect(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client' || listedSelectedClient || !activeTaskList) {
             setSelectedClientDetailRequest(null);
@@ -881,18 +900,18 @@ export default function TelemarketerWorkspace() {
 
         const clientId = selectedCustomer.entityId;
         let cancelled = false;
-        setSelectedClientDetailRequest({ clientId, client: null, loading: true, error: null });
+        setSelectedClientDetailRequest({ context: cardContext, clientId, client: null, loading: true, error: null });
 
         api.telemarketing.clientDetails(activeTaskList.id, selectedCustomer.primaryItem.id)
             .then((client: Client) => {
                 if (!cancelled) {
-                    setSelectedClientDetailRequest({ clientId, client, loading: false, error: null });
+                    setSelectedClientDetailRequest({ context: cardContext, clientId, client, loading: false, error: null });
                 }
             })
             .catch(() => {
                 if (!cancelled) {
                     setSelectedClientDetailRequest({
-                        clientId,
+                        context: cardContext, clientId,
                         client: null,
                         loading: false,
                         error: 'تعذر تحميل تفاصيل الزبون. تحقق من الصلاحية أو الاتصال ثم أعد المحاولة.',
@@ -917,65 +936,20 @@ export default function TelemarketerWorkspace() {
             return;
         }
 
-        const fallbackClient = selectedClientDetailRequest?.clientId === id
+        const fallbackClient = selectedClientDetailRequest?.context === cardContext && selectedClientDetailRequest.clientId === id
             ? selectedClientDetailRequest.client
             : null;
         if (!fallbackClient) {
             throw new Error('Client details are not loaded');
         }
 
+        if ('serviceCardOnly' in fallbackClient) throw new Error('بطاقة الخدمة للقراءة فقط');
         const updatedClient = await api.clients.update(id, { ...fallbackClient, ...updates });
         setSelectedClientDetailRequest(current => current?.clientId === id
-            ? { clientId: id, client: updatedClient, loading: false, error: null }
+            ? { ...current, client: updatedClient, loading: false, error: null }
             : current);
-    }, [clientsById, selectedClientDetailRequest]);
+    }, [clientsById, selectedClientDetailRequest, cardContext]);
 
-    // Replaces the legacy bulk `api.visits.list()` load. The new field_visits
-    // endpoint requires a clientId (or date) filter — so we fetch visits per
-    // selected customer and adapt the shape to what the timeline below
-    // expects (Visit interface in @golden-crm/shared).
-    useEffect(() => {
-        if (!selectedCustomer || selectedCustomer.entityType !== 'client') {
-            setVisits([]);
-            return;
-        }
-        let cancelled = false;
-        api.fieldVisits.list({ clientId: selectedCustomer.entityId })
-            .then((rows: any[]) => {
-                if (cancelled) return;
-                const adapted: Visit[] = (rows || []).map((fv: any) => ({
-                    id: String(fv.id),
-                    date: fv.scheduledDate || '',
-                    customerId: Number(fv.clientId) || selectedCustomer.entityId,
-                    employeeId: 0,
-                    employeeName: fv?.team?.teamName || '',
-                    outcome:
-                        fv.status === 'completed' || fv.status === 'closed'
-                            ? 'Completed'
-                            : fv.status === 'cancelled'
-                                ? 'Cancelled'
-                                : 'Pending',
-                    notes: fv.fieldNotes || undefined,
-                }));
-                setVisits(adapted);
-            })
-            .catch(() => { if (!cancelled) setVisits([]); });
-        return () => { cancelled = true; };
-    }, [selectedCustomer]);
-
-    // Contracts of the selected client only, for the timeline (they used to be
-    // loaded for the whole branch on every open). The legacy maintenance
-    // requests are retired (the API answers 410) and no longer shown here.
-    const selectedClientId = selectedCustomer?.entityType === 'client' ? selectedCustomer.entityId : null;
-    useEffect(() => {
-        setContracts([]);
-        if (selectedClientId == null) return;
-        let cancelled = false;
-        api.contracts.list({ customerId: selectedClientId })
-            .then(rows => { if (!cancelled) setContracts(rows); })
-            .catch(() => { if (!cancelled) setContracts([]); });
-        return () => { cancelled = true; };
-    }, [selectedClientId]);
     const selectedAppointment = useMemo(() => selectedCustomer ? getCustomerAppointment(selectedCustomer) : null, [selectedCustomer, getCustomerAppointment]);
     const selectedCrossTeamTargets = useMemo(() => {
         if (!selectedCustomer || selectedCustomer.entityType !== 'client') return [];
@@ -1038,7 +1012,10 @@ export default function TelemarketerWorkspace() {
             await api.telemarketing.claimContactTarget(selectedCustomer.contactTargetId);
             return true;
         } catch (err: any) {
-            setCallLogSaveError(err?.message || 'جهة الاتصال مقفلة حاليا باسم تيلماركتر آخر');
+            const lockedByOther = err?.status === 409 && Object.prototype.hasOwnProperty.call(err?.payload ?? {}, 'ownerName');
+            setCallLogSaveError(lockedByOther
+                ? 'جهة الاتصال قيد المعالجة لدى موظف آخر'
+                : writeErrorMessage(err, 'تعذّر حجز جهة الاتصال.', 'تعذّر التأكد من حجز جهة الاتصال. حدّث البيانات.'));
             await loadData(date, appointmentDate);
             return false;
         }
@@ -1051,17 +1028,17 @@ export default function TelemarketerWorkspace() {
         if (!selectedCustomer) return null;
         if (selectedCustomer.entityType === 'candidate') return candidates.find(c => c.id === selectedCustomer.entityId);
         if (listedSelectedClient) return listedSelectedClient;
-        return selectedClientDetailRequest?.clientId === selectedCustomer.entityId
+        return selectedClientDetailRequest?.context === cardContext && selectedClientDetailRequest.clientId === selectedCustomer.entityId
             ? selectedClientDetailRequest.client
             : null;
-    }, [selectedCustomer, candidates, listedSelectedClient, selectedClientDetailRequest]);
+    }, [selectedCustomer, candidates, listedSelectedClient, selectedClientDetailRequest, cardContext]);
 
     const entityDetailsLoading = !!selectedCustomer &&
         selectedCustomer.entityType === 'client' &&
         !listedSelectedClient &&
-        (selectedClientDetailRequest?.clientId !== selectedCustomer.entityId || selectedClientDetailRequest.loading);
+        (selectedClientDetailRequest?.context !== cardContext || selectedClientDetailRequest.clientId !== selectedCustomer.entityId || selectedClientDetailRequest.loading);
     const entityDetailsError = selectedCustomer?.entityType === 'client' &&
-        selectedClientDetailRequest?.clientId === selectedCustomer.entityId
+        selectedClientDetailRequest?.context === cardContext && selectedClientDetailRequest.clientId === selectedCustomer.entityId
         ? selectedClientDetailRequest.error
         : null;
 
@@ -1104,7 +1081,9 @@ export default function TelemarketerWorkspace() {
             occupation: details.occupation || '',
             spouseOccupation: details.spouseOccupation || '',
             notes: details.notes || '',
-            sourceChannel: rawSource ? labelOf(SOURCE_CHANNEL_LABELS, rawSource) : '',
+            sourceChannel: rawSource ? Object.prototype.hasOwnProperty.call(SOURCE_CHANNEL_LABELS, rawSource)
+                ? SOURCE_CHANNEL_LABELS[rawSource]
+                : publicErrorText(rawSource) ?? 'مصدر غير محدد' : '',
             referrerName,
             referrersCount,
             rating: rawRating ? labelOf(RATING_LABELS, rawRating) : '',
@@ -1113,43 +1092,25 @@ export default function TelemarketerWorkspace() {
             gpsCoordinates: details.gpsCoordinates || null,
         };
     }, [entityDetails, selectedCustomer]);
-
+    const tabs = [
+        { id: 'card', label: 'بطاقة الزبون', icon: User },
+        ...PROFILE_TABS.filter(tab => ['calllog', 'devices', 'purchase_history', 'gifts', 'account_statement'].includes(tab.id))
+            .map(tab => ({ ...tab, id: tab.id === 'purchase_history' ? 'purchase' : tab.id === 'account_statement' ? 'account' : tab.id })),
+        { id: 'openTasks', label: 'المهام المفتوحة', icon: Layers },
+        ...PROFILE_TABS.filter(tab => tab.id === 'lifecycle'),
+    ].filter(tab => tab.id === 'card' || allowedTabs?.[tab.id]);
+    const activeTab = !contact ? 'calllog' : tabs.some(tab => tab.id === requestedTab) ? requestedTab : 'card';
     useEffect(() => {
-        if (!selectedCustomer) {
-            setOpenTaskDetails({});
-            setOpenTaskDetailsLoading(false);
-            return;
-        }
-
-        const openTaskIds = Array.from(new Set(selectedCustomer.openTasks.map(task => task.openTaskId).filter((id): id is number => typeof id === 'number')));
-        if (openTaskIds.length === 0) {
-            setOpenTaskDetails({});
-            setOpenTaskDetailsLoading(false);
-            return;
-        }
-
-        let cancelled = false;
+        setTaskResult(null);
+        if (!contact || activeTab !== 'openTasks') return;
+        const controller = new AbortController();
         setOpenTaskDetailsLoading(true);
-        Promise.all(openTaskIds.map(id => api.openTasks.get(id)))
-            .then(rows => {
-                if (cancelled) return;
-                const details: Record<number, OpenTask> = {};
-                rows.forEach(row => {
-                    details[row.id] = row;
-                });
-                setOpenTaskDetails(details);
-            })
-            .catch(() => {
-                if (!cancelled) setOpenTaskDetails({});
-            })
-            .finally(() => {
-                if (!cancelled) setOpenTaskDetailsLoading(false);
-            });
-
-        return () => {
-            cancelled = true;
-        };
-    }, [selectedCustomer]);
+        api.contactView<ContactTask[]>(contact, 'tasks', controller.signal)
+            .then(rows => { if (!controller.signal.aborted) setTaskResult({ key: cardContext, rows }); })
+            .catch(() => { if (!controller.signal.aborted) setTaskResult({ key: cardContext, rows: [], error: 'تعذّر تحميل المهام' }); })
+            .finally(() => { if (!controller.signal.aborted) setOpenTaskDetailsLoading(false); });
+        return () => controller.abort();
+    }, [activeTab, contact, cardContext]);
 
     // ── Call outcome handler ──────────────────────────────────────────────────
 
@@ -1328,7 +1289,7 @@ export default function TelemarketerWorkspace() {
             setServiceTaskDeviceError('');
             setIsServiceTaskOpen(true);
         } else if (outcome === 'address_updated' || outcome === 'new_number') {
-            setIsClientEditModalOpen(true);
+                void openClientEditor();
         } else if (newStatus !== 'pending') {
             setTimeout(() => {
                 const pendingGroups = filteredGroups.filter(cg => cg.status === 'pending' && cg.key !== selectedCustomer.key);
@@ -1453,123 +1414,12 @@ export default function TelemarketerWorkspace() {
         }
     };
 
-    // ── Journey events ────────────────────────────────────────────────────────
-
-    const entityCallLogs = useMemo(() => {
-        if (!selectedCustomer) return [];
-        return callLogs.filter(log => log.entityId === selectedCustomer.entityId && log.entityType === selectedCustomer.entityType)
-            .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    }, [selectedCustomer, callLogs]);
-
-    const journeyEvents = useMemo(() => {
-        if (!selectedCustomer) return [];
-        const events: any[] = [];
-
-        if (selectedCustomer.entityType === 'candidate') {
-            const cand = candidates.find(c => c.id === selectedCustomer.entityId);
-            if (cand) {
-                events.push({ id: 'cand_' + cand.id, date: cand.createdAt, type: 'suggestion', icon: ThumbsUp, color: 'text-amber-600', bg: 'bg-amber-100',
-                    content: <><p className="text-sm font-bold text-slate-800">تم اقتراح الزبون من قبل الوسيط <span className="text-amber-700">"{cand.referralNameSnapshot || 'غير محدد'}"</span></p><p className="text-xs text-slate-600 mt-1">المصدر: {cand.referralOriginChannel}</p></> });
-            }
-        }
-
-        if (selectedCustomer.entityType === 'client') {
-            const client = entityDetails as Client | null;
-            if (client) {
-                events.push({ id: 'client_' + client.id, date: client.createdAt, type: 'suggestion', icon: User, color: 'text-amber-600', bg: 'bg-amber-100',
-                    content: <><p className="text-sm font-bold text-slate-800">تم تسجيل الزبون في النظام</p>{client.referrerName && <p className="text-xs text-slate-600 mt-1">الوسيط: {client.referrerName}</p>}</> });
-            }
-
-            contracts.filter(c => c.customerId === selectedCustomer.entityId).forEach(c => {
-                events.push({ id: 'contract_' + c.id, date: c.contractDate || c.createdAt, type: 'contract', icon: FileText, color: 'text-emerald-600', bg: 'bg-emerald-100',
-                    content: <><p className="text-sm font-bold text-slate-800">تم شراء جهاز <span className="text-emerald-700">"{c.deviceModelName}"</span> بعقد #{c.contractNumber}</p><p className="text-xs text-slate-600 mt-1">القيمة: {c.finalPrice.toLocaleString()} ل.س | {c.paymentType === 'cash' ? 'نقدي' : 'أقساط'}</p></> });
-            });
-        }
-
-        visits.filter(v => v.customerId === selectedCustomer.entityId).forEach(v => {
-            events.push({ id: 'visit_' + v.id, date: v.date, type: 'visit', icon: Calendar, color: 'text-sky-600', bg: 'bg-sky-100',
-                content: <><p className="text-sm font-bold text-slate-800">زيارة {legacyVisitOutcomeLabel(v.outcome)}</p><p className="text-xs text-slate-600 mt-1">بواسطة الفني: {v.employeeName}</p>{v.notes && <p className="text-xs text-slate-500 mt-1 border border-slate-200 bg-slate-50 p-1.5 rounded">ملاحظات: {v.notes}</p>}</> });
-        });
-
-        const taskCalls = callLogs.filter(log => log.entityId === selectedCustomer.entityId && log.entityType === selectedCustomer.entityType)
-            .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-
-        taskCalls.forEach((log, index) => {
-            const isTextMsg = log.outcome === 'message_sent' || log.communicationMethod === 'cellular_text';
-            const isWhatsApp = log.communicationMethod?.startsWith('whatsapp');
-            const isLatest = index === taskCalls.length - 1;
-            events.push({
-                id: 'call_' + log.id, date: log.timestamp, type: 'call',
-                icon: (isTextMsg || isWhatsApp) ? MessageSquare : Headset,
-                color: isTextMsg ? 'text-amber-600' : 'text-slate-600',
-                bg: isTextMsg ? 'bg-amber-50' : 'bg-slate-100',
-                content: (
-                    <>
-                        <p className="text-sm font-bold text-slate-800 flex items-center justify-between">
-                            <span>
-                                {isTextMsg ? 'رسالة مُرسَلة' : 'محاولة تواصل'}{' '}
-                                <span className={`px-1.5 py-0.5 rounded text-xs mr-1 ${getOutcomeDisplay(log.outcome).bg} ${getOutcomeDisplay(log.outcome).color}`}>{getOutcomeDisplay(log.outcome).label}</span>
-                                {isTextMsg && (
-                                    <span className="text-xs px-1.5 py-0.5 rounded border border-amber-300 bg-amber-100 text-amber-700 font-bold mr-1">منتظر رد</span>
-                                )}
-                            </span>
-                            <span className="text-xs text-slate-500 font-bold bg-slate-100 rounded px-2 py-0.5" dir="ltr">المحاولة {index + 1}</span>
-                        </p>
-                        <p className="text-xs text-slate-600 mt-2" dir="ltr">{log.contactNumber} ({log.contactLabel})</p>
-                        {log.notes && <p className="text-xs text-slate-500 mt-2 border border-slate-200 bg-slate-50 p-2.5 rounded shadow-sm">ملاحظات: {log.notes}</p>}
-                        {isLatest && log.outcome === 'message_sent' && (
-                            <button
-                                onClick={() => {
-                                    const contacts = entityDetails ? ((entityDetails as any).contacts as any[] ?? []) : [];
-                                    const match = contacts.find((c: any) => c.number === log.contactNumber);
-                                    const contactId = match?.id ?? contacts.find((c: any) => c.isPrimary)?.id ?? contacts[0]?.id ?? '';
-                                    setMessageReplyContactId(contactId);
-                                    setIsMessageReplyOpen(true);
-                                }}
-                                className="mt-3 text-xs flex items-center gap-1 text-amber-700 font-bold bg-amber-50 hover:bg-amber-100 px-3 py-2 rounded-lg border border-amber-200 transition-colors w-full justify-center shadow-sm"
-                            >
-                                <Edit3 className="w-3.5 h-3.5" /> تعديل نتيجة الرسالة
-                            </button>
-                        )}
-                        {isLatest && log.outcome !== 'message_sent' && !getOutcomeMeta(log.outcome).closesContactTarget && !getOutcomeMeta(log.outcome).opensAppointment && taskCalls.length < 3 && (
-                            <Button variant="secondary" size="sm" fullWidth icon={Phone} onClick={() => setIsOutcomeModalOpen(true)} className="mt-3 bg-violet-50 border-violet-200 text-violet-600 hover:bg-violet-100">
-                                محاولة مرة أخرى
-                            </Button>
-                        )}
-                        {isLatest && log.outcome !== 'message_sent' && taskCalls.length >= 3 && !getOutcomeMeta(log.outcome).closesContactTarget && !getOutcomeMeta(log.outcome).opensAppointment && (
-                            <div className="mt-3 text-xs font-bold text-amber-700 bg-amber-50 rounded-lg p-3 border border-amber-200 shadow-sm flex items-start gap-2">
-                                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                                <div>
-                                    3 محاولات قد تكون كافية.
-                                    <button onClick={() => { setPreselectedContactId(''); setIsOutcomeModalOpen(true); }} className="block mt-1 underline text-amber-600">جرّب تغيير الرقم</button>
-                                    <button onClick={() => setIsManualCloseOpen(true)} className="block mt-0.5 underline text-amber-600">أو ارفض الجدولة</button>
-                                </div>
-                            </div>
-                        )}
-                    </>
-                ),
-            });
-        });
-
-        return events.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    }, [selectedCustomer, entityDetails, candidates, contracts, visits, callLogs]);
-
-    const openTaskRows = useMemo(() => {
-        if (!selectedCustomer) return [];
-
-        return selectedCustomer.openTasks.map(task => {
-            const details = task.openTaskId ? openTaskDetails[task.openTaskId] : undefined;
-            return {
-                key: task.taskListItemId,
-                id: task.openTaskId,
-                taskType: details?.taskType || task.openTaskType || '-',
-                taskTypeLabel: details ? (OPEN_TASK_TYPE_LABELS as Record<string, string>)[details.taskType] || details.taskType : (OPEN_TASK_TYPE_LABELS as Record<string, string>)[task.openTaskType || ''] || task.openTaskType || '-',
-                contractLabel: details?.contractSnapshot?.contractNumber || '-',
-                reasonLabel: details ? (OPEN_TASK_REASON_LABELS as Record<string, string>)[details.reason] || details.reason : (OPEN_TASK_REASON_LABELS as Record<string, string>)[task.openTaskReason || ''] || task.openTaskReason || '-',
-                priorityLabel: getPriorityLabel(details?.priority || null),
-            };
-        });
-    }, [selectedCustomer, openTaskDetails]);
+    const openTaskRows = (taskResult?.key === cardContext ? taskResult.rows : []).map(task => ({
+        key: task.id, id: task.id, taskType: task.taskType,
+        taskTypeLabel: labelOf(OPEN_TASK_TYPE_LABELS, task.taskType),
+        reasonLabel: OPEN_TASK_REASON_LABELS[task.reason] || 'سبب غير محدد',
+        priorityLabel: getPriorityLabel(task.priority),
+    }));
 
     // ── Summary metrics ───────────────────────────────────────────────────────
 
@@ -1603,20 +1453,9 @@ export default function TelemarketerWorkspace() {
                     <div className="w-9 h-9 rounded-xl bg-violet-600 flex items-center justify-center shadow-lg shadow-violet-500/20">
                         <Headset className="w-5 h-5 text-white" />
                     </div>
-                    <h1 className="text-2xl font-bold text-slate-800">إدارة المواعيد <span className="text-slate-400 font-bold text-sm">| Telemarketing</span></h1>
+                    <h1 className="text-2xl font-bold text-slate-800">إدارة المواعيد والتواصل</h1>
                 </div>
                 <div className="flex items-center gap-2" dir="rtl">
-                    {/* Tablet only: open team agenda as a drawer. Mobile has its own
-                        sub-bar below the top nav; desktop (lg+) uses the persistent rail. */}
-                    <button
-                        type="button"
-                        onClick={() => setAgendaDrawerOpen(true)}
-                        title="مواعيد الفريق"
-                        className="hidden md:flex lg:hidden items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition-colors"
-                    >
-                        <Calendar className="w-4 h-4" />
-                        <span>{teamAppointments.length}</span>
-                    </button>
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
@@ -1661,20 +1500,6 @@ export default function TelemarketerWorkspace() {
                         onChange={(d) => setDate(formatDateKey(d))}
                     />
                 </div>
-            </div>
-
-            {/* Mobile-only sub-bar — team-agenda entry moved out of the crowded top nav
-                so the title + date controls get their full width. */}
-            <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 shrink-0">
-                <button
-                    type="button"
-                    onClick={() => setAgendaDrawerOpen(true)}
-                    className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-bold hover:bg-emerald-100 transition-colors"
-                >
-                    <Calendar className="w-4 h-4" />
-                    <span>مواعيد الفريق</span>
-                    <span className="text-xs font-black bg-white border border-emerald-200 rounded px-1.5 py-0.5">{teamAppointments.length}</span>
-                </button>
             </div>
 
             {/* Page-level modes — both stay under /telemarketer. */}
@@ -1730,7 +1555,7 @@ export default function TelemarketerWorkspace() {
             /* CONTACTS WORKSPACE */
             <div className="flex-1 flex overflow-hidden p-3 gap-3">
 
-                {/* COLUMN 1: Customer queue (20%). On mobile it's full-width and hides
+                {/* Customer queue. On mobile it's full-width and hides
                     when a customer is selected (master-detail); tablet/desktop unchanged. */}
                 <div className={`${selectedCustomer ? 'hidden md:flex' : 'flex'} w-full md:w-1/4 md:min-w-[300px] bg-white border border-slate-200 rounded-xl flex-col overflow-hidden`}>
                     {/* Team KPIs strip */}
@@ -1757,7 +1582,7 @@ export default function TelemarketerWorkspace() {
                             onChange={(v) => { setSelectedTeamKey(v); setSelectedCustomerKey(null); }}
                             options={availableTeams.length === 0
                                 ? [{ value: '', label: 'لا يوجد فرق' }]
-                                : availableTeams.map(t => ({ value: t.key, label: t.label }))
+                                : availableTeams.map(t => ({ value: t.key, label: teamDisplayName(t.label) }))
                             }
                             className="w-full"
                         />
@@ -1821,7 +1646,8 @@ export default function TelemarketerWorkspace() {
 
                     {/* Customer list */}
                     <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1 custom-scroll">
-                        {availableTeams.length === 0 && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, 'لا يوجد جدول فرق لهذا التاريخ')}
+                        {hasPlanSnapshot && planLoadError && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, planLoadError)}
+                        {hasPlanSnapshot && !planLoadError && availableTeams.length === 0 && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, 'لا يوجد جدول فرق لهذا التاريخ')}
                         {availableTeams.length > 0 && !activeTaskList && renderEmptyState(<Calendar className="w-10 h-10 text-slate-300" />, 'لم يتم توليد قائمة الاتصال لهذا الفريق بعد')}
                         {activeTaskList && filteredGroups.length === 0 && customerGroups.length > 0 && renderEmptyState(<Search className="w-10 h-10 text-slate-300" />, 'لا توجد نتائج مطابقة')}
                         {activeTaskList && customerGroups.length === 0 && renderEmptyState(<AlertTriangle className="w-10 h-10 text-slate-300" />, 'لا يوجد زبائن في قائمة الاتصال')}
@@ -1858,7 +1684,7 @@ export default function TelemarketerWorkspace() {
                     </div>
                 </div>
 
-                {/* COLUMN 2: Customer detail (55%). On mobile it's full-width and shows
+                {/* Customer details fill the remaining width.
                     only when a customer is selected (master-detail); tablet/desktop unchanged. */}
                 <div className={`${selectedCustomer ? 'flex' : 'hidden md:flex'} w-full md:w-auto md:flex-1 min-w-0 bg-white border border-slate-200 rounded-xl flex-col shadow-md overflow-hidden relative`}>
                     {selectedCustomer && (
@@ -1872,34 +1698,24 @@ export default function TelemarketerWorkspace() {
                     )}
                     {selectedCustomer && entityDetails ? (
                         <>
-                            {/* Client snapshot */}
-                            <div className="px-4 py-3 md:px-6 md:py-5 border-b border-slate-100 bg-white shrink-0">
+                            {selectedCustomer.entityType !== 'client' && (
+                            <div className="px-4 py-3 md:px-6 md:py-5 border-b border-slate-100 bg-white shrink-0 max-h-[45%] overflow-y-auto custom-scroll">
                                 <div className="flex items-start justify-between gap-3 md:gap-5">
                                     <div className="flex items-start gap-3 md:gap-4 min-w-0">
-                                        <div className={`w-12 h-12 md:w-16 md:h-16 rounded-2xl flex items-center justify-center text-lg md:text-xl font-black shrink-0 ring-1 shadow-sm ${
-                                            selectedCustomer.entityType === 'client'
-                                                ? 'bg-gradient-to-br from-sky-50 to-sky-100 text-sky-700 ring-sky-200/70'
-                                                : 'bg-gradient-to-br from-amber-50 to-amber-100 text-amber-700 ring-amber-200/70'
-                                        }`}>
+                                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-50 text-lg font-black text-amber-700 md:h-16 md:w-16">
                                             {getInitials(selectedCustomer.name)}
                                         </div>
                                         <div className="min-w-0">
                                             <div className="flex items-baseline gap-2 flex-wrap">
                                                 <h2 className="text-xl font-black text-slate-900 leading-tight tracking-tight">{selectedCustomer.name}</h2>
-                                                {selectedSnapshotMeta.nickname && (
+                                            {selectedSnapshotMeta.nickname && !selectedCustomer.name?.trim().endsWith(`(${selectedSnapshotMeta.nickname})`) && (
                                                     <span className="text-sm font-bold text-slate-400">({selectedSnapshotMeta.nickname})</span>
                                                 )}
                                             </div>
                                             <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
-                                                <Badge variant={selectedCustomer.entityType === 'client' ? 'info' : 'gold'}>
+                                                <Badge variant="gold">
                                                     {selectedSnapshotMeta.classification}
                                                 </Badge>
-                                                {selectedSnapshotMeta.rating && selectedSnapshotMeta.classification === 'OP' && (
-                                                    <Badge variant="success">{selectedSnapshotMeta.rating}</Badge>
-                                                )}
-                                                {selectedCustomer.entityType === 'client' ? (
-                                                    <OwnershipBadge ownership={selectedCustomer.primaryItem.ownership} />
-                                                ) : null}
                                                 {selectedSnapshotMeta.branchName && (
                                                     <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 bg-slate-100 rounded-md px-2 py-1">
                                                         <MapPin className="w-3 h-3 text-slate-400" />
@@ -1924,7 +1740,6 @@ export default function TelemarketerWorkspace() {
                                     )}
                                 </div>
 
-                                {/* Mobile: 1-line address inside the slim header */}
                                 <div className="md:hidden mt-2 flex items-center gap-1.5 text-xs font-bold text-slate-500 min-w-0">
                                     <MapPin className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                                     <span className="truncate">{selectedAddressLabel || 'لا يوجد عنوان محدد'}</span>
@@ -1953,7 +1768,7 @@ export default function TelemarketerWorkspace() {
                                             {(() => {
                                                 const tasks = selectedCustomer.openTasks || [];
                                                 if (!tasks.length) return '—';
-                                                const first = (OPEN_TASK_TYPE_LABELS as Record<string, string>)[tasks[0].openTaskType as string] || tasks[0].openTaskType || 'مهمة';
+                                                const first = labelOf(OPEN_TASK_TYPE_LABELS, tasks[0].openTaskType) || 'مهمة';
                                                 return tasks.length > 1 ? `${first} +${tasks.length - 1}` : first;
                                             })()}
                                         </p>
@@ -1970,7 +1785,7 @@ export default function TelemarketerWorkspace() {
                                                 : '—'}
                                         </p>
                                     </div>
-                                </div>
+                            </div>
                                 {(selectedSnapshotMeta.occupation || selectedSnapshotMeta.spouseOccupation) && (
                                     <div className="mt-2.5 grid grid-cols-2 gap-2.5">
                                         {selectedSnapshotMeta.occupation && (
@@ -2047,8 +1862,8 @@ export default function TelemarketerWorkspace() {
                                         {selectedCustomer.openTasks.map(ot => (
                                             <span key={ot.taskListItemId} className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg border bg-violet-50 border-violet-100 text-violet-700 font-black">
                                                 <Layers className="w-3 h-3" />
-                                                {(OPEN_TASK_TYPE_LABELS as Record<string, string>)[ot.openTaskType as OpenTaskType] || ot.openTaskType}
-                                                {ot.openTaskReason && <span className="text-violet-400">{(OPEN_TASK_REASON_LABELS as Record<string, string>)[ot.openTaskReason as OpenTaskReason] || ot.openTaskReason}</span>}
+                                                {labelOf(OPEN_TASK_TYPE_LABELS, ot.openTaskType)}
+                                                {ot.openTaskReason && <span className="text-violet-400">{(OPEN_TASK_REASON_LABELS as Record<string, string>)[ot.openTaskReason as OpenTaskReason] || 'سبب غير محدد'}</span>}
                                             </span>
                                         ))}
                                         {selectedSnapshotMeta.notes && (
@@ -2061,13 +1876,20 @@ export default function TelemarketerWorkspace() {
                                 )}
                                 </div>
                             </div>
+                            )}
+                    {contact && <div className="shrink-0 min-w-0 bg-white">
+                        <ProfileTabsBar tabs={tabs} activeId={activeTab} onChange={setActiveTab} />
+                    </div>}
 
+                            {/* Tab content — reuses the client-profile sections */}
+                    <ContactReadContext.Provider value={contact} key={cardContext}>
+                            <div key={cardContext + activeTab} className="min-h-0 flex-1 overflow-y-auto p-4 bg-slate-50/50 custom-scroll relative">
                             {/* Cross-team awareness for the selected customer */}
                             {selectedOtherTargets.length > 0 && (
-                                <div className="px-6 pb-4 bg-white shrink-0">
+                                <div className="mb-3">
                                     <div className="rounded-lg bg-teal-50/60 border border-teal-100 p-3">
                                         <h3 className="text-xs font-bold text-slate-600 mb-2 flex items-center gap-1.5">
-                                            <Layers className="w-3.5 h-3.5 text-teal-600" /> الوعي عبر الفرق — جهات أخرى لهذا الزبون اليوم
+                                            <Layers className="w-3.5 h-3.5 text-teal-600" /> جهات أخرى لهذا الزبون في هذا اليوم
                                             {crossTeamLoading && <span className="text-xs font-bold text-teal-600">· تحميل...</span>}
                                         </h3>
                                         <div className="space-y-2 max-h-40 overflow-y-auto custom-scroll">
@@ -2078,9 +1900,9 @@ export default function TelemarketerWorkspace() {
                                                 return (
                                                     <div key={target.id} className="rounded-lg bg-white border border-teal-100 px-3 py-2">
                                                         <div className="flex items-center justify-between gap-2">
-                                                            <span className="text-xs font-black text-slate-800 truncate">{target.teamKey || 'فريق غير محدد'}</span>
+                                                            <span className="text-xs font-black text-slate-800 truncate">{teamDisplayName(target.teamLabel || (target.date === date ? availableTeams.find(team => team.key === target.teamKey)?.label : null))}</span>
                                                             <span className={`text-xs px-1.5 py-0.5 rounded border font-bold ${isClosed ? 'bg-slate-100 text-slate-600 border-slate-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
-                                                                {isClosed ? 'مغلقة' : target.status}
+                                                                {contactTargetStatusLabel(target.status)}
                                                             </span>
                                                         </div>
                                                         <div className="mt-1 grid grid-cols-2 gap-1 text-xs font-bold text-slate-500">
@@ -2092,7 +1914,7 @@ export default function TelemarketerWorkspace() {
                                                             </span>
                                                             <span className="truncate">المهام: {target.taskCount}</span>
                                                             <span className="truncate">آخر نتيجة: {outcomeLabel}</span>
-                                                            <span className="truncate">القفل: {target.lockedByHrUserName || '-'}</span>
+                                                            <span className="truncate">{target.lockedByHrUserId != null ? 'قيد العمل لدى موظف' : 'متاحة للمتابعة'}</span>
                                                         </div>
                                                         {target.latestVisitId && (
                                                             <div className="mt-1 flex items-center gap-1 text-xs font-bold text-emerald-700">
@@ -2108,29 +1930,6 @@ export default function TelemarketerWorkspace() {
                                 </div>
                             )}
 
-                            {/* Tabs — horizontal scroll with no visible scrollbar (fits on desktop,
-                                swipes on mobile without an ugly bar). */}
-                            <div className="px-4 flex gap-1 border-b border-slate-200 shrink-0 bg-white z-10 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                                {[
-                                    { id: 'calllog', label: 'سجل الاتصال', icon: Phone },
-                                    { id: 'devices', label: 'الأجهزة', icon: Cpu },
-                                    { id: 'purchase', label: 'سجل المشتريات', icon: History },
-                                    { id: 'gifts', label: 'الهدايا', icon: Gift },
-                                    { id: 'account', label: 'كشف الحساب', icon: FileText },
-                                    { id: 'openTasks', label: 'المهام المفتوحة', icon: Layers },
-                                    { id: 'visits', label: 'الزيارات', icon: Wrench },
-                                ].map(tab => (
-                                    <button key={tab.id} onClick={() => setActiveTab(tab.id as any)}
-                                        className={`relative inline-flex items-center gap-1.5 px-3 py-2.5 text-sm font-bold whitespace-nowrap transition-colors ${activeTab === tab.id
-                                            ? 'text-sky-600 after:absolute after:inset-x-2 after:-bottom-px after:h-[2.5px] after:bg-sky-600 after:rounded-t'
-                                            : 'text-slate-500 hover:text-slate-800'}`}>
-                                        <tab.icon className="w-4 h-4" /> {tab.label}
-                                    </button>
-                                ))}
-                            </div>
-
-                            {/* Tab content — reuses the client-profile sections */}
-                            <div className="flex-1 overflow-y-auto p-4 bg-slate-50/50 custom-scroll relative">
                                 {(() => {
                                     const clientForTabs = (selectedCustomer?.entityType === 'client' ? entityDetails : null) as Client | null;
                                     const onlyClients = (
@@ -2139,12 +1938,18 @@ export default function TelemarketerWorkspace() {
                                             <p className="text-sm font-bold text-slate-500">هذه البيانات متاحة للزبائن فقط — الجهة الحالية مقترحة.</p>
                                         </div>
                                     );
-                                    if (activeTab === 'calllog') return clientForTabs ? <CustomerCallLog customerId={clientForTabs.id} canEdit={!!canBook} /> : onlyClients;
+                                    if (activeTab === 'card' && activeTaskList && clientForTabs) return (
+                            <>
+                                {allowedTabs?.edit && <button className="mb-2 text-sm font-bold text-blue-800" onClick={openClientEditor}>تعديل الزبون</button>}
+                                      <ContextClientCard key={selectedClientDetailReloadKey} path={`/telemarketing/task-lists/${encodeURIComponent(activeTaskList.id)}/items/${encodeURIComponent(selectedCustomer.primaryItem.id)}/client-details`} />
+                            </>
+                                    );
+                                    if (activeTab === 'calllog') return clientForTabs ? <CustomerCallLog customerId={clientForTabs.id} canEdit={canEditCalls && !isCtClosedForSelected && !isLockedByOtherForSelected} /> : onlyClients;
                                     if (activeTab === 'devices') return clientForTabs ? <DevicesTab client={clientForTabs} /> : onlyClients;
                                     if (activeTab === 'purchase') return clientForTabs ? <PurchaseHistoryTab client={clientForTabs} /> : onlyClients;
                                     if (activeTab === 'gifts') return clientForTabs ? <GiftsTab client={clientForTabs} /> : onlyClients;
                                     if (activeTab === 'account') return clientForTabs ? <AccountStatementTab client={clientForTabs} /> : onlyClients;
-                                    if (activeTab === 'visits') return clientForTabs ? <VisitsTab client={clientForTabs} /> : onlyClients;
+                            if (activeTab === 'lifecycle') return clientForTabs ? <LifecycleTab clientId={clientForTabs.id} /> : onlyClients;
                                     return null;
                                 })()}
                                 {activeTab === 'openTasks' && (
@@ -2152,7 +1957,7 @@ export default function TelemarketerWorkspace() {
                                         <div className="flex items-center justify-between gap-3">
                                             <div>
                                                 <h3 className="text-base font-bold text-slate-800">جدول المهام المفتوحة</h3>
-                                                <p className="text-xs text-slate-500 mt-1">{selectedCustomer?.openTasks.length || 0} مهمة مرتبطة بهذا الزبون</p>
+                                <p className="text-xs text-slate-500 mt-1">{openTaskRows.length} مهمة مرتبطة بجهة الاتصال الحالية</p>
                                             </div>
                                             {openTaskDetailsLoading && <span className="text-xs font-bold text-violet-600 bg-violet-50 border border-violet-100 px-2.5 py-1 rounded-lg">جارٍ التحميل...</span>}
                                         </div>
@@ -2160,14 +1965,13 @@ export default function TelemarketerWorkspace() {
                                         {openTaskRows.length === 0 ? (
                                             <div className="text-center bg-white border border-dashed border-slate-300 rounded-xl p-8">
                                                 <Layers className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                                                <p className="text-sm font-bold text-slate-500">لا توجد مهام مفتوحة لهذا الزبون</p>
+                                    <p className="text-sm font-bold text-slate-500">{taskResult?.error || (openTaskDetailsLoading ? 'جارٍ التحميل' : 'لا توجد مهام مفتوحة لجهة الاتصال الحالية')}</p>
                                             </div>
                                         ) : (
                                             <DataTable card>
                                                 <DataTable.Head>
                                                     <DataTable.Row>
                                                         <DataTable.Th>نوع المهمة</DataTable.Th>
-                                                        <DataTable.Th>العقد</DataTable.Th>
                                                         <DataTable.Th>السبب</DataTable.Th>
                                                         <DataTable.Th>الأولوية</DataTable.Th>
                                                         <DataTable.Th align="center">إجراء</DataTable.Th>
@@ -2179,7 +1983,6 @@ export default function TelemarketerWorkspace() {
                                                         return (
                                                             <DataTable.Row key={row.key} className="hover:bg-violet-50/40">
                                                                 <DataTable.Td className="font-bold text-slate-800">{row.taskTypeLabel}</DataTable.Td>
-                                                                <DataTable.Td className="text-slate-600">{row.contractLabel}</DataTable.Td>
                                                                 <DataTable.Td className="text-slate-600">{row.reasonLabel}</DataTable.Td>
                                                                 <DataTable.Td className="text-slate-600">{row.priorityLabel}</DataTable.Td>
                                                                 <DataTable.Td align="center">
@@ -2200,6 +2003,7 @@ export default function TelemarketerWorkspace() {
                                     </div>
                                 )}
                             </div>
+                    </ContactReadContext.Provider>
 
                             {/* Call log save error banner */}
                             {callLogSaveError && (
@@ -2365,28 +2169,6 @@ export default function TelemarketerWorkspace() {
                         </div>
                     )}
                 </div>
-
-                {/* COLUMN 3: Team-agenda rail — persistent on desktop (lg+), collapsible.
-                    On mobile/tablet it becomes an on-demand drawer (top-bar button). */}
-                <div className={`hidden lg:flex shrink-0 transition-[width] duration-200 ${agendaRailOpen ? 'w-[300px] xl:w-[340px]' : 'w-12'}`}>
-                    {agendaRailOpen ? (
-                        <div className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col shadow-md">
-                            <TeamAgendaPanel appointments={teamAppointments} date={appointmentDate} onCollapse={() => setAgendaRailOpen(false)} />
-                        </div>
-                    ) : (
-                        <button
-                            type="button"
-                            onClick={() => setAgendaRailOpen(true)}
-                            title="مواعيد الفريق"
-                            className="flex-1 w-full bg-white border border-slate-200 rounded-xl flex flex-col items-center gap-3 py-4 hover:bg-slate-50 transition-colors shadow-md"
-                        >
-                            <Calendar className="w-5 h-5 text-emerald-600" />
-                            <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-1.5 py-0.5">{teamAppointments.length}</span>
-                            <span className="[writing-mode:vertical-rl] text-xs font-bold text-slate-500 tracking-wide">مواعيد الفريق</span>
-                        </button>
-                    )}
-                </div>
-
             </div>
             ) : (
                 <AppointmentsWorkspacePanel
@@ -2402,16 +2184,6 @@ export default function TelemarketerWorkspace() {
                         ? lastBookedAppointment.key
                         : null}
                 />
-            )}
-
-            {/* Mobile/tablet team-agenda drawer — desktop uses the persistent rail. */}
-            {agendaDrawerOpen && (
-                <div className="lg:hidden fixed inset-0 z-50 flex" dir="rtl">
-                    <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setAgendaDrawerOpen(false)} />
-                    <div className="relative ml-auto h-full w-[88%] max-w-sm bg-white shadow-2xl flex flex-col">
-                        <TeamAgendaPanel appointments={teamAppointments} date={appointmentDate} onCollapse={() => setAgendaDrawerOpen(false)} />
-                    </div>
-                </div>
             )}
 
             {/* Message Reply Modal — updates outcome of a previously sent text message */}
@@ -2643,17 +2415,17 @@ export default function TelemarketerWorkspace() {
                 onSave={handleSaveAppointment}
             />
 
-            {isClientEditModalOpen && selectedCustomer?.entityType === 'client' && entityDetails && (
+            {editor?.key === cardContext && allowedTabs?.edit && selectedCustomer?.entityType === 'client' && (
                 <ClientModal
-                    isOpen={isClientEditModalOpen}
-                    onClose={() => setIsClientEditModalOpen(false)}
-                    onSave={(updatedClient: Client) => {
-                        // updateWorkspaceClient refreshes the list's row from the server reply;
-                        // the branch-wide client reload that used to follow is no longer needed.
-                        updateWorkspaceClient(updatedClient.id, updatedClient).catch(() => {});
-                        setIsClientEditModalOpen(false);
+                    isOpen
+                    onClose={() => setEditor(null)}
+                    onSave={async (changes: Client) => {
+                        const updated = await api.clients.update(editor.client.id, { ...editor.client, ...changes });
+                        setListClients(rows => rows.map(row => row.id === updated.id ? updated : row));
+                        setSelectedClientDetailReloadKey(k => k + 1);
+                        setEditor(null);
                     }}
-                    initialData={entityDetails as Client}
+                    initialData={editor.client}
                     geoUnits={geoUnits}
                 />
             )}

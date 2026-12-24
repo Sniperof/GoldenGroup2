@@ -101,3 +101,13 @@ export function formatMoney(value: any, currency: string | undefined) {
   const formatted = n.toLocaleString('ar-SY', { numberingSystem: 'latn' } as any);
   return currency ? `${formatted} ${currency}` : formatted;
 }
+
+/**
+ * A note somebody wrote. Automatic events stored under the same type are not notes:
+ * fault changes have their own context, the others carry a reason. The customer's
+ * report attached from another service request stays a note.
+ */
+export function isStaffNote(entry: any): boolean {
+  return entry.eventType === 'note_added' && Boolean(entry.newValue?.trim()) && entry.context !== 'maintenance_fault'
+    && (!entry.reason || String(entry.reason).startsWith('additional_report_attached'));
+}

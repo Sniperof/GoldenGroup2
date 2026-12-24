@@ -1,4 +1,5 @@
 import pool from '../db.js';
+import { runInJobContext } from '../auditContext.js';
 
 type Queryable = {
   query: (sql: string, params?: any[]) => Promise<{ rows: any[] }>;
@@ -36,7 +37,10 @@ export async function runVacancyExpiryOnce(
   return { closed: Number(rows[0]?.closed ?? 0) };
 }
 
-async function tick(): Promise<void> {
+// Each pass runs under its own job id, carried by every log line it writes.
+const tick = () => runInJobContext('vacancyExpiry', runTick);
+
+async function runTick(): Promise<void> {
   if (running) return;
   running = true;
   try {

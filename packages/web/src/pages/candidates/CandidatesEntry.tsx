@@ -278,9 +278,7 @@ export default function CandidatesEntry() {
         [...new Set(referralSheets.map(s => s.ownerUserName).filter(Boolean) as string[])].sort(),
         [referralSheets]
     );
-    // Assigned-reviewer name is only meaningful when assignedHrUserId is actually set —
-    // in that case the merged assignedHrUserName IS the reviewer's name (COALESCE picks
-    // it first), so no extra API field is needed to derive this list correctly.
+    // assignedHrUserName is the assignee's own name (DEF-047), null when unassigned.
     const sheetAssignedReviewers = useMemo(() =>
         [...new Set(referralSheets.filter(s => s.assignedHrUserId != null).map(s => s.assignedHrUserName).filter(Boolean) as string[])].sort(),
         [referralSheets]

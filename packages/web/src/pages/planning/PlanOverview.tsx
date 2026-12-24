@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { teamDisplayName } from '../../lib/planningLabels';
 import { motion } from 'framer-motion';
 import {
   Activity,
@@ -29,8 +30,9 @@ import {
 import { api, type PlanningCurationDashboardResponse } from '../../lib/api';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import type { DaySchedule, GeoUnit, Route, RouteAssignmentData } from '../../lib/types';
-import { isLockedTeam } from '@golden-crm/shared';
+import { isLockedTeam, type TeamTypeDef } from '@golden-crm/shared';
 import Modal from '../../components/ui/Modal';
+import { buildCrew, type CrewSlot } from './planOverviewCrew';
 
 const formatDateArabic = (dateStr: string) => {
   const value = new Date(`${dateStr}T00:00:00`);
@@ -68,8 +70,8 @@ type TeamCard = {
   type: 'team' | 'solo';
   typeName: string;
   label: string;
-  supervisor: any | null;
-  technician: any | null;
+  /** The team's field slots by its own type (DEC-026), lead first; callers stay off the card. */
+  crew: CrewSlot<any>[];
   assignment: RouteAssignmentData | null;
 };
 
@@ -142,6 +144,7 @@ export default function PlanOverview() {
   const [currentSchedule, setCurrentSchedule] = useState<DaySchedule>({ teams: [] });
   const [routeAssignments, setRouteAssignments] = useState<Record<string, RouteAssignmentData>>({});
   const [employees, setEmployees] = useState<any[]>([]);
+  const [teamTypes, setTeamTypes] = useState<TeamTypeDef[]>([]);
   const [teamDashboards, setTeamDashboards] = useState<Record<string, PlanningCurationDashboardResponse>>({});
   const [workScopes, setWorkScopes] = useState<Record<string, WorkScope>>({});
   const [dashboardFailures, setDashboardFailures] = useState(0);
@@ -156,6 +159,15 @@ export default function PlanOverview() {
     }, 30_000);
     return () => window.clearInterval(intervalId);
   }, [refresh]);
+
+  // The slot names of each team type. Without them the cards still show each lead.
+  useEffect(() => {
+    let cancelled = false;
+    api.teamTypes.list({ includeInactive: true })
+      .then(list => { if (!cancelled) setTeamTypes(list); })
+      .catch(error => console.warn('Failed to load team types for plan overview', error));
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -194,25 +206,21 @@ export default function PlanOverview() {
 
   const teamCards = useMemo<TeamCard[]>(() => {
     // DEC-026: teams carry their key and type; the lead is the responsible person.
+    const typeByKey = new Map(teamTypes.map(type => [type.key, type]));
     return (currentSchedule.teams || []).flatMap((team): TeamCard[] => {
       if (isLockedTeam(team)) return [];
       const emergency = team.teamType === 'emergency';
-      const lead = team.leadEmployeeId != null ? employeeById.get(team.leadEmployeeId) || null : null;
-      const technicianId = team.members.technician?.[0];
-      const technician = technicianId != null && technicianId !== team.leadEmployeeId
-        ? employeeById.get(technicianId) || null
-        : (emergency ? lead : null);
+      const type = typeByKey.get(team.teamType);
       return [{
         key: team.key,
         type: emergency ? 'solo' : 'team',
-        typeName: team.teamTypeName || (emergency ? 'فريق طوارئ' : 'فريق قياسي'),
-        label: team.teamLabel || team.key,
-        supervisor: emergency ? null : lead,
-        technician,
+        typeName: team.teamTypeName || type?.name || (emergency ? 'فريق طوارئ' : 'فريق قياسي'),
+        label: teamDisplayName(team.leadName === null ? null : team.teamLabel),
+        crew: buildCrew(team, type, id => employeeById.get(id)),
         assignment: routeAssignments[`${date}_${team.key}`] || null,
       }];
     });
-  }, [currentSchedule, date, employeeById, routeAssignments]);
+  }, [currentSchedule, date, employeeById, routeAssignments, teamTypes]);
 
   useEffect(() => {
     let cancelled = false;
@@ -605,18 +613,12 @@ export default function PlanOverview() {
 
                       <div className="space-y-4 p-4">
                         <div className="flex flex-wrap gap-2">
-                          {card.supervisor && (
-                            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                              {card.supervisor.avatar ? <img src={card.supervisor.avatar} alt="" className="h-7 w-7 rounded-full object-cover" /> : <User className="h-4 w-4 text-slate-400" />}
-                              <div><p className="text-xs font-bold text-slate-800">{card.supervisor.name}</p><p className="text-[10px] text-sky-600">مشرف</p></div>
+                          {card.crew.flatMap(slot => slot.people.map(person => (
+                            <div key={`${slot.slotKey}-${person.id}`} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                              {person.avatar ? <img src={person.avatar} alt="" className="h-7 w-7 rounded-full object-cover" /> : <User className="h-4 w-4 text-slate-400" />}
+                              <div><p className="text-xs font-bold text-slate-800">{person.name}</p><p className={`text-[10px] ${slot.isLead ? 'text-sky-600' : 'text-emerald-600'}`}>{slot.label}</p></div>
                             </div>
-                          )}
-                          {card.technician && (
-                            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                              {card.technician.avatar ? <img src={card.technician.avatar} alt="" className="h-7 w-7 rounded-full object-cover" /> : <User className="h-4 w-4 text-slate-400" />}
-                              <div><p className="text-xs font-bold text-slate-800">{card.technician.name}</p><p className="text-[10px] text-emerald-600">فني</p></div>
-                            </div>
-                          )}
+                          )))}
                         </div>
 
                         {(scope?.capabilityBlocked?.clients ?? 0) > 0 && (

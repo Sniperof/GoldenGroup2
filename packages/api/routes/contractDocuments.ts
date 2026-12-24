@@ -19,7 +19,6 @@ import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import {
   renderContract,
-  ACTIVE_TEMPLATE_VERSION,
   SETTLEMENT_AMENDMENT_TEMPLATE_KEY,
 } from '../services/contractRenderer.js';
 import type { PoolClient } from 'pg';
@@ -28,9 +27,6 @@ import { canFreezeContractDocument, canViewContractDocument } from '../policies/
 
 const router = Router();
 router.use(requireAuth);
-
-const SETTLEMENT_AMENDMENT_TEMPLATE_VERSION =
-  ACTIVE_TEMPLATE_VERSION[SETTLEMENT_AMENDMENT_TEMPLATE_KEY];
 
 async function loadContractDocumentSubject(contractId: number, actorUserId: number) {
   const { rows } = await pool.query(
@@ -93,6 +89,7 @@ export async function loadContractForRender(db: PoolClient | typeof pool, contra
             c.applied_device_discount_id AS "appliedDeviceDiscountId",
             c.branch_id AS "branchId",
             c.usd_rate_snapshot AS "usdRateSnapshot",
+            to_char(c.temporary_settled_at AT TIME ZONE 'Asia/Damascus', 'YYYY-MM-DD') AS "settlementDate",
             c.sale_owner_id AS "saleOwnerId",
             c.offer_team_snapshot AS "offerTeamSnapshot",
             c.contract_referrers AS "contractReferrers",
@@ -321,8 +318,9 @@ export async function freezeContractDocument(
  * has supported since day one (contract_documents.is_amendment) but which no
  * code path had ever written.
  *
- * Idempotent per contract: a second settlement attempt returns the existing
- * amendment instead of stacking duplicates.
+ * Idempotent per contract, whatever template version the existing amendment was
+ * frozen with: a second settlement attempt returns it instead of stacking a
+ * newer version next to it.
  */
 export async function freezeContractSettlementAmendment(
   db: PoolClient,
@@ -334,9 +332,9 @@ export async function freezeContractSettlementAmendment(
        FROM contract_documents
       WHERE contract_id = $1
         AND is_amendment = TRUE
-        AND template_version = $2
+      ORDER BY frozen_at DESC, id DESC
       LIMIT 1`,
-    [contractId, SETTLEMENT_AMENDMENT_TEMPLATE_VERSION],
+    [contractId],
   );
   if (existing.rows[0]) {
     return {

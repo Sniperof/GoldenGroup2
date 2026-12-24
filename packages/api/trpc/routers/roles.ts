@@ -4,11 +4,12 @@ import bcrypt from 'bcryptjs';
 import pool from '../../db.js';
 import { router, withPermission } from '../init.js';
 import { clearPermissionCache } from '../../middleware/permission.js';
-import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR } from '../../services/roleAssignmentGuard.js';
+import { TEMPLATE_ROLE_ASSIGNMENT_ERROR, validateTemplateRoleAssignment, assertRoleWithinActorScope, ROLE_ESCALATION_ERROR, ACCOUNT_PROTECTED_ERROR, canManageAccount } from '../../services/roleAssignmentGuard.js';
 import {
   listPermissionCatalog,
   listRolePermissionGrants,
   replaceRolePermissionGrants,
+  listPermissionScopeUsage,
   RolePermissionServiceError,
 } from '../../services/rolePermissionService.js';
 import {
@@ -25,6 +26,7 @@ import {
   deactivateUserBranchAssignment,
   setPrimaryUserBranchAssignment,
 } from '../../services/userBranchAssignmentService.js';
+import { worksInBranchCondition } from '../../services/assigneeEligibility.js';
 import { authorize, resolveListAccessScope } from '../../services/authorizationService.js';
 import {
   BranchCatalogItemSchema,
@@ -104,6 +106,7 @@ function toHrUser(u: Record<string, unknown>): z.infer<typeof HrUserSchema> {
     branchId: (u.branch_id as number) ?? null,
     branchName: (u.branch_name as string) ?? null,
     employeeId: (u.employee_id as number) ?? null,
+    extraBranchNames: (u.extra_branch_names as string[]) ?? [],
   };
 }
 
@@ -165,7 +168,7 @@ function toUserBranchAssignmentError(err: unknown): TRPCError {
   }
 
   if (!(err instanceof UserBranchAssignmentError)) {
-    return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: '???? ????? ???? ????????' });
+    return new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'تعذر تحديث فروع المستخدم' });
   }
 
   switch (err.code) {
@@ -246,7 +249,7 @@ export const rolesRouter = router({
       const { rows: roleRows } = await pool.query(
         'SELECT id FROM roles WHERE id = $1', [input.roleId]
       );
-      if (!roleRows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: '????? ??? ?????' });
+      if (!roleRows[0]) throw new TRPCError({ code: 'NOT_FOUND', message: 'الدور غير موجود' });
 
       const { rows } = await pool.query(
         `SELECT id, role_id, title, description, display_order, is_active
@@ -265,9 +268,9 @@ export const rolesRouter = router({
         'SELECT id, is_system, is_protected FROM roles WHERE id = $1', [input.roleId]
       );
       const role = roleRows[0];
-      if (!role) throw new TRPCError({ code: 'NOT_FOUND', message: '????? ??? ?????' });
+      if (!role) throw new TRPCError({ code: 'NOT_FOUND', message: 'الدور غير موجود' });
       if (role.is_system || role.is_protected) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: '?? ???? ????? ?????? ???????? ???? ????? ?? ????' });
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'لا يمكن تعديل المهام الوظيفية لدور محمي في النظام' });
       }
 
       const client = await pool.connect();
@@ -359,6 +362,9 @@ export const rolesRouter = router({
       return permissions.map(permission => toPermission(permission as unknown as Record<string, unknown>));
     }),
 
+  permissionScopeUsage: withPermission('admin.roles.view')
+    .query(() => listPermissionScopeUsage()),
+
   // ── HR Users ──────────────────────────────────────────────────────────────
 
   // -- Role ? Users (filtered by role_id, with branch assignments) ----------
@@ -421,7 +427,7 @@ export const rolesRouter = router({
       if (plan.scope === 'GLOBAL') {
         if (ctx.xBranchId != null) {
           params.push(ctx.xBranchId);
-          conditions.push(`u.branch_id = $${params.length}`);
+          conditions.push(worksInBranchCondition('u', `= $${params.length}`));
         }
       } else {
         if (plan.allowedBranchIds.length === 0) {
@@ -431,12 +437,19 @@ export const rolesRouter = router({
           return [];
         }
         params.push(ctx.xBranchId != null ? [ctx.xBranchId] : plan.allowedBranchIds);
-        conditions.push(`u.branch_id = ANY($${params.length}::int[])`);
+        conditions.push(worksInBranchCondition('u', `= ANY($${params.length}::int[])`));
       }
       const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
       const { rows } = await pool.query(
         `SELECT u.id, u.name, u.username, u.is_active, u.created_at, u.role_id,
           u.branch_id, b.name AS branch_name, u.employee_id,
+          ARRAY(
+            SELECT xb.name
+              FROM user_branch_assignments xa
+              JOIN branches xb ON xb.id = xa.branch_id
+             WHERE xa.user_id = u.id AND xa.status = 'active' AND NOT xa.is_primary
+             ORDER BY xb.name
+          ) AS extra_branch_names,
           r.display_name AS role_display_name
          FROM hr_users u
          LEFT JOIN roles r ON r.id = u.role_id
@@ -472,7 +485,7 @@ export const rolesRouter = router({
         if (roleCheck.ok === false) {
           throw new TRPCError({
             code: roleCheck.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
-            message: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+            message: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
           });
         }
         const scopeCheck = await assertRoleWithinActorScope(ctx.authContext, input.roleId);
@@ -517,6 +530,9 @@ export const rolesRouter = router({
         if (!access.allowed) {
           throw new TRPCError({ code: 'FORBIDDEN', message: 'غير مسموح بإسناد دور ضمن هذا الفرع' });
         }
+        if (!(await canManageAccount(ctx.authContext, { id, roleId: cur[0].role_id, isSuperAdmin: false }))) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: ACCOUNT_PROTECTED_ERROR });
+        }
       }
 
       const updates: string[] = [];
@@ -535,7 +551,7 @@ export const rolesRouter = router({
         if (roleCheck.ok === false) {
           throw new TRPCError({
             code: roleCheck.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
-            message: roleCheck.reason === 'NOT_FOUND' ? '????? ??? ?????' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
+            message: roleCheck.reason === 'NOT_FOUND' ? 'الدور غير موجود' : TEMPLATE_ROLE_ASSIGNMENT_ERROR,
           });
         }
         const scopeCheck = await assertRoleWithinActorScope(ctx.authContext, roleId);

@@ -1,3 +1,4 @@
+import ContextClientCard from '../components/ContextClientCard';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -253,6 +254,7 @@ function ProfileSidebar({ client, geoUnits }: { client: Client; geoUnits: GeoUni
 function OverviewTab({ client }: { client: Client }) {
     return (
         <div className="max-w-7xl space-y-4">
+      <ContextClientCard path={`/clients/${client.id}/snapshot`} />
             <InfoGroup title="الهوية الشخصية" icon={ShieldCheck}>
                 <InfoItem label="الرقم الوطني" value={formatWesternNumber(client.nationalId)} dir="ltr" />
                 <InfoItem label="تاريخ الميلاد" value={formatDate(client.birthDate)} />
@@ -263,40 +265,11 @@ function OverviewTab({ client }: { client: Client }) {
                 <InfoItem label="الخانة" value={formatWesternNumber(client.nationalIdBox)} />
             </InfoGroup>
 
-            <InfoGroup title="العمل والمعيشة" icon={Briefcase}>
-                <InfoItem label="المهنة" value={client.occupation} />
-                <InfoItem label="مهنة الزوجة" value={client.spouseOccupation} />
-                <InfoItem label="مصدر المياه" value={client.waterSource} />
-            </InfoGroup>
-
-            <InfoGroup title="العنوان والسجل" icon={MapPin}>
-                <InfoItem label="العنوان التفصيلي" value={client.detailedAddress} />
+      <InfoGroup title="السجل" icon={MapPin}>
                 <InfoItem label="تاريخ الإنشاء" value={formatDate(client.createdAt)} />
                 <InfoItem label="منشئ السجل" value={client.createdByUserName} />
             </InfoGroup>
 
-            {client.notes ? (
-                <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-                    <div className="mb-4 flex items-center gap-2">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
-                            <FileText className="h-4 w-4" />
-                        </div>
-                        <h3 className="text-base font-bold text-slate-800">ملاحظات الزبون</h3>
-                    </div>
-                    <div className="rich-notes prose prose-sm max-w-none leading-relaxed text-slate-600 prose-slate" dangerouslySetInnerHTML={{ __html: client.notes }} />
-                    <style>{`
-                        .rich-notes ul { list-style-type: disc; padding-inline-start: 1.5rem; margin: 1rem 0; }
-                        .rich-notes ol { list-style-type: decimal; padding-inline-start: 1.5rem; margin: 1rem 0; }
-                        .rich-notes p { margin: 0.5rem 0; }
-                        .rich-notes h1, .rich-notes h2, .rich-notes h3 { margin-top: 1.5rem; margin-bottom: 0.5rem; font-weight: bold; }
-                    `}</style>
-                </section>
-            ) : (
-                <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center text-slate-400 shadow-sm">
-                    <FileText className="mx-auto mb-2 h-7 w-7 opacity-50" />
-                    <p className="text-sm font-bold">لا توجد ملاحظات مسجلة لهذا الزبون.</p>
-                </section>
-            )}
         </div>
     );
 }
@@ -489,7 +462,26 @@ function ProfileHeaderSection({ client, geoUnits }: { client: Client; geoUnits: 
 // vertical scrollbar). Scrollbars are hidden; overflow is signalled by a
 // gradient fade and a chevron button that appear only on the side that has
 // hidden tabs. RTL-aware via Math.abs(scrollLeft).
-function ProfileTabsBar({
+export const PROFILE_TABS = [
+  { id: 'overview', label: 'نظرة عامة', icon: LayoutDashboard },
+  { id: 'contacts', label: 'التواصل', icon: Contact2 },
+  { id: 'calllog', label: 'سجل الاتصال', icon: PhoneCall },
+  { id: 'visits', label: 'الزيارات', icon: Navigation },
+  { id: 'devices', label: 'الأجهزة', icon: Cpu },
+  { id: 'purchase_history', label: 'سجل المشتريات', icon: History },
+  { id: 'parts_stock', label: 'المخزون', icon: Package },
+  { id: 'pre_offers', label: 'العروض المسبقة', icon: Sparkles },
+  { id: 'gifts', label: 'الهدايا', icon: Gift },
+  { id: 'service_requests', label: 'الطلبات', icon: FileText },
+  { id: 'rating', label: 'تقييم الالتزام', icon: Star },
+  { id: 'network', label: 'الشبكة', icon: Share2 },
+  { id: 'ownership', label: 'الملكية', icon: Users },
+  { id: 'account_statement', label: 'كشف الحساب', icon: FileText },
+  { id: 'lifecycle', label: 'دورة الحياة', icon: Route },
+  { id: 'activity', label: 'سجل التغييرات', icon: History },
+];
+
+export function ProfileTabsBar({
     tabs,
     activeId,
     onChange,
@@ -735,24 +727,7 @@ export default function ClientProfile() {
                         <main className="min-w-0">
                             <div className="sticky top-0 z-30 mb-4 border-b border-slate-200 bg-slate-50/95 backdrop-blur">
                                 <ProfileTabsBar
-                                    tabs={[
-                                        { id: 'overview', label: 'نظرة عامة', icon: LayoutDashboard },
-                                        { id: 'contacts', label: 'التواصل', icon: Contact2 },
-                                        { id: 'calllog', label: 'سجل الاتصال', icon: PhoneCall },
-                                        { id: 'visits', label: 'الزيارات', icon: Navigation },
-                                        { id: 'devices', label: 'الأجهزة', icon: Cpu },
-                                        { id: 'purchase_history', label: 'سجل المشتريات', icon: History },
-                                        { id: 'parts_stock', label: 'المخزون', icon: Package },
-                                        { id: 'pre_offers', label: 'العروض المسبقة', icon: Sparkles },
-                                        { id: 'gifts', label: 'الهدايا', icon: Gift },
-                                        { id: 'service_requests', label: 'الطلبات', icon: FileText },
-                                        { id: 'rating', label: 'تقييم الالتزام', icon: Star },
-                                        { id: 'network', label: 'الشبكة', icon: Share2 },
-                                        { id: 'ownership', label: 'الملكية', icon: Users },
-                                        { id: 'account_statement', label: 'كشف الحساب', icon: FileText },
-                                        { id: 'lifecycle', label: 'دورة الحياة', icon: Route },
-                                        { id: 'activity', label: 'سجل التغييرات', icon: History },
-                                    ].filter((tab) => tabs.some(allowedTab => allowedTab.id === tab.id))}
+          tabs={PROFILE_TABS.filter(tab => tabs.some(allowed => allowed.id === tab.id))}
                                     activeId={safeActiveTab}
                                     onChange={(id) => setActiveTab(id as any)}
                                 />
@@ -1151,7 +1126,7 @@ function ContactsTab({
                                          c.status === 'out-of-coverage' ? 'خارج تغطية' :
                                          c.status === 'unused' ? 'غير مستخدم' :
                                          c.status === 'invalid' ? 'قيمة خاطئة' :
-                                         c.status || 'غير محدد'}
+                                         'حالة غير محددة'}
                                     </span>
                                     </div>
                                 </div>

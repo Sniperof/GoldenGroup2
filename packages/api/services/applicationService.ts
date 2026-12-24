@@ -85,7 +85,7 @@ export async function createPublicApplication(body: any): Promise<PublicApplicat
 
     if (!vacancy.branchId) {
       await client.query('ROLLBACK');
-      throw createServiceError(400, { error: '?? ???? ????? ??? ???? ?????? ??? ?????? ??? ????? ????.' });
+      throw createServiceError(400, { error: 'لا يمكن تقديم طلب على هذا الشاغر لأنه غير مرتبط بفرع.' });
     }
 
     const dupResult = await checkPublicApplicationDuplicate(client, a.mobileNumber, body.jobVacancyId);

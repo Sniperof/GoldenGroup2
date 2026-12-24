@@ -1,18 +1,15 @@
+import { issueTaskResultReceipt } from '../services/resultReceipts.js';
+import { maintenanceClosers } from '../services/contractClosers.js';
 import { confirmRestoredOperation } from '../services/maintenanceDevice.js';
-/**
- * Emergency Maintenance Result — 4-phase system
- *
- * Phase 1 (pre-state):  PUT  /api/emergency-result/:taskId/pre-state
- * Phase 2 (actions):    PUT  /api/emergency-result/:taskId/actions
- * Phase 3 (post-state): PUT  /api/emergency-result/:taskId/post-state
- * Phase 4 (costs):      PUT  /api/emergency-result/:taskId/costs
- * Full result:          GET  /api/emergency-result/:taskId
- * Device history:       GET  /api/emergency-result/device/:contractId/history
- */
+import {getVisitTeamEmployeeIds} from '../policies/fieldVisitPolicy.js';
+/** DEF-045: one atomic approval per active visit attempt. */
 
+import { MaintenanceInputError, validateAttempt, validateReading } from '../services/maintenanceApproval.js';
+import {mountableCustomerParts} from '../services/customerPartsStock.js';
+import { findUnavailableSparePartsForNewCommercialUse } from '../services/catalogActiveStateService.js';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
-import { evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
+import { countOpenFaults, evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getOrBuildAuthContext, requirePermission } from '../middleware/permission.js';
@@ -45,49 +42,17 @@ import {
   getEmergencyDirectWorkshopRetrieval,
   recordEmergencyDirectWorkshopRetrieval,
 } from '../services/emergencyDirectWorkshopRetrieval.js';
-import { ResultValidationError } from '../services/visitTaskResultReflection.js';
-import { runWithChangeContext } from '../auditContext.js';
+import { ResultValidationError, TECH_STATE_COLUMN_MAP } from '../services/visitTaskResultReflection.js';
+
 import { authorize } from '../services/authorizationService.js';
-import { resolveResultReason, ResultReasonError } from '../services/resultReason.js';
+
 import { assertVisitEditable, loadVisitEditState } from '../services/visitResultRevert.js';
 import { ensureMaintenanceSnapshot, writeMaintenanceJournal } from '../services/maintenanceAttemptJournal.js';
 import { FxRateMissingError, attachUsdDues, getRateOn, snapshotMaintenanceUsdRate } from '../services/fxRates.js';
+import { loadVisitFieldCrewForTask } from '../services/visitFieldCrew.js';
 
 const router = Router();
 
-/**
- * A task the previous result created, cancelled on an edit that no longer
- * wants it — only while it still waits untouched. In planning or in a visit it
- * is real work now: the edit is refused and the task named, never left behind.
- */
-async function cancelUntouchedCreatedTask(db: PoolClient, input: {
-  sql: string;
-  params: unknown[];
-  reason: string;
-  label: string;
-}) {
-  const { rows } = await db.query<{ id: number; status: string }>(input.sql, input.params);
-  for (const created of rows) {
-    const { rows: [attempt] } = await db.query(
-      `SELECT vt.field_visit_id FROM visit_tasks vt
-         JOIN field_visits fv ON fv.id = vt.field_visit_id
-        WHERE vt.source_open_task_id = $1 AND vt.status <> 'cancelled' AND fv.status <> 'cancelled'
-        LIMIT 1`,
-      [created.id],
-    );
-    if (attempt || !['open', 'needs_follow_up'].includes(created.status)) {
-      throw new ResultValidationError(
-        `لا يمكن تغيير القرار: ${input.label} #${created.id} التي أنشأتها النتيجة السابقة دخلت الجدولة`
-          + (attempt ? ` (الزيارة #${attempt.field_visit_id})` : ''),
-        409,
-      );
-    }
-    await db.query(
-      `UPDATE open_tasks SET status = 'cancelled', cancellation_reason = $2, updated_at = NOW() WHERE id = $1`,
-      [created.id, input.reason],
-    );
-  }
-}
 
 /**
  * @swagger
@@ -329,7 +294,7 @@ async function requireVisitResultContext(req: any, res: any, next: any) {
   }
   try {
     const { rows } = await pool.query(
-      `SELECT vt.id AS "visitTaskId",
+      `SELECT ${VISIT_TEAM_COLUMNS},vt.id AS "visitTaskId",
               fv.id AS "visitId",
               fv.status AS "visitStatus",
               fv.branch_id AS "branchId",
@@ -350,18 +315,19 @@ async function requireVisitResultContext(req: any, res: any, next: any) {
       });
     }
     const authContext = await getOrBuildAuthContext(req);
+    const permission=context.visitStatus==='completed'?'field_visits.edit_results':'marketing_visits.update_result';
+    if(!authContext.isSuperAdmin && authContext.grants.find(g=>g.permission===permission)?.scope==='ASSIGNED'){
+      const employee=await actorEmployeeId(authContext.userId);
+      if(!employee||!getVisitTeamEmployeeIds(context).includes(employee))return res.status(403).json({error:'المهمة غير مسندة إليك'});
+    }
     if (context.visitStatus !== 'completed') {
       // Documenting the attempt while the visit is open (DEC-004 D9).
-      if (!authorize(authContext, { permission: 'marketing_visits.update_result' }).allowed) {
+      if (!authorize(authContext, { permission: 'marketing_visits.update_result', branchId: Number(context.branchId) }).allowed) {
         return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل نتيجة الصيانة' });
       }
       req.visitTaskResultContext = context;
       return next();
     }
-    // Owner decision 2026-12-03 (until the maintenance revert exists, DEC-027 §3):
-    // after the visit completes a maintenance result is saved again only by the
-    // results editor (D7), inside the edit window (D8), with a reason from the
-    // revert list (D18); the task log records it as result_edit with that reason.
     if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: Number(context.branchId) }).allowed) {
       return res.status(403).json({ error: 'تعديل نتيجة الصيانة بعد اكتمال الزيارة يحتاج صلاحية تعديل نتائج الزيارة' });
     }
@@ -370,20 +336,8 @@ async function requireVisitResultContext(req: any, res: any, next: any) {
     } catch (error) {
       return res.status(409).json({ error: (error as Error).message });
     }
-    let reason;
-    try {
-      reason = await resolveResultReason(pool, 'revert', {
-        reasonId: req.query.editReasonId, reasonNote: req.query.editReasonNote,
-      });
-    } catch (error) {
-      if (error instanceof ResultReasonError) return res.status(error.status).json({ error: error.message });
-      throw error;
-    }
     req.visitTaskResultContext = context;
-    return runWithChangeContext(
-      { changeContext: 'result_edit', changeReason: reason.text, visitTaskId: Number(context.visitTaskId) },
-      async () => next(),
-    );
+    return next();
   } catch (err) {
     console.error('[emergency-result] visit context guard error:', err);
     return res.status(500).json({ error: 'تعذر التحقق من سياق الزيارة' });
@@ -513,43 +467,28 @@ function membraneReadingError(body: any): string | null {
   return evaluation.status === 'invalid' ? membraneEfficiencyIssueMessage(evaluation.issue) : null;
 }
 
-// سجل الحركات المالية لنتيجة الصيانة: تكلفة الخدمة (charge) والمبلغ المحصّل (payment).
-// النتيجة تراكمية على مستوى المهمة (المحاولة الثانية تكمل على الأولى)، فتُكتب حركة واحدة
-// لكل (المهمة، زيارة المحاولة، النوع) بقيمة «التراكمي − ما سجّلته محاولات سابقة».
-// أول حفظ بمبلغ فعلي داخل المحاولة يثبّتها (السجل append-only)؛ النقصان لا يُعكس هنا.
-// Legacy rows keyed by costsId (before per-attempt booking) count as earlier attempts.
+// The invoice is cumulative. Each ledger entry is only this attempt’s amount.
 export async function recordMaintenanceMovement(
   db: PoolClient,
-  m: { taskId: number; taskType: string; visitTaskId: number; kind: 'charge' | 'payment'; cumulativeSyp: number; recordedBy: number | null },
+  m: { taskId: number; taskType: string; visitTaskId: number; kind: 'charge' | 'payment'; attemptSyp: number; recordedBy: number | null },
 ) {
   const { rows } = await db.query(
     `SELECT client_id, branch_id, contract_id FROM open_tasks WHERE id = $1 LIMIT 1`,
     [m.taskId],
   );
   const ot = rows[0];
-  if (!ot?.client_id || !(m.visitTaskId > 0)) return;
+  if (!ot?.client_id || !m.visitTaskId) return;
   const isPeriodic = m.taskType === 'periodic_maintenance';
   const sourceType = isPeriodic ? 'periodic_maintenance' : 'emergency_maintenance';
-  // Installment charges (maintenance_installment, booked at confirm) are part of the
-  // same cost, so they count as already booked.
-  const { rows: bookedRows } = await db.query<{ booked: string }>(
-    `SELECT COALESCE(SUM(amount_syp), 0) AS booked
-       FROM financial_movements
-      WHERE source_id = $2 AND kind = $3
-        AND (
-          (source_type = $1 AND source_ref_id IS DISTINCT FROM $4)
-          OR ($3 = 'charge' AND source_type = 'maintenance_installment')
-        )`,
-    [sourceType, m.taskId, m.kind, m.visitTaskId],
-  );
-  const delta = m.cumulativeSyp - Number(bookedRows[0]?.booked ?? 0);
+  const delta = m.attemptSyp;
   const serviceLabel = isPeriodic ? 'صيانة دورية' : 'صيانة طارئة';
-  await recordMovement(db, {
+  const inserted = await recordMovement(db, {
     clientId: Number(ot.client_id), occurredAt: new Date(), kind: m.kind, amountSyp: delta,
     sourceType, sourceId: m.taskId, sourceRefId: m.visitTaskId, contractId: ot.contract_id ?? null,
     description: `${m.kind === 'charge' ? 'تكلفة' : 'تحصيل'} ${serviceLabel} (مهمة #${m.taskId})`,
     occurredBranchId: ot.branch_id ?? null, recordedBy: m.recordedBy,
   });
+  if(!inserted) throw new ResultValidationError("تعذر تسجيل الحركة المالية",409);
 }
 
 // Active service agreement covering a device today (DEC-CT-02, decision 2026-10-19):
@@ -576,19 +515,6 @@ export async function recordMaintenanceInstallmentCharges(
   m: { taskId: number; taskType: string; installmentIds: number[]; recordedBy: number | null },
 ) {
   if (m.installmentIds.length === 0) return;
-  // Guard: a cost booked in full before installment plans were split (legacy) already
-  // covers these installments — booking them again would double the debt.
-  const { rows: guard } = await db.query<{ booked: string; total: string; inst: string }>(
-    `SELECT
-       (SELECT COALESCE(SUM(amount_syp), 0) FROM financial_movements
-         WHERE source_id = $1 AND kind = 'charge'
-           AND source_type IN ('periodic_maintenance', 'emergency_maintenance', 'maintenance_installment')) AS booked,
-       (SELECT COALESCE(MAX(c.total_cost), 0) FROM emergency_result_costs c
-          JOIN open_tasks ot ON ot.em_costs_id = c.id WHERE ot.id = $1) AS total,
-       (SELECT COALESCE(SUM(amount_syp), 0) FROM emergency_installments WHERE id = ANY($2::int[])) AS inst`,
-    [m.taskId, m.installmentIds],
-  );
-  if (Number(guard[0].booked) + Number(guard[0].inst) > Number(guard[0].total)) return;
   const { rows } = await db.query(
     `SELECT i.id, i.installment_number, i.due_date, i.amount_syp,
             ot.client_id, ot.branch_id, ot.contract_id
@@ -601,13 +527,14 @@ export async function recordMaintenanceInstallmentCharges(
   const serviceLabel = m.taskType === 'periodic_maintenance' ? 'صيانة دورية' : 'صيانة طارئة';
   for (const i of rows) {
     if (!i.client_id) continue;
-    await recordMovement(db, {
+    const installmentCharge=await recordMovement(db, {
       clientId: Number(i.client_id), occurredAt: i.due_date, kind: 'charge', amountSyp: Number(i.amount_syp),
       sourceType: 'maintenance_installment', sourceId: m.taskId, sourceRefId: Number(i.id),
       contractId: i.contract_id ?? null,
       description: `استحقاق قسط رقم ${i.installment_number} — ${serviceLabel} (مهمة #${m.taskId})`,
       occurredBranchId: i.branch_id ?? null, recordedBy: m.recordedBy,
     });
+    if(!installmentCharge) throw new ResultValidationError("تعذر إثبات استحقاق القسط",409);
   }
 }
 
@@ -643,8 +570,8 @@ async function listTaskParts(db: Pick<PoolClient, 'query'>, taskId: number) {
   return rows.map((r: any) => ({ ...r, unitPrice: Number(r.unitPrice), lineTotal: Number(r.lineTotal) }));
 }
 
-async function getTaskMeta(taskId: number) {
-  const { rows } = await pool.query(
+async function getTaskMeta(taskId: number, db: Pick<PoolClient, "query"> = pool) {
+  const { rows } = await db.query(
     `SELECT ot.id, ot.status, ot.contract_id AS "contractId",
             ot.task_type AS "taskType",
             ot.em_pre_state_id AS "preStateId", ot.em_post_state_id AS "postStateId",
@@ -665,6 +592,7 @@ async function getTaskMeta(taskId: number) {
             ot.team_snapshot AS "teamSnapshot",
             ot.created_at AS "taskDate",
             c.name AS "clientName", c.mobile AS "clientPhone",
+            COALESCE(ot.service_branch_id, ctr.service_branch_id, ot.branch_id) AS "serviceBranchId",
             ctr.contract_number AS "contractRef"
        FROM open_tasks ot
        LEFT JOIN clients c ON c.id = ot.client_id
@@ -762,10 +690,10 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
 
     // Phase 6b — expose problems + source path so the wizard can dispatch V1/V2.
     const problemServiceRequestId = meta.problemServiceRequestId ?? meta.sourceServiceRequestId ?? null;
-    const isNewPath = problemServiceRequestId != null;
     let problems: any[] = [];
     let derivedOutcome: { outcome: string; counts: Record<string, number>; total: number } | null = null;
-    if (isNewPath) {
+    // A task without a request keeps its faults on itself (migration 538).
+    {
       const problemsRes = await pool.query(
         `SELECT id,
                 service_request_id AS "serviceRequestId",
@@ -780,6 +708,7 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
                 resolved_at AS "resolvedAt",
                 resolution_recorded_by_user_id AS "resolutionRecordedByUserId",
                 repaired_by_employee_id AS "repairedByEmployeeId",
+                (SELECT e.name FROM employees e WHERE e.id = repaired_by_employee_id) AS "repairedByEmployeeName",
                 resolution_visit_task_id AS "resolutionVisitTaskId",
                 resolution_notes AS "resolutionNotes",
                 no_resolve_reason AS "noResolveReason",
@@ -789,11 +718,35 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
           ORDER BY created_at ASC`,
         [taskId],
       );
-      problems = problemsRes.rows;
-      derivedOutcome = await computeDerivedOutcome(taskId);
+      // pg returns BIGSERIAL ids as strings; the wizard and approval require numeric ids.
+      problems = problemsRes.rows.map(problem => ({ ...problem, id: Number(problem.id) }));
+      if (problemServiceRequestId != null || problems.length > 0) derivedOutcome = await computeDerivedOutcome(taskId);
     }
 
+    // DEF-048: «الفني الذي أصلح» comes from the visit's own field crew, not the
+    // employee directory. The visit task named by the screen, else the task's latest.
+    const crew = await loadVisitFieldCrewForTask(taskId, req.query.visitTaskId);
+    const fieldCrew = crew
+      ? {
+          visitTaskId: crew.visitTaskId,
+          members: crew.members.map(({ id, name, slotLabel, isLead }) => ({ id, name, slotLabel, isLead })),
+          defaultEmployeeId: crew.defaultEmployeeId,
+        }
+      : null;
+
+    const {rows:attempts}=await pool.query(`
+      SELECT vt.id AS "visitTaskId",vt.field_visit_id AS "visitId",r.final_decision AS decision,
+        e.payload->'detail' AS detail, e.payload->'after'->'preState' AS pre,
+        e.payload->'after'->'postState' AS post
+      FROM visit_tasks vt JOIN visit_task_results r ON r.visit_task_id=vt.id AND r.reverted_at IS NULL
+      JOIN LATERAL (SELECT payload FROM task_result_effects WHERE visit_task_result_id=r.id AND effect_type=vt.task_type
+        ORDER BY id DESC LIMIT 1) e ON true
+      WHERE vt.source_open_task_id=$1 AND e.payload->'detail'->>'version'='1'
+      ORDER BY r.created_at,r.id`,[taskId]);
     res.json({
+      employeeClosers: await maintenanceClosers(pool, Number(meta.serviceBranchId)),
+      attempts:attempts.map(a=>({visitTaskId:a.visitTaskId,visitId:a.visitId,decision:a.decision,
+        ...a.detail,preState:a.detail.operational?null:historicalReading(a.pre),postState:a.detail.operational?null:historicalReading(a.post)})),
       taskId,
       taskMeta: {
         clientName:   meta.clientName   ?? null,
@@ -803,15 +756,6 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
         sourceServiceRequestId: meta.sourceServiceRequestId ?? null,
         problemServiceRequestId,
         installedDeviceId:      meta.installedDeviceId ?? null,
-        // Technician derived from team_snapshot (one technician per team).
-        // Field is exposed flat so the wizard can auto-fill repaired_by.
-        technicianEmployeeId:
-          meta.teamSnapshot?.technician?.id
-            ?? meta.teamSnapshot?.technicianEmployeeId
-            ?? null,
-        technicianName:
-          meta.teamSnapshot?.technician?.name
-            ?? null,
         // Periodic visit fees are covered by this agreement (null = not covered).
         serviceAgreementCoverage: meta.taskType === 'periodic_maintenance'
           ? await findCoveringServiceAgreement(pool, meta.installedDeviceId ?? null)
@@ -820,6 +764,7 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
       periodicAttachmentCandidate,
       directWorkshopRetrieval,
       problems,
+      fieldCrew,
       derivedOutcome,
       phases: {
         preState:  preRow  ? mapTechState(preRow)  : null,
@@ -855,301 +800,114 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
   }
 });
 
-// ── PUT /:taskId/pre-state — save Phase 1 ────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/pre-state:
- *   put:
- *     tags: [Emergency Results]
- *     summary: Save or update phase 1 pre-state
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             $ref: '#/components/schemas/DeviceTechnicalState'
- *     responses:
- *       200:
- *         description: Pre-state saved successfully
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/DeviceTechnicalState'
- *       401:
- *         description: Unauthorized
- *       404:
- *         description: Task not found
- *       500:
- *         description: Server error
- */
-router.put('/:taskId/pre-state', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  try {
-    const taskId = Number(req.params.taskId);
-    const meta = await getTaskMeta(taskId);
-    if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
+function historicalReading(row:any){
+  if(!row)return null;
+  return Object.fromEntries(Object.entries(TECH_STATE_COLUMN_MAP).map(([field,column])=>[field,row[column]??null]));
+}
 
-    const b = req.body ?? {};
-    const membraneError = membraneReadingError(b);
-    if (membraneError) return res.status(400).json({ error: membraneError });
-    const recordedBy = (req.authContext as any)?.userId ?? null;
-
-    const fields = [
-      'water_source_type', 'water_source_tds', 'water_pressure', 'has_pressure_regulator',
-      'tap_tds_before', 'pump_pressure', 'membrane_output_tds', 'membrane_input_tds',
-      'membrane_flow', 'flow_cup_size',
-      'sterilization_transformer', 'uv_lamp', 'sterilization_sleeve',
-      'high_pressure_tds', 'low_pressure_switch', 'tank_tds',
-      'valve_type', 'pump_transformer', 'has_fifth_tap', 'device_connection',
-      'additional_notes',
-    ];
-    const camel: Record<string, string> = {
-      water_source_type: 'waterSourceType', water_source_tds: 'waterSourceTds',
-      water_pressure: 'waterPressure', has_pressure_regulator: 'hasPressureRegulator',
-      tap_tds_before: 'tapTdsBefore', pump_pressure: 'pumpPressure',
-      membrane_output_tds: 'membraneOutputTds', membrane_input_tds: 'membraneInputTds',
-      membrane_flow: 'membraneFlow', flow_cup_size: 'flowCupSize',
-      sterilization_transformer: 'sterilizationTransformer', uv_lamp: 'uvLamp',
-      sterilization_sleeve: 'sterilizationSleeve', high_pressure_tds: 'highPressureTds',
-      low_pressure_switch: 'lowPressureSwitch', tank_tds: 'tankTds',
-      valve_type: 'valveType', pump_transformer: 'pumpTransformer',
-      has_fifth_tap: 'hasFifthTap', device_connection: 'deviceConnection',
-      additional_notes: 'additionalNotes',
-    };
-
-    let stateId = meta.preStateId;
-    // A health reading is keyed on the physical device (constitution 01i §2) —
-    // refuse explicitly rather than hit a raw constraint error.
-    if (!stateId && !meta.installedDeviceId) {
-      return res.status(400).json({ error: 'لا يمكن تسجيل حالة فنية لمهمة بلا جهاز مرتبط' });
-    }
-    const visitTaskId = Number((req as any).visitTaskResultContext.visitTaskId);
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      await ensureMaintenanceSnapshot(db, { visitTaskId, openTaskId: taskId });
-      if (stateId) {
-        // Update existing
-        const sets = fields.map((f, i) => `${f} = $${i + 1}`);
-        const vals = fields.map(f => b[camel[f]] ?? null);
-        await db.query(
-          `UPDATE device_technical_states SET ${sets.join(', ')} WHERE id = $${fields.length + 1}`,
-          [...vals, stateId],
-        );
-      } else {
+async function applyReading(db:PoolClient, taskId:number, meta:any, phase:'pre'|'post', b:any, recordedBy:number) {
+    validateReading(b);
+    const issue=membraneReadingError(b);
+    if(issue) throw new ResultValidationError(issue);
+    if(!meta.installedDeviceId) throw new ResultValidationError('الجهاز مطلوب');
+    const camel=Object.fromEntries(Object.entries(TECH_STATE_COLUMN_MAP).map(([k,c])=>[c,k]));
+    const fields=Object.keys(camel);
+    let stateId;
         const cols = ['open_task_id', 'installed_device_id', 'contract_id', 'task_type_snapshot', 'phase', 'recorded_by', ...fields];
-        const vals = [taskId, meta.installedDeviceId, meta.contractId ?? null, meta.taskType ?? null, 'pre', recordedBy, ...fields.map(f => b[camel[f]] ?? null)];
-        const params = vals.map((_, i) => `$${i + 1}`);
+        const vals = [taskId, meta.installedDeviceId, meta.contractId ?? null, meta.taskType ?? null, phase, recordedBy, ...fields.map(f => b[camel[f]] ?? null)];
+        const params = vals.map((_,i)=>'$'+(i+1));
         const { rows } = await db.query(
           `INSERT INTO device_technical_states (${cols.join(', ')}) VALUES (${params.join(', ')}) RETURNING id`,
           vals,
         );
         stateId = rows[0].id;
-        await db.query('UPDATE open_tasks SET em_pre_state_id = $1 WHERE id = $2', [stateId, taskId]);
-      }
-      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: taskId, taskType: meta.taskType });
-      await db.query('COMMIT');
-    } catch (err) {
-      await db.query('ROLLBACK');
-      throw err;
-    } finally {
-      db.release();
+        await db.query(`UPDATE open_tasks SET em_${phase}_state_id = $1 WHERE id = $2`, [stateId, taskId]);
+
+}
+
+router.post('/:taskId/approve', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req,res)=>{
+  const db=await pool.connect();
+  const draft=req.body;
+  const {visitTaskId,openTaskId:taskId}=attemptOf(req);
+  const context=(req as any).visitTaskResultContext;
+  const recordedBy=Number((req.authContext as any).userId);
+  try{
+    await db.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+    const {rows:[locked]}=await db.query(`SELECT ${VISIT_TEAM_COLUMNS}, ot.client_id, ot.branch_id, vt.status, fv.status visit_status,
+      EXISTS(SELECT 1 FROM visit_task_results r WHERE r.visit_task_id=vt.id AND reverted_at IS NULL) AS saved
+      FROM visit_tasks vt JOIN open_tasks ot ON ot.id=vt.source_open_task_id
+      JOIN field_visits fv ON fv.id=vt.field_visit_id
+      WHERE vt.id=$1 AND ot.id=$2 AND fv.id=$3 AND fv.branch_id=$4 AND vt.task_type=ot.task_type AND ot.client_id=fv.client_id
+      FOR UPDATE OF vt,ot,fv`,[visitTaskId,taskId,context.visitId,context.branchId]);
+    if(!locked || !locked.client_id || locked.saved || locked.visit_status!==context.visitStatus ||
+       !['pending','in_progress'].includes(locked.status))
+      throw new ResultValidationError('تغيّرت المهمة أو اعتُمدت النتيجة، أعد تحميل الزيارة',409);
+    if(context.visitStatus==='completed') {
+      const edit=await loadVisitEditState(db,context.visitId);
+      assertVisitEditable(edit,{completingSession:true});
+      if(!edit.editSessionId)throw new ResultValidationError('جلسة التعديل مغلقة',409);
+      const prior=await db.query('SELECT id,revert_operation_id FROM visit_task_results WHERE visit_task_id=$1 AND reverted_at IS NOT NULL ORDER BY reverted_at DESC LIMIT 1',[visitTaskId]);
+      if(prior.rows[0]?.revert_operation_id)await db.query("SELECT set_config('app.reference_id',$1,true)",[String(prior.rows[0].revert_operation_id)]);
+      if(!prior.rowCount) throw new ResultValidationError('يجب التراجع عن النتيجة أولاً',409);
     }
-
-    const { rows: updated } = await pool.query(
-      `SELECT ${TECH_STATE_FIELDS} FROM device_technical_states WHERE id = $1`, [stateId],
-    );
-    res.json(mapTechState(updated[0]));
-  } catch (err: any) {
-    console.error('[emergency-result] pre-state error:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── PUT /:taskId/post-state — save Phase 3 (same fields, phase='post') ────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/post-state:
- *   put:
- *     tags: [Emergency Results]
- *     summary: Save or update phase 3 post-state
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             $ref: '#/components/schemas/DeviceTechnicalState'
- *     responses:
- *       200:
- *         description: Post-state saved successfully
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/DeviceTechnicalState'
- *       401:
- *         description: Unauthorized
- *       404:
- *         description: Task not found
- *       500:
- *         description: Server error
- */
-router.put('/:taskId/post-state', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  try {
-    const taskId = Number(req.params.taskId);
-    const meta = await getTaskMeta(taskId);
-    if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
-
-    const b = req.body ?? {};
-    const membraneError = membraneReadingError(b);
-    if (membraneError) return res.status(400).json({ error: membraneError });
-    const recordedBy = (req.authContext as any)?.userId ?? null;
-
-    const fields = [
-      'water_source_type', 'water_source_tds', 'water_pressure', 'has_pressure_regulator',
-      'tap_tds_before', 'pump_pressure', 'membrane_output_tds', 'membrane_input_tds',
-      'membrane_flow', 'flow_cup_size',
-      'sterilization_transformer', 'uv_lamp', 'sterilization_sleeve',
-      'high_pressure_tds', 'low_pressure_switch', 'tank_tds',
-      'valve_type', 'pump_transformer', 'has_fifth_tap', 'device_connection',
-      'additional_notes',
-    ];
-    const camel: Record<string, string> = {
-      water_source_type: 'waterSourceType', water_source_tds: 'waterSourceTds',
-      water_pressure: 'waterPressure', has_pressure_regulator: 'hasPressureRegulator',
-      tap_tds_before: 'tapTdsBefore', pump_pressure: 'pumpPressure',
-      membrane_output_tds: 'membraneOutputTds', membrane_input_tds: 'membraneInputTds',
-      membrane_flow: 'membraneFlow', flow_cup_size: 'flowCupSize',
-      sterilization_transformer: 'sterilizationTransformer', uv_lamp: 'uvLamp',
-      sterilization_sleeve: 'sterilizationSleeve', high_pressure_tds: 'highPressureTds',
-      low_pressure_switch: 'lowPressureSwitch', tank_tds: 'tankTds',
-      valve_type: 'valveType', pump_transformer: 'pumpTransformer',
-      has_fifth_tap: 'hasFifthTap', device_connection: 'deviceConnection',
-      additional_notes: 'additionalNotes',
+    const permission=context.visitStatus==='completed'?'field_visits.edit_results':'marketing_visits.update_result';
+    if(req.authContext?.grants.find(g=>g.permission===permission)?.scope==='ASSIGNED'&&!req.authContext.isSuperAdmin){
+      const actor=await actorEmployeeId(recordedBy);
+      if(!actor||!getVisitTeamEmployeeIds(locked).includes(actor))throw new ResultValidationError('تغيّر إسناد المهمة',403);
+    }
+    await db.query("SELECT set_config('app.visit_task_id',$1,true),set_config('app.change_context',$2,true)",[String(visitTaskId),context.visitStatus==='completed'?'result_redo':'visit_result']);
+    const meta=await getTaskMeta(taskId,db);
+    const problemRequestId = meta?.problemServiceRequestId ?? meta?.sourceServiceRequestId ?? null;
+    if(!meta) throw new ResultValidationError('المهمة غير موجودة');
+    const selectedCloser = draft?.costs?.closingEmployeeId;
+    if (!Number.isInteger(selectedCloser) || selectedCloser <= 0 || selectedCloser > 2147483647) {
+      throw new ResultValidationError('يجب اختيار موظف التسكير قبل اعتماد النتيجة');
+    }
+    const eligible = await maintenanceClosers(db, Number(meta.serviceBranchId), selectedCloser);
+    if (!eligible.length) throw new ResultValidationError('موظف التسكير غير مؤهل لفرع الخدمة');
+    await ensureMaintenanceSnapshot(db,attemptOf(req));
+    const {editableParts,entries,installments,pCost,operational}=validateAttempt(draft);
+    const links:any[]=[];
+    const existingParts=await db.query('SELECT id FROM emergency_result_parts WHERE visit_task_id=$1 UNION ALL SELECT id FROM device_installed_parts WHERE visit_task_id=$1',[visitTaskId]);
+    if(existingParts.rowCount)throw new ResultValidationError('توجد قطع سابقة لهذه المحاولة تحتاج مراجعة قبل الاعتماد',409);
+    const reasonCheck=async(category:string,id:unknown,text:unknown)=>{
+      const {rows:[reason]}=await db.query('SELECT value FROM system_lists WHERE id=$1 AND category=$2 AND is_active',[id,category]);
+      if(!reason || (/أخرى|اخرى|آخر|other/i.test(reason.value)&&!String(text??'').trim()))
+        throw new ResultValidationError('اختر سبباً صالحاً ووضّح السبب الآخر');
     };
-
-    let stateId = meta.postStateId;
-    // Insert new — device-keyed health reading (constitution 01i §2).
-    if (!stateId && !meta.installedDeviceId) {
-      return res.status(400).json({ error: 'لا يمكن تسجيل حالة فنية لمهمة بلا جهاز مرتبط' });
+    if(Number(draft.costs.discountPercentage)>0) await reasonCheck('discount_reason',draft.costs.discountReasonId,draft.costs.discountReasonText);
+    for(const p of editableParts){
+      if(p.executionStatus==='not_replaced_customer_refused')await reasonCheck('part_customer_refusal_reason',p.customerRefusalReasonId,p.customerRefusalReasonText);
+      if(p.executionStatus==='replaced'&&p.oldPart==='left')await reasonCheck('part_no_retrieval_reason',p.noRetrievalReasonId,p.noRetrievalReasonText);
     }
-    const visitTaskId = Number((req as any).visitTaskResultContext.visitTaskId);
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      await ensureMaintenanceSnapshot(db, { visitTaskId, openTaskId: taskId });
-      if (stateId) {
-        const sets = fields.map((f, i) => `${f} = $${i + 1}`);
-        const vals = fields.map(f => b[camel[f]] ?? null);
-        await db.query(
-          `UPDATE device_technical_states SET ${sets.join(', ')} WHERE id = $${fields.length + 1}`,
-          [...vals, stateId],
-        );
-      } else {
-        const cols = ['open_task_id', 'installed_device_id', 'contract_id', 'task_type_snapshot', 'phase', 'recorded_by', ...fields];
-        const vals = [taskId, meta.installedDeviceId, meta.contractId ?? null, meta.taskType ?? null, 'post', recordedBy, ...fields.map(f => b[camel[f]] ?? null)];
-        const params = vals.map((_, i) => `$${i + 1}`);
-        const { rows } = await db.query(
-          `INSERT INTO device_technical_states (${cols.join(', ')}) VALUES (${params.join(', ')}) RETURNING id`,
-          vals,
-        );
-        stateId = rows[0].id;
-        await db.query('UPDATE open_tasks SET em_post_state_id = $1 WHERE id = $2', [stateId, taskId]);
+    // DEC-012 §5 (2026-12-21): a new part comes from the active catalog. An
+    // inactive part stays accepted only when this task already recorded it, or
+    // when it is handed from the customer's stock (sourceDeliveryId, fromCustomerStock).
+    const catalogIds=editableParts.filter((p:any)=>!p.fromCustomerStock&&!p.sourceDeliveryId&&p.sparePartId).map((p:any)=>p.sparePartId);
+    const unavailable=await findUnavailableSparePartsForNewCommercialUse(db,catalogIds);
+    if(unavailable.length){
+      const {rows:used}=await db.query<{id:number}>(
+        'SELECT DISTINCT spare_part_id AS id FROM emergency_result_parts WHERE open_task_id=$1 AND spare_part_id = ANY($2::int[])',
+        [taskId,unavailable.map(u=>Number(u.id))]);
+      const usedIds=new Set(used.map(r=>Number(r.id)));
+      const blocked=unavailable.filter(u=>!usedIds.has(Number(u.id)));
+      if(blocked.length)
+        throw new ResultValidationError(`القطعة «${blocked.map(b=>b.name??('#'+b.id)).join('، ')}» غير نشطة في الكتالوج؛ اختر قطعة نشطة`,409);
+    }
+    if(!operational){
+      await applyReading(db,taskId,meta,'pre',draft.preState,recordedBy);
+      await applyReading(db,taskId,meta,'post',draft.postState,recordedBy);
+      if(editableParts.some((p:any)=>p.sourceDeliveryId||p.fromCustomerStock)){
+        const available=await mountableCustomerParts(db,taskId,true);
+        for(const p of editableParts.filter((x:any)=>x.sourceDeliveryId||x.fromCustomerStock)){
+          const row=available.find(r=>p.fromCustomerStock?r.fromCustomerStock&&Number(r.sparePartId)===Number(p.sparePartId):Number(r.id)===Number(p.sourceDeliveryId));
+          if(!row || Number(row.sparePartId)!==Number(p.sparePartId) || row.remaining<Number(p.quantity))
+            throw new ResultValidationError('تعذر إثبات مصدر القطعة أو الكمية المتاحة',409);
+          row.remaining-=Number(p.quantity);
+          p.partNameSnapshot=row.partNameSnapshot;
+          p.partCodeSnapshot=row.partCodeSnapshot;
+        }
       }
-      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: taskId, taskType: meta.taskType });
-      await db.query('COMMIT');
-    } catch (err) {
-      await db.query('ROLLBACK');
-      throw err;
-    } finally {
-      db.release();
-    }
-
-    const { rows: updated } = await pool.query(
-      `SELECT ${TECH_STATE_FIELDS} FROM device_technical_states WHERE id = $1`, [stateId],
-    );
-    res.json(mapTechState(updated[0]));
-  } catch (err: any) {
-    console.error('[emergency-result] post-state error:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── PUT /:taskId/actions — save Phase 2 ──────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/actions:
- *   put:
- *     tags: [Emergency Results]
- *     summary: Save or update phase 2 maintenance actions
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             $ref: '#/components/schemas/EmergencyMaintenanceAction'
- *     responses:
- *       200:
- *         description: Actions saved successfully
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/EmergencyMaintenanceAction'
- *       401:
- *         description: Unauthorized
- *       404:
- *         description: Task not found
- *       500:
- *         description: Server error
- */
-router.put('/:taskId/actions', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  const taskId = Number(req.params.taskId);
-  const meta = await getTaskMeta(taskId);
-  if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
-
   const {
     actionTypeId,
     actionsTaken,
@@ -1159,23 +917,14 @@ router.put('/:taskId/actions', requirePermission('marketing_visits.update_result
     /** Updates to existing problems on this open_task.
      *  Each entry: { problemId, status, reason?, repairedByEmployeeId?,
      *                resolutionRecordedByUserId?, resolutionNotes?,
-     *                resolutionVisitTaskId? }
-     *  Ignored when source_service_request_id IS NULL (legacy path). */
+     *                resolutionVisitTaskId? } */
     problemsStatusUpdates,
     /** Field-discovery problems added during the visit (٠.١٩.ط).
      *  Each entry: { installedDeviceId, problemTypeId, details?,
      *                creatorRoleSnapshot? }
-     *  Ignored when source_service_request_id IS NULL. */
+     *  They join the task's request, or the task itself when it has none. */
     newProblems,
-  } = req.body ?? {};
-  const recordedBy = (req.authContext as any)?.userId ?? null;
-  const problemServiceRequestId = meta.problemServiceRequestId ?? meta.sourceServiceRequestId ?? null;
-  const isNewPath = problemServiceRequestId != null;
-
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    await ensureMaintenanceSnapshot(db, attemptOf(req));
+  } = draft.actions ?? {};
 
     // ── Legacy block: emergency_maintenance_actions (unchanged behavior) ────
     let actionId = meta.actionId;
@@ -1198,50 +947,44 @@ router.put('/:taskId/actions', requirePermission('marketing_visits.update_result
       await db.query('UPDATE open_tasks SET em_action_id = $1 WHERE id = $2', [actionId, taskId]);
     }
 
-    // ── Phase 6 new-path block: service_request_problems writes ─────────────
+    // ── Faults: service_request_problems writes ─────────────
     const newProblemsCreated: Array<{ id: number; status: string }> = [];
     const problemsUpdated: Array<{ id: number; from: string; to: string }> = [];
 
-    if (isNewPath) {
+    const temporaryProblemIds = new Map<number, number>();
+    {
       // 1. Add field-discovery problems first so their IDs can be referenced
       //    by later status updates if the frontend bundles them.
       if (Array.isArray(newProblems) && newProblems.length > 0) {
         for (const np of newProblems) {
-          if (!np?.installedDeviceId || !np?.problemTypeId) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({
-              error: 'newProblems entry missing installedDeviceId or problemTypeId',
-            });
+          if (Number(np?.installedDeviceId) !== Number(meta.installedDeviceId) || !np?.installedDeviceId || !np?.problemTypeId) {
+
+            throw new ResultValidationError('newProblems entry missing installedDeviceId or problemTypeId');
+          }
+          const temporaryId = np.temporaryId;
+          if (temporaryId != null && (!Number.isSafeInteger(temporaryId) || temporaryId >= 0 || temporaryProblemIds.has(temporaryId))) {
+            throw new ResultValidationError('معرّف عطل المسودة غير صالح أو مكرر');
           }
           const result = await addProblem(
             {
-              serviceRequestId: problemServiceRequestId,
+              serviceRequestId: problemRequestId,
+              openTaskId: taskId,
               installedDeviceId: Number(np.installedDeviceId),
               problemTypeId: Number(np.problemTypeId),
               details: np.details ?? null,
               addedDuringPhase: 'field_discovery',
               createdByUserId: recordedBy ?? 0,
-              creatorRoleSnapshot: np.creatorRoleSnapshot ?? 'technician',
+              creatorRoleSnapshot: 'technician',
               actorRole: 'operator',
             },
             db,
           );
           if (result.ok !== true) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({
-              error: result.code,
-              message: result.message ?? null,
-              phase: 'field_discovery',
-            });
+
+            throw new ResultValidationError(result.code);
           }
+          if (temporaryId != null) temporaryProblemIds.set(temporaryId, Number(result.data.id));
           newProblemsCreated.push({ id: result.data.id, status: result.data.status });
-          // Stamp the new problem onto this open_task so it shows up in queries.
-          await db.query(
-            `UPDATE service_request_problems
-                SET open_task_id = $2, updated_at = NOW()
-              WHERE id = $1`,
-            [result.data.id, taskId],
-          );
         }
       }
 
@@ -1249,140 +992,135 @@ router.put('/:taskId/actions', requirePermission('marketing_visits.update_result
       if (Array.isArray(problemsStatusUpdates) && problemsStatusUpdates.length > 0) {
         for (const u of problemsStatusUpdates) {
           if (!u?.problemId || !u?.status) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({
-              error: 'problemsStatusUpdates entry missing problemId or status',
-            });
+
+            throw new ResultValidationError('problemsStatusUpdates entry missing problemId or status');
           }
+          if (!Number.isSafeInteger(u.problemId)) throw new ResultValidationError('معرّف العطل غير صالح');
+          const problemId = u.problemId < 0 ? temporaryProblemIds.get(u.problemId) : u.problemId;
+          if (!problemId) throw new ResultValidationError('عطل المسودة غير موجود');
           // Sanity-check: the problem must belong to this open_task.
           const { rows: own } = await db.query<{ open_task_id: number | null }>(
             `SELECT open_task_id FROM service_request_problems
               WHERE id = $1 AND deleted_at IS NULL`,
-            [Number(u.problemId)],
+            [problemId],
           );
           if (own.length === 0) {
-            await db.query('ROLLBACK');
-            return res.status(404).json({
-              error: 'problem_not_found',
-              problemId: u.problemId,
-            });
+
+            throw new ResultValidationError('problem_not_found');
           }
-          if (own[0].open_task_id !== taskId) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({
-              error: 'problem_not_on_this_open_task',
-              problemId: u.problemId,
-            });
+          if (Number(own[0].open_task_id) !== taskId) {
+
+            throw new ResultValidationError('problem_not_on_this_open_task');
           }
           const result = await changeProblemStatus(
             {
-              problemId: Number(u.problemId),
+              problemId: problemId,
               toStatus: u.status,
               actorUserId: recordedBy ?? 0,
               actorRole: 'operator',
-              resolutionRecordedByUserId: u.resolutionRecordedByUserId ?? recordedBy ?? null,
+              resolutionRecordedByUserId: recordedBy,
               repairedByEmployeeId: u.repairedByEmployeeId ?? null,
-              resolutionVisitTaskId: u.resolutionVisitTaskId ?? null,
+              resolutionVisitTaskId: visitTaskId,
               resolutionNotes: u.resolutionNotes ?? null,
+              noResolveReason: u.reason ?? null,
               reason: u.reason ?? null,
             },
             db,
           );
           if (result.ok !== true) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({
-              error: result.code,
-              message: result.message ?? null,
-              problemId: u.problemId,
-            });
+
+            throw new ResultValidationError(result.code);
           }
-          problemsUpdated.push({ id: Number(u.problemId), from: result.data.from, to: result.data.to });
+          problemsUpdated.push({ id: problemId, from: result.data.from, to: result.data.to });
         }
       }
     }
 
-    // ── Read back the action row for the response ──────────────────────────
-    const { rows } = await db.query(
-      `SELECT ema.id, ema.action_type_id AS "actionTypeId", eat.arabic_label AS "actionTypeLabel",
-              ema.actions_taken AS "actionsTaken", ema.parts_used AS "partsUsed",
-              ema.technician_notes AS "technicianNotes", ema.updated_at AS "updatedAt"
-         FROM emergency_maintenance_actions ema
-         LEFT JOIN emergency_action_types eat ON eat.id = ema.action_type_id
-        WHERE ema.id = $1`, [actionId],
-    );
+      for (const p of editableParts) {
+        if (!p.partNameSnapshot?.trim()) continue;
+        const executionStatus = ['replaced', 'delivered_to_customer_stock', 'not_replaced_customer_refused', 'not_replaced_unavailable', 'not_replaced_technician_decision'].includes(p.executionStatus)
+          ? p.executionStatus
+          : (p.placementState === 'customer_stock' ? 'delivered_to_customer_stock' : 'replaced');
+        const customerDecision = ['approved', 'refused', 'not_required'].includes(p.customerDecision)
+          ? p.customerDecision
+          : executionStatus === 'not_replaced_customer_refused'
+            ? 'refused'
+            : ['replaced', 'delivered_to_customer_stock'].includes(executionStatus)
+              ? 'approved'
+              : 'not_required';
+        const added = await db.query(
+          `INSERT INTO emergency_result_parts
+             (open_task_id, spare_part_id, part_name_snapshot, part_code_snapshot,
+              maintenance_type, unit_price, quantity, retrieved, placement_state,
+              no_retrieval_reason_id, no_retrieval_reason_text,
+              recommendation_status, customer_decision, execution_status,
+              customer_refusal_reason_id, customer_refusal_reason_text, visit_task_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+          [
+            taskId,
+            p.sparePartId ?? null,
+            p.partNameSnapshot.trim(),
+            p.partCodeSnapshot ?? null,
+            p.maintenanceType ?? null,
+            Number(p.unitPrice) || 0,
+            Number(p.quantity) || 1,
+            executionStatus === 'replaced' && p.oldPart !== 'none' ? p.retrieved !== false : null,
+            p.placementState === 'customer_stock' ? 'customer_stock' : 'installed',
+            executionStatus === 'replaced' && p.oldPart==='left' ? p.noRetrievalReasonId ?? null : null,
+            executionStatus === 'replaced' && p.oldPart==='left' ? p.noRetrievalReasonText ?? null : null,
+            ['required', 'optional'].includes(p.recommendationStatus) ? p.recommendationStatus : 'required',
+            customerDecision,
+            executionStatus,
+            p.customerRefusalReasonId ?? null,
+            p.customerRefusalReasonText ?? null,
+            visitTaskId,
+          ],
+        );
+        links.push({id:Number(added.rows[0].id), source:p.sourceDeliveryId ?? null, ...(p.fromCustomerStock?{stock:true}:{}), old:p.oldPart ?? (p.retrieved === false ? "left" : "taken"), quantity:p.quantity});
+      }
 
-    await writeMaintenanceJournal(db, attemptOf(req));
-    await db.query('COMMIT');
+      // Phase 5: sync parts to device_installed_parts (device-centric history)
+      const { rows: taskRows } = await db.query(
+        'SELECT device_id FROM open_tasks WHERE id = $1',
+        [taskId],
+      );
+      const deviceId: number | null = taskRows[0]?.device_id ?? null;
+      if (deviceId) {
+        for (const p of editableParts) {
+          if (!p.partNameSnapshot?.trim()) continue;
+          const executionStatus = ['replaced', 'delivered_to_customer_stock', 'not_replaced_customer_refused', 'not_replaced_unavailable', 'not_replaced_technician_decision'].includes(p.executionStatus)
+            ? p.executionStatus
+            : (p.placementState === 'customer_stock' ? 'delivered_to_customer_stock' : 'replaced');
+          if (executionStatus !== 'replaced') continue;
+          await db.query(
+            `INSERT INTO device_installed_parts
+               (device_id, open_task_id, spare_part_id, part_name_snapshot, part_code_snapshot,
+                maintenance_type, unit_price, quantity, line_total, visit_task_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [
+              deviceId,
+              taskId,
+              p.sparePartId ?? null,
+              p.partNameSnapshot.trim(),
+              p.partCodeSnapshot ?? null,
+              p.maintenanceType ?? null,
+              Number(p.unitPrice) || 0,
+              Number(p.quantity) || 1,
+              (Number(p.unitPrice) || 0) * (Number(p.quantity) || 1),
+              visitTaskId,
+            ],
+          );
+        }
+      }
 
-    // Legacy callers receive the action row at the top level (unchanged shape).
-    // New-path callers receive additional fields they can opt into reading.
-    res.json({
-      ...rows[0],
-      ...(isNewPath
-        ? {
-            newProblemsCreated,
-            problemsUpdated,
-            sourceServiceRequestId: meta.sourceServiceRequestId,
-            problemServiceRequestId,
-          }
-        : {}),
-    });
-  } catch (err: any) {
-    try { await db.query('ROLLBACK'); } catch { /* ignore */ }
-    console.error('[emergency-result] actions error:', err);
-    res.status(500).json({ error: err.message });
-  } finally {
-    db.release();
-  }
-});
-
-// ── PUT /:taskId/costs — save Phase 4 (final decision + financials) ───────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/costs:
- *   put:
- *     tags: [Emergency Results]
- *     summary: Save or update phase 4 costs and financials
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             $ref: '#/components/schemas/EmergencyResultCosts'
- *     responses:
- *       200:
- *         description: Costs saved successfully
- *       401:
- *         description: Unauthorized
- *       404:
- *         description: Task not found
- *       500:
- *         description: Server error
- */
-router.put('/:taskId/costs', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  try {
-    const taskId = Number(req.params.taskId);
-    const meta = await getTaskMeta(taskId);
-    if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
-
+    }
+    const {rows:[prior]}=await db.query('SELECT * FROM emergency_result_costs WHERE open_task_id=$1 FOR UPDATE',[taskId]);
+    if(prior?.follow_up_task_id || Number(prior?.id??0)!==Number(meta.costsId??0)) throw new ResultValidationError('ارتباط سابق يحتاج مراجعة',409);
+    const previous={parts:Number(prior?.parts_cost??0),total:Number(prior?.total_cost??0),paid:Number(prior?.collected_amount??0),
+      transport:Number(prior?.transport_fee??0),assembly:Number(prior?.assembly_fee??0)};
     const {
       finalDecision, closingNotes,
-      partsCost, transportFee, assemblyFee,
+      transportFee, assemblyFee,
       discountPercentage, discountReasonId, discountReasonText,
       paymentMethod, collectedAmount, invoiceNotes,
       decisionReasonId, decisionReasonText,
@@ -1394,19 +1132,18 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
       pay1Currency, pay1Amount, pay1ExchangeRate,
       pay2Currency, pay2Amount, pay2ExchangeRate,
       closingNote,
-      closingEmployeeId,
       coveredPeriodicTaskId,
       directWorkshopRetrieval,
-    } = req.body ?? {};
+    } = draft.costs ?? {};
 
-    if (!finalDecision) return res.status(400).json({ error: 'finalDecision مطلوب' });
+    if (!finalDecision) throw new ResultValidationError('finalDecision مطلوب');
     const emergencyFinalDecisions = ['resolved', 'unresolved', 'needs_followup', 'cancelled'];
     const periodicFinalDecisions = ['performed', 'partially_performed', 'not_performed'];
     const allowedFinalDecisions = meta.taskType === 'periodic_maintenance'
       ? periodicFinalDecisions
       : emergencyFinalDecisions;
     if (!allowedFinalDecisions.includes(finalDecision)) {
-      return res.status(400).json({ error: 'finalDecision غير صالح' });
+      throw new ResultValidationError('finalDecision غير صالح');
     }
     const periodicReasonCategoryByDecision: Record<string, string> = {
       partially_performed: 'periodic_partially_performed_reason',
@@ -1418,9 +1155,9 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
     if (requiredPeriodicReasonCategory) {
       const parsedReasonId = Number(decisionReasonId);
       if (!Number.isInteger(parsedReasonId) || parsedReasonId <= 0) {
-        return res.status(400).json({ error: 'سبب القرار مطلوب' });
+        throw new ResultValidationError('سبب القرار مطلوب');
       }
-      const { rows: reasonRows } = await pool.query(
+      const { rows: reasonRows } = await db.query(
         `SELECT id
            FROM system_lists
           WHERE id = $1
@@ -1430,16 +1167,23 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
         [parsedReasonId, requiredPeriodicReasonCategory],
       );
       if (reasonRows.length === 0) {
-        return res.status(400).json({ error: 'سبب القرار غير صالح' });
+        throw new ResultValidationError('سبب القرار غير صالح');
+      }
+    }
+    // A task is not done while one of its faults is open; the fault changes of this attempt are already applied.
+    if (finalDecision === 'resolved' || finalDecision === 'performed') {
+      const openFaults = countOpenFaults((await computeDerivedOutcome(taskId, db)).counts);
+      if (openFaults > 0) {
+        const [done, instead] = finalDecision === 'resolved' ? ['تمت المعالجة', 'تحتاج متابعة'] : ['نُفذت', 'نُفذت جزئياً'];
+        throw new ResultValidationError(`لا يمكن اعتماد «${done}» لأن عدد الأعطال غير المحلولة على المهمة: ${openFaults}. اختر «${instead}» وحدد موعد المتابعة.`);
       }
     }
 
-    const recordedBy = (req.authContext as any)?.userId ?? null;
-    const pCost  = Number(partsCost)          || 0;
+
     // A periodic visit under an active service agreement charges no visit fees —
     // the agreement fee covers them; parts stay billable.
     const agreementCoversVisit = meta.taskType === 'periodic_maintenance'
-      && (await findCoveringServiceAgreement(pool, meta.installedDeviceId ?? null)) != null;
+      && (await findCoveringServiceAgreement(db, meta.installedDeviceId ?? null)) != null;
     const tFee   = agreementCoversVisit ? 0 : Number(transportFee) || 0;
     const aFee   = agreementCoversVisit ? 0 : Number(assemblyFee)  || 0;
     const discPct = Number(discountPercentage) || 0;
@@ -1457,17 +1201,7 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
       partially_performed: 'needs_follow_up',
       not_performed: 'needs_follow_up',
     };
-    const newTaskStatus = statusMap[finalDecision] ?? 'needs_follow_up';
-
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      const lockedTask = await db.query('SELECT device_id, em_costs_id FROM open_tasks WHERE id=$1 FOR UPDATE', [taskId]);
-      if (!lockedTask.rows[0] || lockedTask.rows[0].device_id !== meta.installedDeviceId ||
-          lockedTask.rows[0].em_costs_id !== meta.costsId) {
-        throw new ResultValidationError('تغيّرت المهمة. حدّث الصفحة قبل إعادة الحفظ.', 409);
-      }
-      await ensureMaintenanceSnapshot(db, attemptOf(req));
+    const newTaskStatus = draft.costs.refuseRemainder ? 'completed' : statusMap[finalDecision] ?? 'needs_follow_up';
       if (
         (meta.taskType === 'emergency_maintenance' || meta.taskType === 'periodic_maintenance')
         && meta.installedDeviceId
@@ -1478,23 +1212,11 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
           finalDecision,
         });
       }
-
-      // Compute total paid in SYP from multi-currency inputs
-      const p1Syp = pay1Currency === 'usd'
-        ? (Number(pay1Amount) || 0) * (Number(pay1ExchangeRate) || 0)
-        : (Number(pay1Amount) || 0);
-      const p2Syp = pay2Currency
-        ? (pay2Currency === 'usd'
-          ? (Number(pay2Amount) || 0) * (Number(pay2ExchangeRate) || 0)
-          : (Number(pay2Amount) || 0))
-        : 0;
-      const totalPaidSyp = p1Syp + p2Syp;
-
       const costsVals = [
         finalDecision, closingNotes ?? null,
-        0, pCost, total,
-        paymentMethod ?? null, totalPaidSyp, invoiceNotes ?? null,
-        tFee, aFee, discPct,
+        0, previous.parts + pCost, previous.total + total,
+        paymentMethod ?? null, previous.paid, invoiceNotes ?? null,
+        previous.transport + tFee, previous.assembly + aFee, discPct,
         discountReasonId ?? null, discountReasonText ?? null,
         decisionReasonId ?? null, decisionReasonText ?? null,
         // new payment fields
@@ -1504,15 +1226,12 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
         pay1Currency ?? null, pay1Amount ? Number(pay1Amount) : null, pay1ExchangeRate ? Number(pay1ExchangeRate) : null,
         pay2Currency ?? null, pay2Amount ? Number(pay2Amount) : null, pay2ExchangeRate ? Number(pay2ExchangeRate) : null,
         closingNote ?? null,
-        closingEmployeeId ? Number(closingEmployeeId) : null,
+        selectedCloser,
       ];
 
       let costsId = meta.costsId;
       // The result as saved before this request (an edit), read under lock.
-      const { rows: [previousCosts] } = costsId ? await db.query(
-        'SELECT final_decision, follow_up_task_id FROM emergency_result_costs WHERE id = $1 FOR UPDATE',
-        [costsId],
-      ) : { rows: [] as any[] };
+
       if (costsId) {
         await db.query(
           `UPDATE emergency_result_costs
@@ -1552,48 +1271,6 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
         costsId = rows[0].id;
         await db.query('UPDATE open_tasks SET em_costs_id = $1 WHERE id = $2', [costsId, taskId]);
       }
-
-      // سجل الحركات المالية: تكلفة الخدمة (charge) والمبلغ المحصّل (payment).
-      // تُكتب مرّة واحدة لكل (المصدر، costsId، النوع) — أول حفظ بمبلغ فعلي يثبّتها.
-      const attemptVisitTaskId = Number((req as any).visitTaskResultContext.visitTaskId);
-      // Installment plans book their charges at confirm (upfront part + one per installment
-      // at its due date), so the full cost isn't shown as due today.
-      if (paymentType !== 'installment') {
-        await recordMaintenanceMovement(db, { taskId, taskType: meta.taskType, visitTaskId: attemptVisitTaskId, kind: 'charge', cumulativeSyp: total, recordedBy });
-      }
-      await recordMaintenanceMovement(db, { taskId, taskType: meta.taskType, visitTaskId: attemptVisitTaskId, kind: 'payment', cumulativeSyp: totalPaidSyp, recordedBy });
-
-      // An edit of a saved result first undoes what the previous decision
-      // created and the new one does not want (task-path audit 2026-12-05):
-      // a periodic «تمت» created the next periodic, which blocked turning the
-      // task active again (one active periodic per device); a legacy «يحتاج
-      // متابعة» created a follow-up task on every save. Each is cancelled only
-      // while untouched; once it has a visit, the edit is refused and named.
-      const previousDecision: string | null = previousCosts?.final_decision ?? null;
-      if (meta.taskType === 'periodic_maintenance' && previousDecision === 'performed' && finalDecision !== 'performed') {
-        await cancelUntouchedCreatedTask(db, {
-          sql: `SELECT id, status FROM open_tasks
-                 WHERE task_type = 'periodic_maintenance' AND device_id = $2 AND id <> $1
-                   AND status NOT IN ('completed', 'closed', 'cancelled')
-                   AND ((source_context_type = 'periodic_result' AND source_context_id = $1)
-                     OR (source_context_type IS NULL AND creation_origin = 'system_trigger'
-                         AND notes LIKE '%المهمة #' || $1::text || '. %'))
-                 FOR UPDATE`,
-          params: [taskId, meta.installedDeviceId ?? null],
-          reason: 'periodic_result_edited',
-          label: 'الصيانة الدورية التالية',
-        });
-      }
-      const previousFollowUpId = previousCosts?.follow_up_task_id == null ? null : Number(previousCosts.follow_up_task_id);
-      if (previousFollowUpId != null && finalDecision !== 'needs_followup') {
-        await cancelUntouchedCreatedTask(db, {
-          sql: 'SELECT id, status FROM open_tasks WHERE id = $1 FOR UPDATE',
-          params: [previousFollowUpId],
-          reason: 'emergency_result_edited',
-          label: 'مهمة المتابعة',
-        });
-        await db.query('UPDATE emergency_result_costs SET follow_up_task_id = NULL WHERE id = $1', [costsId]);
-      }
       // A periodic left open by its result must be the device's only open one.
       if (meta.taskType === 'periodic_maintenance' && meta.installedDeviceId
           && !['completed', 'closed', 'cancelled'].includes(newTaskStatus)) {
@@ -1611,37 +1288,22 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
         }
       }
 
-      // Update open_task status
-      await db.query('UPDATE open_tasks SET status = $1 WHERE id = $2', [newTaskStatus, taskId]);
-
-      // Mirror the final decision onto visit_task_results so the visit
-      // page sees "النتيجة مسجلة" and checkAndCompleteVisit's guard passes.
-      // (Reflection service doesn't cover emergency_maintenance yet.)
-      // The visit the technician is working in (verified by requireVisitResultContext),
-      // not a guess — a re-attempted task has several visit_tasks.
-      const visitTaskId: number | null = Number((req as any).visitTaskResultContext?.visitTaskId) || null;
-      if (visitTaskId) {
-        await db.query(
-          `INSERT INTO visit_task_results
-             (visit_task_id, final_decision, closing_notes, closed_at, closed_by)
-           VALUES ($1, $2, $3, NOW(), $4)
-           ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE
-              SET final_decision = EXCLUDED.final_decision,
-                  closing_notes  = COALESCE(EXCLUDED.closing_notes, visit_task_results.closing_notes),
-                  closed_at      = NOW(),
-                  closed_by      = EXCLUDED.closed_by,
-                  updated_at     = NOW()`,
-          [visitTaskId, finalDecision, closingNotes ?? null, recordedBy],
-        );
-        // The visit's part of the task is done once its result is recorded — the open
-        // task may still need follow-up, but this visit task must not stay 'pending'.
-        // Same rule as the other result paths: cancelled → cancelled, else completed.
+    const follow=newTaskStatus==='needs_follow_up';
+    if(follow&&!followUpExpectedDate) throw new ResultValidationError('تاريخ المتابعة مطلوب');
+    await db.query(`UPDATE open_tasks SET status=$1,
+      expected_date=CASE WHEN $3 THEN $4::date ELSE expected_date END,
+      priority=CASE WHEN $3 THEN $5 ELSE priority END WHERE id=$2`,
+      [newTaskStatus,taskId,follow,follow?followUpExpectedDate:null,normalizeFollowUpPriority(followUpPriority)]);
+    await db.query('UPDATE emergency_result_costs SET follow_up_expected_date=$1,follow_up_priority=$2 WHERE id=$3',
+      [follow?followUpExpectedDate:null,follow?normalizeFollowUpPriority(followUpPriority):null,costsId]);
+    const {rows:[result]}=await db.query(`INSERT INTO visit_task_results
+      (visit_task_id, final_decision, closing_notes, closed_at, closed_by)
+      VALUES ($1,$2,$3,NOW(),$4) RETURNING id`,[visitTaskId,finalDecision,closingNotes??null,recordedBy]);
+    const resultId=Number(result.id);
         await db.query(
           `UPDATE visit_tasks SET status = $1, updated_at = NOW() WHERE id = $2`,
           [finalDecision === 'cancelled' ? 'cancelled' : 'completed', visitTaskId],
         );
-      }
-
       let directWorkshopRetrievalResult = null;
       if (directWorkshopRetrieval?.requested === true) {
         if (!visitTaskId || !Number.isInteger(Number(recordedBy))) {
@@ -1663,28 +1325,12 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
           },
         );
       }
-
-      // ── needs_followup cascade ───────────────────────────────────────────
-      // Phase 6b.3 — Cascade is preserved ONLY for legacy tasks. New-path
-      // tasks (source_service_request_id IS NOT NULL) follow V-R007: the
-      // same open_task stays open and the scheduler attaches a second
-      // visit_task later — no new open_task spawned.
-      let followUpTaskId: number | null = null;
-      const problemServiceRequestId = meta.problemServiceRequestId ?? meta.sourceServiceRequestId ?? null;
-      const isNewPath = problemServiceRequestId != null;
-      // A follow-up stays on the same task. Preserve a historical link, but
-      // never spawn a second emergency (including one without a device).
-      if (finalDecision === 'needs_followup') {
-        followUpTaskId = previousFollowUpId;
-        await db.query(
-          'UPDATE emergency_result_costs SET follow_up_priority=$1, follow_up_expected_date=$2 WHERE id=$3',
-          [normalizeFollowUpPriority(followUpPriority), followUpExpectedDate ?? null, costsId],
-        );
-      }
-
       let nextPeriodicTask: unknown = null;
       let supersededPeriodicTask: unknown = null;
       if (meta.taskType === 'emergency_maintenance' && coveredPeriodicTaskId) {
+        if (countOpenFaults((await computeDerivedOutcome(Number(coveredPeriodicTaskId), db)).counts) > 0) {
+          throw new ResultValidationError('لا يمكن اعتبار الدورية منجزة ضمن هذه الطارئة، لأن عليها أعطالاً غير محلولة.');
+        }
         supersededPeriodicTask = await supersedePeriodicWithinEmergency(db, {
           emergencyTaskId: taskId,
           periodicTaskId: Number(coveredPeriodicTaskId),
@@ -1706,29 +1352,120 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
         }
       }
 
-      // ── Phase 6b.3 — derived_outcome on new-path tasks ───────────────────
-      // Computed from the problems list (٠.١٩.ح). Returned to the frontend
-      // so CostsForm V2 can render the read-only badge instead of the
-      // DECISIONS picker.
-      let derivedOutcome: {
-        outcome: string;
-        counts: Record<string, number>;
-        total: number;
-      } | null = null;
-      if (isNewPath) {
-        derivedOutcome = await computeDerivedOutcome(taskId, db);
+
+    const hasFirstPayment=entries.length>0;
+    meta.costsId=costsId;
+      let totalSyp = 0;
+
+      // USD cash is priced at the central rate of the day; a typed rate is ignored
+      // (owner decision with migr 495). No central rate -> a USD entry is refused.
+      const central = entries.some((e: any) => e?.currency === 'usd' && e?.method !== 'barter')
+        ? await getRateOn(db, null)
+        : null;
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        const amtVal = Number(e.amountValue) || 0;
+        const isUsd  = e.currency === 'usd' && e.method !== 'barter';
+        if (isUsd && !central) {
+          throw new FxRateMissingError('لا يوجد سعر صرف مركزي معتمد اليوم — لا يمكن تسجيل دفعة بالدولار. الدفعات بالليرة غير متأثرة.');
+        }
+        const rate = isUsd ? central!.rate : 1;
+        const amtSyp = isUsd ? Math.round(amtVal * rate) : amtVal;
+        if(amtSyp<=0) throw new ResultValidationError('دفعة غير صالحة');
+        totalSyp += amtSyp;
+        const { rows } = await db.query(
+          `INSERT INTO emergency_payment_entries
+             (costs_id, method, amount_value, currency, exchange_rate, amount_syp,
+              transfer_company_id, barter_description, sort_order, visit_task_result_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+          [meta.costsId, e.method, amtVal, e.currency || 'syp', e.currency === 'usd' ? rate : null,
+           amtSyp, e.transferCompanyId ? Number(e.transferCompanyId) : null,
+           e.barterDescription ?? null, i, resultId],
+        );
+
       }
 
-      if (req.body.operationRestored === true && finalDecision === 'resolved' && !directWorkshopRetrievalResult
+    if(totalSyp>total) throw new ResultValidationError('القبض يتجاوز قيمة المحاولة، يلزم قرار المالية');
+    await db.query('UPDATE emergency_result_costs SET collected_amount=$1 WHERE id=$2',[previous.paid+totalSyp,costsId]);
+    // An immutable charge may already own the visit key after a revert.
+    const reentry=await db.query('SELECT id FROM visit_task_results WHERE visit_task_id=$1 AND reverted_at IS NOT NULL',[visitTaskId]);
+    const chargeRef=reentry.rowCount?-resultId:visitTaskId;
+    const move={taskId,taskType:meta.taskType,visitTaskId:chargeRef,recordedBy};
+    if(totalSyp) await recordMaintenanceMovement(db,{...move,kind:'payment',attemptSyp:totalSyp});
+    let usdRate:number|null=null;
+    const installmentIds:number[]=[];
+    if(installments.length){
+      const {rows:[group]}=await db.query(`SELECT max(installment_number) last_number, bool_or(NOT confirmed) pending
+        FROM emergency_installments WHERE open_task_id=$1`,[taskId]);
+      if(group.pending) throw new ResultValidationError('جدول سابق غير معتمد يحتاج مراجعة',409);
+      let lastNumber=Number(group.last_number??0);
+      if(installments.reduce((s:number,i:any)=>s+Number(i.amountSyp),0)!==total-totalSyp)
+        throw new ResultValidationError('مجموع الأقساط لا يطابق المتبقي');
+      for (const inst of installments) {
+        const amount = Number(inst.amountSyp) || 0;
+        await db.query(
+          `INSERT INTO emergency_installments
+             (costs_id, open_task_id, installment_number, due_date, amount_syp, remaining_balance)
+           VALUES ($1,$2,$3,$4,$5,$5)`,
+          [meta.costsId, taskId, ++lastNumber, inst.dueDate, amount],
+        );
+      }
+      await db.query(
+        `UPDATE emergency_result_costs
+            SET has_first_payment = $1, installments_count = $2, installments_confirmed = FALSE
+          WHERE id = $3`,
+        [!!hasFirstPayment, lastNumber, meta.costsId],
+      );
+    const { rows: instRows } = await db.query(
+      `SELECT id, installment_number AS "installmentNumber", due_date AS "dueDate", amount_syp AS "amountSyp"
+         FROM emergency_installments WHERE costs_id = $1 AND confirmed = FALSE
+         ORDER BY installment_number`,
+      [meta.costsId],
+    );
+      if(instRows.length!==installments.length) throw new ResultValidationError('جدول الأقساط غير متطابق',409);
+      // The plan becomes a receivable: each installment is its own balance (collected
+      // later through installment_collection tasks) and its own ledger charge at its
+      // due date. Replaces the old unread `dues` rows.
+      await db.query(
+        `UPDATE emergency_installments
+            SET confirmed = TRUE, remaining_balance = amount_syp
+          WHERE id = ANY($1::int[])`,
+        [instRows.map((r: any) => Number(r.id))],
+      );
+      await db.query(
+        `UPDATE emergency_result_costs SET installments_confirmed = TRUE WHERE id = $1`,
+        [meta.costsId],
+      );
+      // USD link (migr 495): the deferred installments are fixed in USD at the
+      // central rate of today (server-side). No rate in effect -> refused.
+      // Global switch off (migr 497) -> the schedule stays plain SYP.
+      installmentIds.push(...instRows.map(i=>Number(i.id)));
+      usdRate=await snapshotMaintenanceUsdRate(db, Number(meta.costsId), instRows.map((r: any) => Number(r.id)), true);
+      await recordMaintenanceInstallmentCharges(db, { taskId, taskType: meta.taskType, installmentIds: instRows.map((r: any) => Number(r.id)), recordedBy });
+      // One collection task per installment, in the same queue as contract installments.
+      const collection = await createInstallmentCollectionTasksForMaintenance(
+        db, instRows.map((r: any) => Number(r.id)), recordedBy,
+      );
+
+    }
+    const charge=installments.length?totalSyp:total;
+    if(charge) await recordMaintenanceMovement(db,{...move,kind:'charge',attemptSyp:charge});
+    const followUpTaskId=null;
+      // A task without a request and without faults is judged by the decision alone.
+      const faultsAllowRestore = async () => {
+        const faults = await computeDerivedOutcome(taskId, db);
+        return faults.outcome === 'fully_resolved' || (problemRequestId == null && faults.total === 0);
+      };
+      if (draft.costs.operationRestored === true && finalDecision === 'resolved' && !directWorkshopRetrievalResult
           && visitTaskId && recordedBy && meta.installedDeviceId && meta.taskType === 'emergency_maintenance'
-          && (!isNewPath || derivedOutcome?.outcome === 'fully_resolved')) {
+          && await faultsAllowRestore()) {
         await confirmRestoredOperation(db, taskId, visitTaskId, meta.installedDeviceId, recordedBy);
       }
 
       // D2: the attempt journal, with what this save created that the task state does not show.
       const createdId = (v: unknown) => (Number.isInteger(Number(v)) && Number(v) > 0 ? [Number(v)] : []);
       await writeMaintenanceJournal(db, {
-        ...attemptOf(req),
+        ...attemptOf(req), detail:{version:1,installmentIds,paymentType,usdRate,chargeRef,operational,links,follow,decision:finalDecision,refusal:draft.costs.refuseRemainder?closingNotes:null,parts:pCost,transport:tFee,assembly:aFee,discount:discAmt,total,paid:totalSyp},
         created: {
           followUpTaskIds: createdId(followUpTaskId),
           nextPeriodicTaskIds: [
@@ -1739,262 +1476,26 @@ router.put('/:taskId/costs', requirePermission('marketing_visits.update_result',
           workshopRetrievals: directWorkshopRetrievalResult ? [directWorkshopRetrievalResult] : [],
         },
       });
-      await db.query('COMMIT');
 
-      // Auto-complete the visit when all linked visit_tasks have results.
-      // Mirrors the unified result endpoint's behavior for device_demo etc.
-      let visitCompletion: unknown = null;
-      try {
-        // Same visit the result was recorded in — an unordered lookup by task could pick
-        // an earlier, already-closed attempt and leave the current visit open.
-        const visitId: number | null = Number((req as any).visitTaskResultContext?.visitId) || null;
-        if (visitId) {
-          visitCompletion = await checkAndCompleteVisit(visitId, recordedBy ?? null);
-        }
-      } catch (e) {
-        // Non-blocking — result is saved either way.
-        console.warn('[emergency-result] checkAndCompleteVisit failed:', e);
-      }
-
-      const result: Record<string, unknown> = {
-        costsId,
-        followUpTaskId,
-        taskStatus: newTaskStatus,
-        visitCompletion,
-        directWorkshopRetrieval: directWorkshopRetrievalResult,
-      };
-      if (nextPeriodicTask) {
-        result.nextPeriodicTask = nextPeriodicTask;
-      }
-      if (supersededPeriodicTask) {
-        result.supersededPeriodicTask = supersededPeriodicTask;
-      }
-      if (isNewPath) {
-        result.sourceServiceRequestId = meta.sourceServiceRequestId;
-        result.problemServiceRequestId = problemServiceRequestId;
-        result.derivedOutcome = derivedOutcome;
-        result.cascadeSkipped = finalDecision === 'needs_followup';
-      }
-      return res.json(result);
-    } catch (err) {
-      await db.query('ROLLBACK');
-      throw err;
-    } finally {
-      db.release();
-    }
-  } catch (err: any) {
-    if (err instanceof DeviceTaskEligibilityError || err instanceof ResultValidationError) {
-      return res.status(err.status).json({ error: err.message });
-    }
-    console.error('[emergency-result] costs error:', err);
-    res.status(500).json({ error: err.message });
-  }
+    await issueTaskResultReceipt(db, resultId);
+    const visitCompletion=await checkAndCompleteVisit(context.visitId,recordedBy,db);
+    await db.query('COMMIT');
+    return res.json({resultId,costsId,taskStatus:newTaskStatus,visitCompletion,nextPeriodicTask,supersededPeriodicTask,directWorkshopRetrieval:directWorkshopRetrievalResult});
+  }catch(err:any){
+    await db.query('ROLLBACK');
+    if(err?.name==="VisitResultRevertError")return res.status(409).json({error:err.message});
+    if(err instanceof ResultValidationError || err instanceof DeviceTaskEligibilityError || err instanceof FxRateMissingError || err instanceof MaintenanceInputError)
+      return res.status(err.status??400).json({error:err.message});
+    if(['40001','23505','40P01'].includes(err.code)) return res.status(409).json({error:'تغيرت البيانات أثناء الاعتماد، أعد تحميل الزيارة'});
+    console.error('maintenance approval',err);
+    return res.status(500).json({error:'تعذر اعتماد النتيجة'});
+  }finally{db.release()}
 });
 
-// ── PUT /:taskId/parts — save parts list ─────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/parts:
- *   put:
- *     tags: [Emergency Results]
- *     summary: Update spare parts list for the task
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               parts:
- *                 type: array
- *                 items:
- *                   $ref: '#/components/schemas/EmergencyResultPart'
- *     responses:
- *       200:
- *         description: Parts list updated successfully
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/EmergencyResultPart'
- *       401:
- *         description: Unauthorized
- *       500:
- *         description: Server error
- */
-router.put('/:taskId/parts', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  try {
-    const taskId = Number(req.params.taskId);
-    const { parts } = req.body ?? {};
-    if (!Array.isArray(parts)) return res.status(400).json({ error: 'parts must be array' });
-
-    // The result is cumulative per task (a re-attempt continues the first), but each part
-    // belongs to the visit it was recorded in. Parts from earlier visits are read-only:
-    // only the current visit's parts are replaced, earlier ones are kept whatever is sent.
-    const currentVisitTaskId = Number((req as any).visitTaskResultContext.visitTaskId);
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      await ensureMaintenanceSnapshot(db, attemptOf(req));
-      const { rows: lockedRows } = await db.query<{ id: number }>(
-        `SELECT id FROM emergency_result_parts
-          WHERE open_task_id = $1 AND visit_task_id IS NOT NULL AND visit_task_id <> $2`,
-        [taskId, currentVisitTaskId],
-      );
-      const lockedIds = new Set(lockedRows.map((r) => Number(r.id)));
-      const editableParts = parts.filter((p: any) => !(p?.id && lockedIds.has(Number(p.id))));
-      await db.query(
-        `DELETE FROM emergency_result_parts
-          WHERE open_task_id = $1 AND (visit_task_id = $2 OR visit_task_id IS NULL)`,
-        [taskId, currentVisitTaskId],
-      );
-      for (const p of editableParts) {
-        if (!p.partNameSnapshot?.trim()) continue;
-        const executionStatus = ['replaced', 'delivered_to_customer_stock', 'not_replaced_customer_refused', 'not_replaced_unavailable', 'not_replaced_technician_decision'].includes(p.executionStatus)
-          ? p.executionStatus
-          : (p.placementState === 'customer_stock' ? 'delivered_to_customer_stock' : 'replaced');
-        const customerDecision = ['approved', 'refused', 'not_required'].includes(p.customerDecision)
-          ? p.customerDecision
-          : executionStatus === 'not_replaced_customer_refused'
-            ? 'refused'
-            : ['replaced', 'delivered_to_customer_stock'].includes(executionStatus)
-              ? 'approved'
-              : 'not_required';
-        await db.query(
-          `INSERT INTO emergency_result_parts
-             (open_task_id, spare_part_id, part_name_snapshot, part_code_snapshot,
-              maintenance_type, unit_price, quantity, retrieved, placement_state,
-              no_retrieval_reason_id, no_retrieval_reason_text,
-              recommendation_status, customer_decision, execution_status,
-              customer_refusal_reason_id, customer_refusal_reason_text, visit_task_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
-          [
-            taskId,
-            p.sparePartId ?? null,
-            p.partNameSnapshot.trim(),
-            p.partCodeSnapshot ?? null,
-            p.maintenanceType ?? null,
-            Number(p.unitPrice) || 0,
-            Number(p.quantity) || 1,
-            executionStatus === 'replaced' ? p.retrieved !== false : true,
-            p.placementState === 'customer_stock' ? 'customer_stock' : 'installed',
-            executionStatus === 'replaced' && p.retrieved === false ? p.noRetrievalReasonId ?? null : null,
-            executionStatus === 'replaced' && p.retrieved === false ? p.noRetrievalReasonText ?? null : null,
-            ['required', 'optional'].includes(p.recommendationStatus) ? p.recommendationStatus : 'required',
-            customerDecision,
-            executionStatus,
-            p.customerRefusalReasonId ?? null,
-            p.customerRefusalReasonText ?? null,
-            currentVisitTaskId,
-          ],
-        );
-      }
-
-      // Phase 5: sync parts to device_installed_parts (device-centric history)
-      const { rows: taskRows } = await db.query(
-        'SELECT device_id FROM open_tasks WHERE id = $1',
-        [taskId],
-      );
-      const deviceId: number | null = taskRows[0]?.device_id ?? null;
-      if (deviceId) {
-        await db.query(
-          `DELETE FROM device_installed_parts
-            WHERE open_task_id = $1 AND (visit_task_id = $2 OR visit_task_id IS NULL)`,
-          [taskId, currentVisitTaskId],
-        );
-        for (const p of editableParts) {
-          if (!p.partNameSnapshot?.trim()) continue;
-          const executionStatus = ['replaced', 'delivered_to_customer_stock', 'not_replaced_customer_refused', 'not_replaced_unavailable', 'not_replaced_technician_decision'].includes(p.executionStatus)
-            ? p.executionStatus
-            : (p.placementState === 'customer_stock' ? 'delivered_to_customer_stock' : 'replaced');
-          if (executionStatus !== 'replaced') continue;
-          await db.query(
-            `INSERT INTO device_installed_parts
-               (device_id, open_task_id, spare_part_id, part_name_snapshot, part_code_snapshot,
-                maintenance_type, unit_price, quantity, line_total, visit_task_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-            [
-              deviceId,
-              taskId,
-              p.sparePartId ?? null,
-              p.partNameSnapshot.trim(),
-              p.partCodeSnapshot ?? null,
-              p.maintenanceType ?? null,
-              Number(p.unitPrice) || 0,
-              Number(p.quantity) || 1,
-              (Number(p.unitPrice) || 0) * (Number(p.quantity) || 1),
-              currentVisitTaskId,
-            ],
-          );
-        }
-      }
-
-      await writeMaintenanceJournal(db, attemptOf(req));
-      await db.query('COMMIT');
-      res.json(await listTaskParts(pool, taskId));
-    } catch (err) {
-      await db.query('ROLLBACK');
-      throw err;
-    } finally {
-      db.release();
-    }
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
+router.get('/:taskId/deliveries',requirePermission(...MAINTENANCE_RESULT_READ_KEYS),requireMaintenanceTaskRead,async(req,res)=>{
+  try{res.json(await mountableCustomerParts(pool,Number(req.params.taskId),false))}
+  catch(err){console.error('customer parts for maintenance',err);res.status(500).json({error:'تعذر تحميل قطع الزبون'})}
 });
-
-// ── GET /:taskId/parts — get parts list ──────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/parts:
- *   get:
- *     tags: [Emergency Results]
- *     summary: Retrieve spare parts list for the task
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     responses:
- *       200:
- *         description: Successful retrieval
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/EmergencyResultPart'
- *       401:
- *         description: Unauthorized
- *       500:
- *         description: Server error
- */
 router.get('/:taskId/parts', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requireMaintenanceTaskRead, async (req, res) => {
   try {
     res.json(await listTaskParts(pool, Number(req.params.taskId)));
@@ -2002,43 +1503,6 @@ router.get('/:taskId/parts', requirePermission(...MAINTENANCE_RESULT_READ_KEYS),
     res.status(500).json({ error: err.message });
   }
 });
-
-// ── GET /device/:contractId/history — device technical history ────────────────
-/**
- * @swagger
- * /api/emergency-result/device/{contractId}/history:
- *   get:
- *     tags: [Emergency Results]
- *     summary: Retrieve device technical states history by contract ID
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: contractId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Contract ID
- *     responses:
- *       200:
- *         description: Successful retrieval
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/DeviceTechnicalState'
- *       401:
- *         description: Unauthorized
- *       500:
- *         description: Server error
- */
 router.get('/device/:contractId/history', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requireMaintenanceContractRead, async (req, res) => {
   try {
     const { rows } = await pool.query(
@@ -2058,43 +1522,6 @@ router.get('/device/:contractId/history', requirePermission(...MAINTENANCE_RESUL
     res.status(500).json({ error: err.message });
   }
 });
-
-// ── GET /:taskId/payment-entries ─────────────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/payment-entries:
- *   get:
- *     tags: [Emergency Results]
- *     summary: Retrieve payment entries for the task
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     responses:
- *       200:
- *         description: Successful retrieval
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/EmergencyPaymentEntry'
- *       401:
- *         description: Unauthorized
- *       500:
- *         description: Server error
- */
 router.get('/:taskId/payment-entries', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requireMaintenanceTaskRead, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
@@ -2117,161 +1544,6 @@ router.get('/:taskId/payment-entries', requirePermission(...MAINTENANCE_RESULT_R
     res.json(rows.map(r => ({ ...r, amountValue: mapNum(r.amountValue), exchangeRate: mapNum(r.exchangeRate), amountSyp: mapNum(r.amountSyp) })));
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
-
-// ── PUT /:taskId/payment-entries ─────────────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/payment-entries:
- *   put:
- *     tags: [Emergency Results]
- *     summary: Save payment entries for the task
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               entries:
- *                 type: array
- *                 items:
- *                   $ref: '#/components/schemas/EmergencyPaymentEntry'
- *     responses:
- *       200:
- *         description: Payment entries saved successfully
- *       401:
- *         description: Unauthorized
- *       400:
- *         description: Bad request
- *       500:
- *         description: Server error
- */
-router.put('/:taskId/payment-entries', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  try {
-    const taskId = Number(req.params.taskId);
-    const meta = await getTaskMeta(taskId);
-    if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
-    if (!meta.costsId) return res.status(400).json({ error: 'يجب حفظ التكاليف أولاً' });
-
-    const { entries } = req.body ?? {};
-    if (!Array.isArray(entries)) return res.status(400).json({ error: 'entries must be array' });
-
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      await ensureMaintenanceSnapshot(db, attemptOf(req));
-      // Only the upfront payments are replaced; installment collections are kept.
-      await db.query('DELETE FROM emergency_payment_entries WHERE costs_id = $1 AND installment_id IS NULL', [meta.costsId]);
-
-      let totalSyp = 0;
-      const saved: any[] = [];
-      // USD cash is priced at the central rate of the day; a typed rate is ignored
-      // (owner decision with migr 495). No central rate -> a USD entry is refused.
-      const central = entries.some((e: any) => e?.currency === 'usd' && e?.method !== 'barter')
-        ? await getRateOn(db, null)
-        : null;
-      for (let i = 0; i < entries.length; i++) {
-        const e = entries[i];
-        const amtVal = Number(e.amountValue) || 0;
-        const isUsd  = e.currency === 'usd' && e.method !== 'barter';
-        if (isUsd && !central) {
-          throw new FxRateMissingError('لا يوجد سعر صرف مركزي معتمد اليوم — لا يمكن تسجيل دفعة بالدولار. الدفعات بالليرة غير متأثرة.');
-        }
-        const rate   = isUsd ? central!.rate : (Number(e.exchangeRate) || 1);
-        const amtSyp = isUsd ? Math.round(amtVal * rate) : (e.currency === 'usd' ? amtVal * rate : amtVal);
-        totalSyp += amtSyp;
-        const { rows } = await db.query(
-          `INSERT INTO emergency_payment_entries
-             (costs_id, method, amount_value, currency, exchange_rate, amount_syp,
-              transfer_company_id, barter_description, sort_order)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-          [meta.costsId, e.method, amtVal, e.currency || 'syp', e.currency === 'usd' ? rate : null,
-           amtSyp, e.transferCompanyId ? Number(e.transferCompanyId) : null,
-           e.barterDescription ?? null, i],
-        );
-        saved.push({ ...e, id: rows[0].id, amountSyp: amtSyp });
-      }
-      // Update collected_amount
-      await db.query('UPDATE emergency_result_costs SET collected_amount = $1 WHERE id = $2', [totalSyp, meta.costsId]);
-      // The costs save only books pay1/pay2; the current UI sends payments here, so book
-      // them now. Same (task, attempt, payment) key → never double-counted with costs.
-      await recordMaintenanceMovement(db, {
-        taskId, taskType: meta.taskType,
-        visitTaskId: Number((req as any).visitTaskResultContext.visitTaskId),
-        kind: 'payment', cumulativeSyp: totalSyp,
-        recordedBy: (req.authContext as any)?.userId ?? null,
-      });
-      await writeMaintenanceJournal(db, attemptOf(req));
-      await db.query('COMMIT');
-      res.json({ entries: saved, totalSyp });
-    } catch (err) { await db.query('ROLLBACK'); throw err; }
-    finally { db.release(); }
-  } catch (err: any) {
-    if (err instanceof FxRateMissingError) return res.status(err.status).json({ error: err.message, code: err.code });
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── GET /:taskId/installments ─────────────────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/installments:
- *   get:
- *     tags: [Emergency Results]
- *     summary: Retrieve installment plan for the task
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     responses:
- *       200:
- *         description: Successful retrieval
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 installments:
- *                   type: array
- *                   items:
- *                     $ref: '#/components/schemas/EmergencyInstallment'
- *                 confirmed:
- *                   type: boolean
- *                 hasFirstPayment:
- *                   type: boolean
- *                 installmentsCount:
- *                   type: integer
- *       401:
- *         description: Unauthorized
- *       500:
- *         description: Server error
- */
 router.get('/:taskId/installments', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requireMaintenanceTaskRead, async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
@@ -2307,207 +1579,4 @@ router.get('/:taskId/installments', requirePermission(...MAINTENANCE_RESULT_READ
     });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
 });
-
-// ── PUT /:taskId/installments — save draft schedule ───────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/installments:
- *   put:
- *     tags: [Emergency Results]
- *     summary: Save installment draft plan for the task
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               installments:
- *                 type: array
- *                 items:
- *                   $ref: '#/components/schemas/EmergencyInstallment'
- *               hasFirstPayment:
- *                 type: boolean
- *               installmentsCount:
- *                 type: integer
- *     responses:
- *       200:
- *         description: Installment draft saved successfully
- *       401:
- *         description: Unauthorized
- *       400:
- *         description: Bad request
- *       500:
- *         description: Server error
- */
-router.put('/:taskId/installments', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  try {
-    const taskId = Number(req.params.taskId);
-    const meta = await getTaskMeta(taskId);
-    if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
-    if (!meta.costsId) return res.status(400).json({ error: 'يجب حفظ التكاليف أولاً' });
-
-    const { installments, hasFirstPayment, installmentsCount } = req.body ?? {};
-    if (!Array.isArray(installments)) return res.status(400).json({ error: 'installments must be array' });
-
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      await ensureMaintenanceSnapshot(db, attemptOf(req));
-      // Delete unconfirmed installments only (keep confirmed/paid)
-      await db.query(
-        `DELETE FROM emergency_installments WHERE costs_id = $1 AND confirmed = FALSE`,
-        [meta.costsId],
-      );
-      for (const inst of installments) {
-        const amount = Number(inst.amountSyp) || 0;
-        await db.query(
-          `INSERT INTO emergency_installments
-             (costs_id, open_task_id, installment_number, due_date, amount_syp, remaining_balance)
-           VALUES ($1,$2,$3,$4,$5,$5)`,
-          [meta.costsId, taskId, inst.installmentNumber, inst.dueDate, amount],
-        );
-      }
-      await db.query(
-        `UPDATE emergency_result_costs
-            SET has_first_payment = $1, installments_count = $2, installments_confirmed = FALSE
-          WHERE id = $3`,
-        [!!hasFirstPayment, installmentsCount ?? installments.length, meta.costsId],
-      );
-      await writeMaintenanceJournal(db, attemptOf(req));
-      await db.query('COMMIT');
-      res.json({ saved: installments.length });
-    } catch (err) { await db.query('ROLLBACK'); throw err; }
-    finally { db.release(); }
-  } catch (err: any) { res.status(500).json({ error: err.message }); }
-});
-
-// ── POST /:taskId/installments/confirm ────────────────────────────────────────
-/**
- * @swagger
- * /api/emergency-result/{taskId}/installments/confirm:
- *   post:
- *     tags: [Emergency Results]
- *     summary: Confirm installment plan and generate dues for the task
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: header
- *         name: X-Branch-Id
- *         schema:
- *           type: integer
- *         required: true
- *         description: Branch context ID
- *       - in: path
- *         name: taskId
- *         schema:
- *           type: integer
- *         required: true
- *         description: Open Task ID
- *     responses:
- *       200:
- *         description: Installment plan confirmed successfully
- *       401:
- *         description: Unauthorized
- *       400:
- *         description: Bad request
- *       500:
- *         description: Server error
- */
-router.post('/:taskId/installments/confirm', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req, res) => {
-  try {
-    const taskId = Number(req.params.taskId);
-    const meta = await getTaskMeta(taskId);
-    if (!meta) return res.status(404).json({ error: 'المهمة غير موجودة' });
-    if (!meta.costsId) return res.status(400).json({ error: 'يجب حفظ التكاليف أولاً' });
-    // No contract required: the receivable is the customer's (e.g. an external device).
-
-    // Load installments + costs + first payment total
-    const { rows: instRows } = await pool.query(
-      `SELECT id, installment_number AS "installmentNumber", due_date AS "dueDate", amount_syp AS "amountSyp"
-         FROM emergency_installments WHERE costs_id = $1 AND confirmed = FALSE
-         ORDER BY installment_number`,
-      [meta.costsId],
-    );
-    const { rows: costRow } = await pool.query(
-      `SELECT total_cost AS "totalCost",
-              has_first_payment AS "hasFirstPayment"
-         FROM emergency_result_costs WHERE id = $1`, [meta.costsId],
-    );
-    const { rows: entryRows } = await pool.query(
-      `SELECT SUM(amount_syp) AS total FROM emergency_payment_entries WHERE costs_id = $1 AND installment_id IS NULL`,
-      [meta.costsId],
-    );
-
-    const grandTotal      = mapNum(costRow[0]?.totalCost) ?? 0;
-    const firstPaymentSyp = mapNum(entryRows[0]?.total) ?? 0;
-    const installableAmount = grandTotal - firstPaymentSyp;
-    const instTotal = instRows.reduce((s: number, r: any) => s + (mapNum(r.amountSyp) ?? 0), 0);
-
-    if (Math.abs(instTotal - installableAmount) > 1) {
-      return res.status(400).json({
-        error: `مجموع الأقساط (${instTotal.toLocaleString()} ل.س) لا يساوي المبلغ المقسّط (${installableAmount.toLocaleString()} ل.س)`,
-        instTotal, installableAmount,
-      });
-    }
-
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
-      await ensureMaintenanceSnapshot(db, attemptOf(req));
-      // The plan becomes a receivable: each installment is its own balance (collected
-      // later through installment_collection tasks) and its own ledger charge at its
-      // due date. Replaces the old unread `dues` rows.
-      await db.query(
-        `UPDATE emergency_installments
-            SET confirmed = TRUE, remaining_balance = amount_syp
-          WHERE id = ANY($1::int[])`,
-        [instRows.map((r: any) => Number(r.id))],
-      );
-      await db.query(
-        `UPDATE emergency_result_costs SET installments_confirmed = TRUE WHERE id = $1`,
-        [meta.costsId],
-      );
-      // USD link (migr 495): the deferred installments are fixed in USD at the
-      // central rate of today (server-side). No rate in effect -> refused.
-      // Global switch off (migr 497) -> the schedule stays plain SYP.
-      await snapshotMaintenanceUsdRate(db, Number(meta.costsId), instRows.map((r: any) => Number(r.id)));
-      const recordedBy = (req.authContext as any)?.userId ?? null;
-      await recordMaintenanceInstallmentCharges(db, { taskId, taskType: meta.taskType, installmentIds: instRows.map((r: any) => Number(r.id)), recordedBy });
-      // Upfront part = cumulative cost − every installment charge (booked just above).
-      await recordMaintenanceMovement(db, {
-        taskId, taskType: meta.taskType,
-        visitTaskId: Number((req as any).visitTaskResultContext.visitTaskId),
-        kind: 'charge', cumulativeSyp: grandTotal, recordedBy,
-      });
-      // One collection task per installment, in the same queue as contract installments.
-      const collection = await createInstallmentCollectionTasksForMaintenance(
-        db, instRows.map((r: any) => Number(r.id)), recordedBy,
-      );
-      await writeMaintenanceJournal(db, attemptOf(req));
-      await db.query('COMMIT');
-      res.json({ confirmed: true, installmentsConfirmed: instRows.length, collectionTaskIds: collection.created });
-    } catch (err) { await db.query('ROLLBACK'); throw err; }
-    finally { db.release(); }
-  } catch (err: any) {
-    if (err instanceof FxRateMissingError) return res.status(err.status).json({ error: err.message, code: err.code });
-    res.status(500).json({ error: err.message });
-  }
-});
-
 export default router;

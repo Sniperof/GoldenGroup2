@@ -105,7 +105,7 @@ const VISIT_TYPE_LABELS: Record<string, string> = {
 };
 
 const ORIGIN_LABELS: Record<string, string> = {
-  telemarketing: 'تليماركتنغ',
+  telemarketing: 'التواصل الهاتفي',
   manual: 'يدوي',
   emergency_request: 'بلاغ طارئ',
   system: 'نظام',
@@ -341,7 +341,7 @@ function StatusWithTier({ row }: { row: VisitRow }) {
 }
 
 function taskTypeLabel(taskType: string) {
-  return (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskType] || taskType;
+  return (OPEN_TASK_TYPE_LABELS as Record<string, string>)[taskType] || 'نوع مهمة غير محدد';
 }
 
 function StatusBadge({ status, editing = false }: { status: string; editing?: boolean }) {
@@ -1002,7 +1002,7 @@ export default function VisitsListPage() {
           key: 'originType',
           label: 'المصدر',
           width: '120px',
-          render: (row) => <span className="text-xs font-bold text-slate-500">{ORIGIN_LABELS[row.originType || ''] || row.originType || '—'}</span>,
+          render: (row) => <span className="text-xs font-bold text-slate-500">{ORIGIN_LABELS[row.originType || ''] || (row.originType ? 'مصدر غير محدد' : '—')}</span>,
         },
       ];
     }
@@ -1159,7 +1159,7 @@ export default function VisitsListPage() {
         width: '130px',
         render: (row) => (
           <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-bold text-slate-600">
-            {VISIT_TYPE_LABELS[row.visitType || ''] || row.visitType || '—'}
+            {VISIT_TYPE_LABELS[row.visitType || ''] || (row.visitType ? 'نوع زيارة غير محدد' : '—')}
           </span>
         ),
       },
@@ -1205,7 +1205,7 @@ export default function VisitsListPage() {
       key: 'originType',
       label: 'المصدر',
       width: '130px',
-      render: (row) => <span className="text-xs font-bold text-slate-500">{ORIGIN_LABELS[row.originType || ''] || row.originType || '—'}</span>,
+      render: (row) => <span className="text-xs font-bold text-slate-500">{ORIGIN_LABELS[row.originType || ''] || (row.originType ? 'مصدر غير محدد' : '—')}</span>,
     });
 
     return base;

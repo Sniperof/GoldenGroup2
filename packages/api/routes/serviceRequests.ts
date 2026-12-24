@@ -22,6 +22,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
 import pool from '../db.js';
+import { checkRepairerForProblem, type RepairerCheck } from '../services/visitFieldCrew.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
@@ -437,6 +438,8 @@ const SR_SELECT = `
   COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
       'id', item.id, 'itemOrder', item.item_order, 'firstName', item.first_name,
+      -- Optional since v2 (2026-12-20); kept in the item's submitted snapshot only.
+      'fatherName', NULLIF(item.submitted_snapshot->>'fatherName', ''),
       'lastName', item.last_name, 'primaryPhone', item.primary_phone,
       'primaryPhoneHasWhatsapp', item.primary_phone_has_whatsapp,
       'secondaryPhone', item.secondary_phone, 'secondaryPhoneHasWhatsapp', item.secondary_phone_has_whatsapp,
@@ -2235,6 +2238,19 @@ router.post('/:id/notes', requireTypedPermission('review'), async (req, res) => 
 // PROBLEMS (٠.١٩) — per-phase auth left to caller; we expose actions.
 // ------------------------------------------------------------
 
+// The permission is checked on the request in the URL, so the fault must be that
+// request's own. Faults recorded on a task without a request are not reachable here.
+router.param('pid', async (req, res, next, pid) => {
+  try {
+    const { rowCount } = await pool.query(
+      'SELECT 1 FROM service_request_problems WHERE id = $1::bigint AND service_request_id = $2::bigint',
+      [Number(pid) || 0, Number(req.params.id) || 0],
+    );
+    if (!rowCount) return res.status(404).json({ error: 'not_found' });
+    next();
+  } catch (err) { next(err); }
+});
+
 router.post('/:id/problems', requireTypedPermission('review'), blockIfEscalated, async (req, res) => {
   const actor = getActor(req);
   const result = await addProblem({
@@ -2277,8 +2293,31 @@ router.patch('/:id/problems/:pid', requireTypedPermission('review'), blockIfEsca
   res.json({ ok: true });
 });
 
+/**
+ * DEF-048: a fault resolved on a visit names a repairer of that visit's field
+ * crew; the resolving visit task and the crew are stamped from the server.
+ */
+async function checkResolutionRepairer(req: Request, res: Response): Promise<RepairerCheck | null> {
+  const check = await checkRepairerForProblem(
+    pool,
+    Number(req.params.pid),
+    req.body.repairedByEmployeeId,
+    req.body.resolutionVisitTaskId ?? null,
+  );
+  if (check.ok !== true) {
+    res.status(400).json({ error: check.error, code: 'repairer_not_in_visit_crew' });
+    return null;
+  }
+  return check;
+}
+
 router.patch('/:id/problems/:pid/status', requireTypedPermission('review'), blockIfEscalated, async (req, res) => {
   const actor = getActor(req);
+  let crewCheck: RepairerCheck | null = null;
+  if (req.body.toStatus === 'resolved' && req.body.repairedByEmployeeId != null) {
+    crewCheck = await checkResolutionRepairer(req, res);
+    if (!crewCheck) return;
+  }
   const result = await changeProblemStatus({
     problemId: Number(req.params.pid),
     toStatus: req.body.toStatus as ProblemStatus,
@@ -2286,8 +2325,8 @@ router.patch('/:id/problems/:pid/status', requireTypedPermission('review'), bloc
     actorRole: 'operator',
     resolutionRecordedByUserId: req.body.resolutionRecordedByUserId ?? null,
     repairedByEmployeeId: req.body.repairedByEmployeeId ?? null,
-    resolutionVisitTaskId: req.body.resolutionVisitTaskId ?? null,
-    repairTeamSnapshot: req.body.repairTeamSnapshot ?? null,
+    resolutionVisitTaskId: (crewCheck?.ok && crewCheck.visitTaskId) || (req.body.resolutionVisitTaskId ?? null),
+    repairTeamSnapshot: req.body.repairTeamSnapshot ?? (crewCheck?.ok ? crewCheck.teamSnapshot : null) ?? null,
     resolutionNotes: req.body.resolutionNotes ?? null,
     reason: req.body.reason ?? null,
     noResolveReason: req.body.noResolveReason ?? null,
@@ -2303,6 +2342,11 @@ router.post(
   async (req, res) => {
     // Shortcut: changes status to 'resolved' and fills resolution fields.
     const actor = getActor(req);
+    let crewCheck: RepairerCheck | null = null;
+    if (req.body.repairedByEmployeeId != null) {
+      crewCheck = await checkResolutionRepairer(req, res);
+      if (!crewCheck) return;
+    }
     const result = await changeProblemStatus({
       problemId: Number(req.params.pid),
       toStatus: 'resolved',
@@ -2310,8 +2354,8 @@ router.post(
       actorRole: 'operator',
       resolutionRecordedByUserId: req.body.resolutionRecordedByUserId ?? actor.userId,
       repairedByEmployeeId: req.body.repairedByEmployeeId,
-      resolutionVisitTaskId: req.body.resolutionVisitTaskId ?? null,
-      repairTeamSnapshot: req.body.repairTeamSnapshot ?? null,
+      resolutionVisitTaskId: (crewCheck?.ok && crewCheck.visitTaskId) || (req.body.resolutionVisitTaskId ?? null),
+      repairTeamSnapshot: req.body.repairTeamSnapshot ?? (crewCheck?.ok ? crewCheck.teamSnapshot : null) ?? null,
       resolutionNotes: req.body.resolutionNotes ?? null,
     });
     if (result.ok !== true) return sendErr(res, result);

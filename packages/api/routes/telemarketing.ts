@@ -1,3 +1,8 @@
+import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
+import { contactTaskSql, contactScope, listContactTasks } from '../services/contactTabScope.js';
+import { canEditClient, canViewClient } from '../policies/clientPolicy.js';
+import { loadClientSubject } from '../services/customerOwnership.js';
+import { buildClientSnapshot } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { requirePermission } from '../middleware/permission.js';
@@ -786,12 +791,13 @@ async function buildAvailableTeamOptions(date: string | undefined, taskListRows:
     const team = teams.get(key) ?? null;
     const teamType = team?.teamType ?? (key.startsWith('solo_') ? EMERGENCY_TEAM_TYPE : STANDARD_TEAM_TYPE);
     const leadName = team?.leadEmployeeId != null ? nameByEmployee.get(team.leadEmployeeId) : null;
-    const emergency = teamType === EMERGENCY_TEAM_TYPE;
+    // Only the key and the name are read (team picker, appointments panel). The
+    // old solo/team shape and its fixed caller count of 1 went with DEC-026.
     return {
       key,
-      label: teamDisplayLabel({ key, teamType }, leadName, team?.type?.name),
-      type: emergency ? 'solo' as const : 'team' as const,
-      count: emergency ? 1 : (team?.callerEmployeeIds.length ?? 0),
+      label: leadName?.trim()
+        ? teamDisplayLabel({ key, teamType }, leadName, team?.type?.name)
+        : 'اسم الفريق غير متاح',
     };
   });
 }
@@ -1387,12 +1393,60 @@ router.get(
           return res.status(403).json({ error: 'هذه الجهة خارج نطاق عرض الجهاز المسموح لك' });
         }
       }
+      if (req.query.view === 'tabs' || req.query.view === 'edit' || req.query.view === 'tasks') {
+        const clientId = Number(item.entity_id);
+        const scope = await contactScope(req, res, clientId, ['telemarketing.lists.view','telemarketing.lists.view_device_demo'],
+          { contactList: taskListId, contactItem: itemId });
+        if (!scope) return;
+        if (req.query.view === 'tasks') {
+          if (!scope.can('open_tasks.view')) return res.sendStatus(403);
+          return res.json(await listContactTasks(scope, clientId));
+        }
+        const subject = await loadClientSubject(clientId);
+        const edit = !!subject && canViewClient(req.authContext!, subject).allowed && canEditClient(req.authContext!, subject).allowed;
+        if (req.query.view === 'edit') {
+          if (!edit) return res.sendStatus(403);
+          const result = await pool.query(`${CLIENT_SELECT} WHERE c.id = $1 AND c.deleted_at IS NULL`, [clientId]);
+          if (!result.rows[0]) return res.sendStatus(404);
+          return res.json(mapClientRow(result.rows[0]));
+        }
+        return res.json({
+          edit, calllog: scope.can('clients.call_log.view'),
+          devices: ['clients.devices.view','installed_devices.view','contracts.view_list'].some(scope.can),
+          purchase: scope.can('clients.purchase_history.view'), gifts: scope.can('contract_gifts.view'),
+          account: scope.can('clients.account_statement.view'), openTasks: scope.can('open_tasks.view'),
+          lifecycle: scope.can('clients.lifecycle.view'),
+        });
+      }
 
       const { rows } = await pool.query(
         `${CLIENT_SELECT} WHERE c.id = $1 AND c.branch_id = $2`,
         [item.entity_id, taskList.branch_id],
       );
-      if (!rows[0]) return res.status(404).json({ error: 'الزبون غير موجود ضمن فرع قائمة الاتصال' });
+    if (!rows[0] || req.query.view === 'client-card') {
+      // Revalidate the exact task, not just another item for this customer.
+      // Reading a saved contact is independent of permission to call or book.
+      // Day close clears the assignment. Its transaction stamps both the target
+      // and the task transition with now(), unlike a prior withdrawal.
+      if (item.open_task_id != null) {
+        const { rows: current } = await pool.query(
+          contactTaskSql,
+          [item.open_task_id, item.entity_id, taskList.branch_id, taskList.team_key, taskList.date,
+            getTelemarketingTaskTypeScope(req.authContext) === 'device_demo', !!rows[0],
+            item.contact_target_id, taskList.status === 'closed'],
+        );
+        if (!current[0]) return res.sendStatus(403);
+      } else if (!rows[0] || getTelemarketingTaskTypeScope(req.authContext) === 'device_demo') {
+        return res.sendStatus(403);
+      }
+      const snapshot = await buildClientSnapshot(pool, Number(item.entity_id), true);
+      if (!snapshot) return res.sendStatus(404);
+      res.set('Cache-Control', 'no-store');
+      if (req.query.view === 'client-card') return res.json({ snapshot });
+      return res.json({ serviceCardOnly: true, id: snapshot.id, name: snapshot.fullName, mobile: snapshot.primaryMobile,
+        contacts: snapshot.contacts, gender: snapshot.gender, nickname: snapshot.nickname,
+        detailedAddress: snapshot.address.detailedAddress, gpsCoordinates: snapshot.address.gps });
+    }
       return res.json(mapClientRow(rows[0]));
     } catch (error: any) {
       console.error('[telemarketing] contextual client details failed:', error);
@@ -2194,7 +2248,15 @@ async function loadClientTargetsForDay(branchId: number, customerIds: number[], 
       `,
       [branchId, customerIds, date],
   );
-  return rows;
+  // Label enrichment should not prevent the original contact list from loading.
+  let labels = new Map<string, string>();
+  try {
+    const options = await buildAvailableTeamOptions(date, rows);
+    labels = new Map(options.map(option => [option.key, option.label]));
+  } catch (error) {
+    console.warn('[telemarketing] team labels unavailable:', error);
+  }
+  return rows.map(row => ({ ...row, teamLabel: labels.get(row.teamKey) ?? 'اسم الفريق غير متاح' }));
 }
 
 function readTargetsDate(req: { query: Record<string, unknown> }): string {
@@ -3318,7 +3380,7 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
 
     // Resolve task_family from task_type_config
     const { rows: ttcRows } = await pool.query(
-      `SELECT task_family FROM task_type_config WHERE task_type = $1 AND is_active = TRUE`,
+      `SELECT task_family, allow_multiple AS "allowMultiple" FROM task_type_config WHERE task_type = $1 AND is_active = TRUE`,
       [taskType],
     );
     if (!ttcRows[0]) {
@@ -3329,6 +3391,27 @@ router.post('/service-tasks', requirePermission('telemarketing.calls.create'), a
     const dbClient = await pool.connect();
     try {
       await dbClient.query('BEGIN');
+      // A client-basis task joins the one-active-task rule of the direct
+      // create route (DEF-050): a same-type task in planning, booked in a
+      // visit or still open blocks a second one. The client row lock keeps two
+      // concurrent saves from both passing the check.
+      if (!installedDeviceId && ttcRows[0].allowMultiple !== true) {
+        await dbClient.query('SELECT id FROM clients WHERE id = $1 FOR UPDATE', [Number(clientId)]);
+        const activeDuplicate = await findActiveSameTypeTask(dbClient, Number(clientId), String(taskType));
+        if (activeDuplicate) {
+          await dbClient.query('ROLLBACK');
+          return res.status(409).json({
+            code: 'ACTIVE_SAME_TYPE_TASK',
+            error: activeSameTypeTaskMessage(
+              activeDuplicate,
+              `للزبون مهمة «${taskTypeLabel(String(taskType))}» نشطة #${activeDuplicate.id}؛ لا يمكن إنشاء مهمة ثانية من نفس النوع قبل إغلاقها`,
+            ),
+            existingTaskId: activeDuplicate.id,
+            existingTaskStatus: activeDuplicate.status,
+            existingTaskVisitId: activeDuplicate.openVisitId,
+          });
+        }
+      }
       if (installedDeviceId) {
         const { rows: deviceRows } = await dbClient.query(
           `SELECT d.id,

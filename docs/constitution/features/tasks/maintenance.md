@@ -27,7 +27,7 @@
 | السبب | المرجع |
 |---|---|
 | capability الفريق محصورة بالطارئة على فريق الطوارئ | DEC-006 D31 (planning.md PL-R011) |
-| `creation_origin` متباينة (`emergency_request`/`service_request_call` للطارئة، `system_trigger` للدورية) | DEC-004 D13 |
+| `creation_origin` متباينة (`emergency_request` أو `manual_creation` للطارئة، `system_trigger` أساساً للدورية) | DEC-004 D13 |
 | `planning_window_days` ضيقة للطارئة وعريضة للدورية | task_type_config |
 | مسارات المهمة و`final_decision` متباينة دلالياً بين الطارئة والدورية | حاجة تقارير منفصلة |
 | التوحيد يُجبر CHECK constraints مشروطة بـ `creation_origin` | عبء يخالف مبدأ V-R006 |
@@ -913,8 +913,9 @@ service_request_audit_log
 service_request_problems
 ├── -- Parent (dual reference)
 ├── id                           BIGSERIAL PRIMARY KEY
-├── service_request_id           INTEGER FK NOT NULL  -- ثابت، تاريخ النشأة
-├── open_task_id                 INTEGER FK NULL      -- يُملأ عند promote
+├── service_request_id           INTEGER FK NULL      -- ثابت، تاريخ النشأة؛ NULL لعطل سُجّل على مهمة بلا طلب (EM-PROB-06)
+├── open_task_id                 INTEGER FK NULL      -- يُملأ عند promote، أو عند الإضافة على مهمة بلا طلب
+│       -- CHECK: أحدهما على الأقل غير NULL (هجرة 538)
 │
 ├── -- Device & Type
 ├── installed_device_id          INTEGER FK NOT NULL  -- ربط صريح إلزامي
@@ -995,13 +996,16 @@ service_request_problems
 |---|---|
 | **EM-PROB-01** | Soft delete دائماً، لا hard delete على `service_request_problems`. الصف يَبقى ويُخفى بـ `deleted_at` |
 | **EM-PROB-02** | العطل المُنتقل لـ `status = 'resolved'` لا يَقبل تغيير status بعد ذلك إلا بـ Audit Admin override |
-| **EM-PROB-03** | كل تغيير يُسجَّل في `service_request_audit_log` بـ events مفصَّلة (راجع ٠.١٩.و) |
+| **EM-PROB-03** | كل تغيير يُسجَّل في `service_request_audit_log` بـ events مفصَّلة (راجع ٠.١٩.و). عطل المهمة بلا طلب يُسجَّل في سجل المهمة بدلاً منه (EM-PROB-06) |
 | **EM-PROB-04** | الـ Audit Admin override يُسجَّل بـ event مُمَيَّز `problem_audit_admin_override` مع `previous_state` + `new_state` + `reason` |
 | **EM-PROB-05** | الـ `installed_device_id` على كل عطل يَجب أن يَخصّ نفس `beneficiary_client_id` المربوط بالطلب — لا يُسمح بـ ربط عطل بجهاز لا يَملكه الـ beneficiary |
+| **EM-PROB-06** (2026-12-24) | مهمة الصيانة التي لا طلب خدمة لها، دورية كانت أو طارئة، تَحمل أعطالها مباشرة عبر `open_task_id`. يجب أن يكون الجهاز هو جهاز المهمة نفسها. تُكتب الإضافة وتغيير الحالة في `task_activity_log` بسياق `maintenance_fault`، ولا تظهر ضمن ملاحظات الموظفين. إنشاء الطارئة بلا طلب موصوف في المحور 5 |
+| **EM-PROB-07** (2026-12-24) | لا تُعتمد الصيانة كمنجزة وعلى المهمة عطل مفتوح (راجع ٠.١٩.ي) |
+| **EM-PROB-08** (2026-12-24) | العطل `unresolvable_field` يَقبل الانتقال إلى `resolved` عند إصلاحه لاحقاً، مثلاً بعد الورشة، مع `repaired_by_employee_id` كأي إصلاح. يُسجَّل ضمن نتيجة زيارة لاحقة على المهمة نفسها، ويُختار الفني من فريق تلك الزيارة |
 
 #### ٠.١٩.و Audit Events للأعطال
 
-تُضاف على `service_request_audit_log` الموجود (٠.١٧):
+تُضاف على `service_request_audit_log` الموجود (٠.١٧). أعطال المهمة بلا طلب لا تُكتب هنا بل في سجل المهمة (EM-PROB-06):
 
 | Event | متى يُسجَّل | الـ payload |
 |---|---|---|
@@ -1043,7 +1047,7 @@ derived_outcome = function(لائحة الأعطال على open_task):
   ELSE → 'mixed'
 ```
 
-`final_decision` على `visit_task` (resolved/partially_resolved/unresolved/needs_followup/cancelled) يَبقى يَصف **ما حدث في الزيارة بالتحديد** (لا الـ open_task ككل). `derived_outcome` يَصف الحالة العامة.
+`final_decision` على `visit_task` (resolved/unresolved/needs_followup/cancelled) يَبقى يَصف **ما حدث في الزيارة بالتحديد** (لا الـ open_task ككل). `derived_outcome` يَصف الحالة العامة. القيمة `partially_resolved` موجودة في `derived_outcome` فقط، وليست قراراً يختاره الموظف (المحور 9).
 
 #### ٠.١٩.ط إضافة الأعطال أثناء الزيارة (Field Discovery)
 
@@ -1052,9 +1056,24 @@ derived_outcome = function(لائحة الأعطال على open_task):
 - `created_by_user_id = الفني/المشرف`
 - `creator_role_snapshot = 'technician'` أو `'supervisor'`
 - البند يَصير جزءاً من اللائحة بصرف النظر عن مصدره
-- يُسجَّل audit event `problem_added` مع التمييز الكامل
+- يُسجَّل audit event `problem_added` مع التمييز الكامل، أو في سجل المهمة إن لم يكن لها طلب (EM-PROB-06)
 
 **التمييز في الواجهة:** بادج مرئي على البنود المُضافة في الميدان لتمييزها عن المُبلَّغ عنها أصلاً من الزبون.
+
+#### ٠.١٩.ي لا إغلاق كمنجزة مع عطل مفتوح (EM-PROB-07)
+
+**القرار (2026-12-24):** يَشمل الطارئة والدورية، بطلب أو بدونه.
+
+**العطل المفتوح:** كل عطل غير محذوف حالته ليست `resolved` ولا `resolved_at_intake` ولا `cancelled`. يَدخل في ذلك `deferred` و`unresolvable_field`، والأعطال الباقية من زيارات سابقة.
+
+| الحالة | الحكم |
+|---|---|
+| قرار «تمت المعالجة» في الطارئة (`resolved`) أو «نُفذت» في الدورية (`performed` في الكود) مع عطل مفتوح | يَرفضه الخادم بعد احتساب تغييرات الأعطال في المحاولة نفسها، ولا يُحفظ شيء من المحاولة. الشاشة تُعطّل الخيار وتَشرح السبب |
+| بقي عطل للمتابعة | «تحتاج متابعة» في الطارئة أو «نُفذت جزئياً» في الدورية مع موعد متوقع، وتبقى المهمة `needs_follow_up` |
+| رفض الزبون إصلاح المتبقي نهائياً | القرار نفسه مع خيار «رفض العميل المتبقي نهائياً» وسبب في ملاحظات الإغلاق، فتُغلق المهمة `completed` ويبقى العطل بحالته |
+| اعتبار الدورية منجزة ضمن طارئة، وعلى الدورية عطل مفتوح | مرفوض |
+
+لا أثر رجعي: النتائج المعتمدة قبل القرار تبقى كما هي، وتُنبّه صفحة المهمة إلى العطل الذي بقي مفتوحاً عليها.
 
 ---
 
@@ -1086,17 +1105,19 @@ derived_outcome = function(لائحة الأعطال على open_task):
 | القيمة | طارئة | دورية | السيناريو |
 |---|:---:|:---:|---|
 | `branch_plan` | ❌ | ✅ | مدير الفرع يضمّ الدورية المُولَّدة في خطة اليوم |
-| `emergency_request` | ✅ | ❌ | **المسار الوحيد للطارئة (مُحسَم 2026-06-03):** كل `open_task` طارئة تأتي من `service_request` مُرقَّى. لا قناة أخرى |
+| `emergency_request` | ✅ | ❌ | المسار الأساسي للطارئة: `open_task` تأتي من `service_request` مُرقَّى، ومعها الشكوى ولقطة الطلب |
+| `manual_creation` | ✅ | ✅ | إنشاء يدوي مباشر بلا طلب خدمة (قرار 2026-12-24). تفاصيل الدورية في [`periodic-maintenance.md`](./periodic-maintenance.md) |
 | `system_trigger` | ❌ | ✅ | cron يولّد دورية وفق `installed_devices.warranty_visits` و `contracts.maintenance_plan` |
 
 #### القيم المحذوفة بعد قرار service_requests + الإطار الثلاثي
 
 - ❌ **`service_request_call`** — كان مساراً مباشراً لإنشاء open_task من مكالمة. الآن المكالمة تُنشئ `service_request` بـ `channel='phone'` و `in_review`، ثم تُرقّى إلى open_task بـ `creation_origin='emergency_request'`.
 - ❌ **`telemarketing_inline_booking`** — لا يصلح للطارئة (كان مساراً للديمو). يبقى لـ `device_demo` فقط.
-- ❌ **`manual_creation`** — كان مساراً لمدير/مشرف ينشئ مباشرة. الآن يُنشئ `service_request` بـ `channel='admin_manual'` ثم يُرقّيه فوراً.
 - ❌ **`cascading_during_visit`** (مُحسَمة 2026-06-04) — أُلغي مع تبنّي الإطار الثلاثي. اكتشاف عطل أثناء أي زيارة يَنضمّ كبند في لائحة الأعطال (`added_during_phase = 'field_discovery'`)، لا يُنشئ open_task جديد ولا visit_task جديد. لو الجهاز ليس له open_task سابق، تُنشأ `service_request` عادية بـ `channel='internal_button'`.
 
-**القاعدة الحاكمة:** `emergency_maintenance.open_task` لا يمكن أن يُنشأ بدون `source_service_request_id` غير NULL. لا استثناءات. يُفرَض بـ CHECK في DB.
+**القاعدة الحاكمة (2026-12-24، تحلّ محل قرار 2026-06-03 الذي حصر الطارئة بطلب الخدمة):** للطارئة مساران:
+- **من طلب خدمة:** `creation_origin = 'emergency_request'` و`source_service_request_id` غير NULL.
+- **يدوي:** `creation_origin = 'manual_creation'` و`source_service_request_id` فارغ. لا تَحمل المهمة شكوى زبون ولا مهلة طلب، وتُسجَّل أعطالها عليها مباشرة (EM-PROB-06). يبقى تفرّد المهمة النشطة للجهاز سارياً (المحور 8).
 
 ### المحور 6 — `location_basis`
 كلاهما **`device`** (DEC-005 D27) — عنوان الجهاز من `installed_devices.installation_geo_unit_id`. لا عنوان الزبون ولا عنوان العقد.
@@ -1134,15 +1155,16 @@ derived_outcome = function(لائحة الأعطال على open_task):
 
 ### المحور 9 — قيم `final_decision`
 
-#### الطارئة (5 قيم) — تُكتب على `visit_task_results.final_decision`
+#### الطارئة (4 قيم) — تُكتب على `visit_task_results.final_decision`
 
 | القيمة | اللبيل | الوصف |
 |---|---|---|
 | `resolved` | محلولة | تم إصلاح العطل المُبلَّغ ميدانياً + قياسات post صحيحة |
-| `partially_resolved` | محلولة جزئياً | إصلاح جزئي يحتاج متابعة (قطعة مفقودة من المستودع، عطل ثانوي مكتشف) |
 | `unresolved` | لم تُحلَّ | العطل مؤكَّد لكن غير قابل للإصلاح ميدانياً (يتطلّب ورشة، تبديل جهاز) |
-| `needs_followup` | تحتاج متابعة | الزبون طلب متابعة بموعد محدَّد (مهلة قطعة، استشارة) |
+| `needs_followup` | تحتاج متابعة | متابعة بموعد محدَّد: طلب الزبون، أو إصلاح جزئي بقي بعده عطل (قطعة مفقودة، عطل ثانوي مكتشف) |
 | `cancelled` | ملغاة | الزيارة لم تتم لسبب |
+
+**قرار 2026-12-24:** لا يوجد قرار «محلولة جزئياً» في الطارئة. إذا أُصلح جزء وبقي عطل، يُستخدم `needs_followup` مع موعد متوقع.
 
 #### الدورية — مسار المهمة ثم قرار نتيجة التطبيق
 
@@ -1175,7 +1197,6 @@ derived_outcome = function(لائحة الأعطال على open_task):
 
 | `final_decision` | فئة `system_lists` | الحالة |
 |---|---|---|
-| `partially_resolved` (طارئة) | `service_partial_reasons` 🆕 | تُنشأ |
 | `unresolved` (طارئة) | `service_unresolved_reasons` 🆕 | تُنشأ |
 | `needs_followup` (طارئة) | `customer_followup_reasons` ✅ | موجودة (DEC-006 D39) |
 | `cancelled` (مسار مهمة) | `visit_cancellation_reasons` ✅ | موجودة (DEC-006) |
@@ -1245,8 +1266,7 @@ derived_outcome = function(لائحة الأعطال على open_task):
 
 | `final_decision` | `open_task.status` بعد | حقول تُحدَّث |
 |---|---|---|
-| `resolved` | `completed` | `last_waiting_status` |
-| `partially_resolved` | `needs_follow_up` | `expected_date` + سبب |
+| `resolved` (بلا عطل مفتوح — EM-PROB-07) | `completed` | `last_waiting_status` |
 | `unresolved` | `needs_follow_up` | `expected_date` + سبب + ملاحظة "يحتاج ورشة" |
 | `needs_followup` | `needs_follow_up` | `expected_date` + `expected_time` |
 | `cancelled` | `cancelled` | `cancellation_reason` |
@@ -1255,7 +1275,7 @@ derived_outcome = function(لائحة الأعطال على open_task):
 
 | `final_decision` | `open_task.status` بعد | حقول تُحدَّث |
 |---|---|---|
-| مسار `apply_maintenance` + `completed` | `completed` | `last_periodic_at = closed_at` + توليد الدورية التالية حسب الفترة |
+| مسار `apply_maintenance` + `completed` (بلا عطل مفتوح — EM-PROB-07) | `completed` | `last_periodic_at = closed_at` + توليد الدورية التالية حسب الفترة |
 | مسار `apply_maintenance` + `partially_performed` | `completed` أو `needs_follow_up` حسب سياسة المتابعة | حفظ النواقص/رفض الزبون + توليد/متابعة حسب ملف الدورية |
 | مسار `apply_maintenance` + `needs_followup` | `needs_follow_up` | `expected_date` + سبب |
 | مسار `apply_maintenance` + `not_resolved` | `needs_follow_up` | سبب + ملاحظة فنية |
@@ -1270,7 +1290,7 @@ derived_outcome = function(لائحة الأعطال على open_task):
 | المُطلِق | الـ artifact المولَّد |
 |---|---|
 | `resolved` + قطعة `maintenance_type='Periodic'` بُدِّلت | UPDATE `installed_devices.next_periodic_due_date = closed_at + 6_months` + إلغاء/تأجيل `open_task` دورية مجدولة قائمة |
-| `partially_resolved`/`resolved` + `emergency_installments` بُذرت | `open_task` جديدة بـ `task_type='collection'` للقسط الأول، `required_date` من جدول الأقساط |
+| `resolved`/`needs_followup` + `emergency_installments` بُذرت | `open_task` جديدة بـ `task_type='collection'` للقسط الأول، `required_date` من جدول الأقساط |
 | `unresolved` + قرار "يحتاج ورشة" | ملاحظة على `emergency_tickets` + open_task جديدة (نوع لاحق `workshop_repair` إن أُدخل) |
 
 **السحب المباشر ضمن زيارة الطوارئ:** عندما تكون النتيجة `unresolved` ويؤكد الفني أنه فك الجهاز وأخذه فعلياً إلى ورشة الفرع، لا يجوز الاكتفاء بتحديث `installed_devices.status`. يجب، داخل معاملة واحدة، إنشاء وإكمال `device_disconnection` ثم `device_retrieval` (`retrieval_purpose='maintenance'`) مرتبطتين بالزيارة نفسها، مع توثيق إجراء فك واحد على الأقل وإقرار الزبون وحفظ موقع الجهاز السابق. عند نجاح السلسلة فقط تصبح الحالة `in_workshop` وتُتاح `device_return`. إعادة حفظ النتيجة idempotent ولا تنشئ سلسلة ثانية.
@@ -1313,7 +1333,7 @@ recomputePeriodicSchedule(installed_device_id):
 | الفعل | الصلاحية | الدور المرجعي |
 |---|---|---|
 | إنشاء طارئة يدوياً / من بلاغ | `open_tasks.edit` + `emergency_tickets.create` | تيليماركتر / مدير |
-| إنشاء دورية | `system_trigger` فقط — لا واجهة يدوية معتمدة | (cron) |
+| إنشاء دورية | `system_trigger` أساساً، ومسار يدوي بصلاحية وفق [`periodic-maintenance.md`](./periodic-maintenance.md) | (cron) / موظف مخوَّل |
 | تنفيذ طارئة (`field_visits.execute`) | `field_visits.execute` | **فريق طوارئ أو قياسي** (PL-R011 D31) |
 | تنفيذ دورية (`field_visits.execute`) | `field_visits.execute` | **فريق قياسي حصراً** (PL-R011 D31) |
 | تسجيل النتيجة | `field_visits.execute` | الفني المسؤول |
@@ -1361,7 +1381,7 @@ Body بـ discriminator على `task_type`. خدمة موحَّدة (`visitTaskR
 - [ ] إعادة تسمية `emergency_action_types` → `service_action_types` + `emergency_maintenance_actions` → `visit_task_maintenance_actions`.
 - [ ] إضافة `task_type_at_record` على `visit_task_parts_used` و `visit_task_service_financials`.
 - [ ] CHECK على `visit_task_results.final_decision` يشمل قيم الطارئة وقيم الدورية بعد `apply_maintenance` فقط.
-- [ ] فئات `system_lists` الجديدة للنتائج والمسارات: partial/unresolved للطوارئ، و`periodic_partial_reasons` / `periodic_followup_reasons` / `periodic_not_resolved_reasons` / `periodic_customer_decline_reasons` / `periodic_reschedule_reasons` / `periodic_cancellation_reasons` للدورية.
+- [ ] فئات `system_lists` الجديدة للنتائج والمسارات: unresolved للطوارئ، و`periodic_partial_reasons` / `periodic_followup_reasons` / `periodic_not_resolved_reasons` / `periodic_customer_decline_reasons` / `periodic_reschedule_reasons` / `periodic_cancellation_reasons` للدورية.
 - [ ] فئة `system_lists` جديدة `diagnosis_problem_types` للائحة (ب) — تشخيص الأعطال المكتشَفة (P-MAINT-12).
 - [ ] جدول `open_task_emergency_payload` (UNIQUE FK → `open_tasks(id)`) بـ: `source_service_request_id`, `reported_problem_snapshot`, `reported_action_type_id` (P-MAINT-10).
 - [ ] خدمة `services/openTaskEmergencyPayload.ts::createFromServiceRequest()` تُستدعى من promote.

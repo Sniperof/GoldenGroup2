@@ -122,18 +122,18 @@ export async function loadVisitMaintenanceFinance(
       [openTaskIds],
     ),
     openTaskIds.length === 0 ? { rows: [] } : db.query(
-      `SELECT id, source_open_task_id, created_at FROM visit_tasks
-        WHERE source_open_task_id = ANY($1::int[]) ORDER BY created_at, id`,
+      `SELECT vt.id,source_open_task_id,vt.created_at,r.id AS active_result,e.payload->'detail' detail FROM visit_tasks vt LEFT JOIN visit_task_results r ON r.visit_task_id=vt.id AND r.reverted_at IS NULL LEFT JOIN LATERAL (SELECT payload FROM task_result_effects WHERE visit_task_result_id=r.id AND effect_type=vt.task_type ORDER BY id DESC LIMIT 1) e ON true
+        WHERE source_open_task_id = ANY($1::int[]) ORDER BY vt.created_at, vt.id`,
       [openTaskIds],
     ),
     openTaskIds.length === 0 ? { rows: [] } : db.query(
       `SELECT source_id, source_type, source_ref_id, kind, amount_syp, occurred_at
-         FROM financial_movements
-        WHERE source_id = ANY($1::int[]) AND source_type = ANY($2::text[])`,
+         FROM financial_movements fm
+        WHERE NOT EXISTS(SELECT 1 FROM financial_movements rev WHERE rev.reverses_id=fm.id) AND source_id = ANY($1::int[]) AND source_type = ANY($2::text[])`,
       [openTaskIds, TASK_MONEY_SOURCE_TYPES],
     ),
     openTaskIds.length === 0 ? { rows: [] } : db.query(
-      `SELECT e.costs_id, e.method FROM emergency_payment_entries e
+      `SELECT e.costs_id, e.method,e.visit_task_result_id FROM emergency_payment_entries e
          JOIN open_tasks ot ON ot.em_costs_id = e.costs_id
         WHERE ot.id = ANY($1::int[]) AND e.installment_id IS NULL ORDER BY e.sort_order, e.id`,
       [openTaskIds],
@@ -194,14 +194,12 @@ export async function loadVisitMaintenanceFinance(
     const tMoves = movements.rows.filter((r: any) => Number(r.source_id) === openTaskId);
     // Rows booked before per-attempt keying (ref = costs id) belong to the first attempt.
     const inThisAttempt = (m: any) => ATTEMPT_SOURCE_TYPES.includes(m.source_type) && (
-      Number(m.source_ref_id) === vtId || (isFirstAttempt && !attemptIds.has(Number(m.source_ref_id))));
+      Number(m.source_ref_id) === -Number(taskAttempts[attemptIdx]?.active_result) || Number(m.source_ref_id) === vtId || (Number(m.source_ref_id)>0 && isFirstAttempt && !attemptIds.has(Number(m.source_ref_id))));
     const tInst = cost ? installments.rows.filter((r: any) => Number(r.costs_id) === Number(cost.costs_id)) : [];
     // Installment charges belong to the attempt in which the plan was saved.
-    const planAt = tInst[0] ? new Date(tInst[0].created_at).getTime() : null;
-    const instChargesHere = planAt != null && planAt >= windowStart && planAt < windowEnd
-      ? tMoves.filter((m: any) => m.source_type === 'maintenance_installment' && m.kind === 'charge')
-          .reduce((s: number, m: any) => s + num(m.amount_syp), 0)
-      : 0;
+    const detail=taskAttempts[attemptIdx]?.detail;
+    const here=new Set<number>(detail?.installmentIds??tInst.filter((i:any)=>new Date(i.created_at).getTime()>=windowStart && new Date(i.created_at).getTime()<windowEnd).map((i:any)=>Number(i.id)));
+    const instChargesHere=tMoves.filter((m:any)=>m.source_type==='maintenance_installment'&&m.kind==='charge'&&here.has(Number(m.source_ref_id))).reduce((s:number,m:any)=>s+num(m.amount_syp),0);
     const charge = tMoves.filter((m: any) => m.kind === 'charge' && inThisAttempt(m)).reduce((s: number, m: any) => s + num(m.amount_syp), 0)
       + instChargesHere;
     const ledgerPaid = tMoves.filter((m: any) => m.kind === 'payment' && inThisAttempt(m)).reduce((s: number, m: any) => s + num(m.amount_syp), 0);
@@ -213,19 +211,19 @@ export async function loadVisitMaintenanceFinance(
     const legacyCollected = !hasAttemptPaymentRows ? num(cost?.collected_amount) : 0;
     const paid = ledgerPaid || (isFirstAttempt ? legacyCollected : 0);
     totalPaid += legacyCollected;
-    const methods = cost ? [...new Set(entries.rows.filter((e: any) => Number(e.costs_id) === Number(cost.costs_id)).map((e: any) => e.method))] : [];
+    const methods = cost ? [...new Set(entries.rows.filter((e: any) => Number(e.costs_id) === Number(cost.costs_id)&&(!detail||Number(e.visit_task_result_id)===Number(taskAttempts[attemptIdx]?.active_result))).map((e: any) => e.method))] : [];
 
     if (!cost && parts.length === 0 && previousParts.length === 0) continue;
     out.set(vtId, {
       source: 'live',
       parts: parts.map(mapPart),
       previousParts: previousParts.map(mapPart),
-      attempt: { charge, paid, paymentMethod: methods.length ? methods.join('، ') : null },
+      attempt: { charge:detail?.total??charge, paid:detail?.paid??paid, paymentMethod: methods.length ? methods.join('، ') : null },
       cumulative: taskAttempts.length > 1 && cost
         ? { totalCost: num(cost.total_cost), totalPaid, remaining: Math.max(num(cost.total_cost) - totalPaid, 0), attempts: taskAttempts.length }
         : null,
-      paymentType: cost?.payment_type ?? null,
-      installments: tInst.map((i: any) => ({
+      paymentType: detail?detail.paymentType??null:cost?.payment_type??null,
+      installments: tInst.filter((i:any)=>!detail||here.has(Number(i.id))).map((i: any) => ({
         installmentNumber: Number(i.installment_number), dueDate: i.due_date, amount: num(i.amount_syp),
         paid: num(i.paid_amount), remaining: num(i.remaining_balance), status: i.status,
         amountUsd: i.amount_usd != null ? Number(i.amount_usd) : null,

@@ -1,6 +1,6 @@
 import pool from '../db.js';
 import { resolveTeamPlanningScopeForTeam } from './teamPlanningScope.js';
-import { TEAM_KEY_PATTERN, isEmergencyTeam, loadResolvedTeam } from './daySchedule.js';
+import { TEAM_KEY_PATTERN, loadResolvedTeam } from './daySchedule.js';
 import { applyTeamCapability, grainKey, type BlockedGrain } from './teamCapability.js';
 import {
   buildPlanningContactContextAvailablePredicate,
@@ -441,17 +441,18 @@ async function buildZoneIds(
 }
 
 // DEC-009 لبنة 10 / R-10 — the team's department gate for DEVICE tasks.
-// Resolves the supervisor's department device authorization:
+// Resolves the team lead's department device authorization (DEC-026 D4: the
+// lead is the responsible person, a technician lead included):
 //   restricted = false → the department serves no specific devices (empty
 //     device_model_ids) → planning fallback = ALL branch devices (no narrowing).
 //     NOTE: this intentionally differs from deviceScopeService's visibility
 //     surface, where an empty department authorizes nothing.
 //   restricted = true  → only the listed device_model_ids are in scope.
-async function resolveSupervisorDeviceScope(
-  supervisorHrUserId: number | null,
+async function resolveLeadDeviceScope(
+  leadHrUserId: number | null,
   db: Queryable = pool,
 ): Promise<{ restricted: boolean; modelIds: number[] }> {
-  if (supervisorHrUserId == null) return { restricted: false, modelIds: [] };
+  if (leadHrUserId == null) return { restricted: false, modelIds: [] };
   const { rows } = await db.query(
     `SELECT (
        SELECT array_agg(v::int)
@@ -462,7 +463,7 @@ async function resolveSupervisorDeviceScope(
      JOIN hr_users u ON u.employee_id = e.id
      WHERE u.id = $1
      LIMIT 1`,
-    [supervisorHrUserId],
+    [leadHrUserId],
   );
   const ids = rows[0]?.ids ?? null;
   if (!ids || ids.length === 0) return { restricted: false, modelIds: [] };
@@ -512,10 +513,9 @@ export async function getPlanningMarketingTargets(params: {
     throw new Error('teamKey must be team_X or solo_X');
   }
 
+  // DEF-044: an emergency team is counted like any other team; its type's
+  // allowed task types (applyTeamCapability) decide what it takes.
   const team = await loadResolvedTeam(pool, date, teamKey);
-  if (team && isEmergencyTeam(team)) {
-    return buildEmptyResponse({ teamKey, reason: 'SOLO_HAS_NO_MARKETING_LOAD' });
-  }
   if (!team) {
     return buildEmptyResponse({ teamKey, reason: 'TEAM_NOT_FOUND' });
   }
@@ -557,7 +557,7 @@ export async function getPlanningMarketingTargets(params: {
   const extraZones = normalizeExtraZones(assignmentRows[0].extraZones);
   const zoneIds = await buildZoneIds(routes, extraZones);
   // Same department device gate the assignment (getPlanningWorkScope) applies.
-  const deviceScope = await resolveSupervisorDeviceScope(supervisorHrUserId);
+  const deviceScope = await resolveLeadDeviceScope(scope.leadHrUserId);
 
   if (zoneIds.length === 0) {
     return buildEmptyResponse({
@@ -588,7 +588,7 @@ export async function getPlanningMarketingTargets(params: {
   // EACH zone, and no task is hidden behind a "newest task per client" pick.
   // Filters mirror #2: client active/not deleted, block conditions, unfinished
   // visit, department gate, grain held by another team, ownership scope.
-  // DEC-026: the rows come back per task so the capability rule (D5/D6/D7)
+  // DEC-026: the rows come back per task so the capability rule (D5/D6)
   // runs exactly as in #2 before counting.
   const { rows: countTaskRows } = await pool.query(
     `
@@ -1152,12 +1152,12 @@ export async function getPlanningWorkScope(params: {
   //   2) device-basis task  -> open_tasks.device_id -> installed_devices.installation_geo_unit_id
   // Ownership is a separate eligibility condition; it must not replace the
   // task-location check.
-  // DEC-026 D5/D6/D7: the team type's allowed task types (the emergency type
+  // DEC-026 D5/D6: the team type's allowed task types (the emergency type
   // allows emergency_maintenance only — DEC-006 D31). Applied after the query
   // by applyTeamCapability, which needs every eligible task of a grain.
   const allowedTaskTypes = teamEntry.allowedTaskTypes;
   // DEC-009 لبنة 10 / R-10 — department gate for device tasks (empty dept = all branch).
-  const deviceScope = await resolveSupervisorDeviceScope(supervisorHrUserId, db);
+  const deviceScope = await resolveLeadDeviceScope(scope.leadHrUserId, db);
   const queryParams: any[] = [
     branchId, zoneIds, actorHrUserIds, date, allowedTaskTypes, teamKey,
     deviceScope.restricted, deviceScope.modelIds,
@@ -1407,7 +1407,7 @@ export async function getPlanningWorkScope(params: {
     queryParams,
   );
 
-  // DEC-026 D5/D6/D7 — same rule as the count (#1).
+  // DEC-026 D5/D6 — same rule as the count (#1).
   const capability = applyTeamCapability(taskRows as any[], allowedTaskTypes, (r: any) => ({
     clientId: Number(r.clientId),
     zoneId: r.effectiveZoneId == null ? null : Number(r.effectiveZoneId),
@@ -1515,10 +1515,12 @@ export async function getAssignedLeadsForTeam(params: {
   const { date, teamKey, branchId, db = pool } = params;
 
   // Resolve supervisor for contact-target creation (same as in getPlanningMarketingTargets)
-  const team = TEAM_KEY_PATTERN.test(teamKey) ? await loadResolvedTeam(db, date, teamKey) : null;
-  if (!TEAM_KEY_PATTERN.test(teamKey) || (team && isEmergencyTeam(team))) {
-    return { leads: [], supervisorHrUserId: null, reason: 'SOLO_HAS_NO_MARKETING_LOAD' };
+  // DEF-044: every team type, the emergency one included, gets the tasks
+  // assigned to it for D into its call list.
+  if (!TEAM_KEY_PATTERN.test(teamKey)) {
+    return { leads: [], supervisorHrUserId: null, reason: 'INVALID_TEAM_KEY' };
   }
+  const team = await loadResolvedTeam(db, date, teamKey);
 
   let supervisorHrUserId: number | null = null;
   if (team) {

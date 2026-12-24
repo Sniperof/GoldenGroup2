@@ -70,8 +70,8 @@ test('a client with several task types at one place is one visit; types count se
   assert.equal(h12.columnCounts.request_water_check, 1);
 });
 
-test('supervisor demos: clients whose demo a selected supervisor owns, each once', () => {
-  const withSupervisors: ZoneMapResponse = {
+test('employee demos: clients whose demo any selected employee owns, whatever the role, each once', () => {
+  const withOwners: ZoneMapResponse = {
     ...data,
     owners: [...data.owners, { hrUserId: 9, name: 'سامر', roleName: 'مسوق هاتفي', slotType: null }],
     tasks: [
@@ -82,16 +82,18 @@ test('supervisor demos: clients whose demo a selected supervisor owns, each once
     ],
   };
   const all = { ...everything, ownerIds: new Set([7, 8, 9]) };
-  const h11 = row(aggregateAreas(withSupervisors, geo, all), 11);
-  // client4 (رنيم) + client40 (رنيم+عبير, counted once); client41 is not a supervisor's.
-  assert.equal(h11.demoSupervisorCount, 2);
+  const h11 = row(aggregateAreas(withOwners, geo, all), 11);
+  // client4 (رنيم) + client40 (رنيم+عبير, counted once) + client41 (سامر, a role with no slot type).
   assert.equal(h11.demoOwnedCount, 3);
-  // Only selected supervisors count: deselect رنيم → client40 still counts through عبير.
-  const noRaneem = row(aggregateAreas(withSupervisors, geo, { ...all, ownerIds: new Set([8, 9]) }), 11);
-  assert.equal(noRaneem.demoSupervisorCount, 1);
+  // Only selected owners count: deselect رنيم → client40 still counts through عبير.
+  const noRaneem = row(aggregateAreas(withOwners, geo, { ...all, ownerIds: new Set([8, 9]) }), 11);
+  assert.equal(noRaneem.demoOwnedCount, 2);
+  // Deselect سامر → his client drops out.
+  const noSamer = row(aggregateAreas(withOwners, geo, { ...all, ownerIds: new Set([7, 8]) }), 11);
+  assert.equal(noSamer.demoOwnedCount, 2);
   // Route totals carry the same count.
-  const mezzeh = aggregateRoutes(withSupervisors, geo, all).find(r => r.routeId === 5)!;
-  assert.equal(mezzeh.total.demoSupervisorCount, 0); // station 10 has only the branch demo
+  const mezzeh = aggregateRoutes(withOwners, geo, all).find(r => r.routeId === 5)!;
+  assert.equal(mezzeh.total.demoOwnedCount, 0); // station 10 has only the branch demo
 });
 
 test('rows are the lowest level: أحياء, and a ناحية only when it has no أحياء', () => {

@@ -8,11 +8,13 @@ test('emergency result mutations require the exact visit result context', () => 
     'utf8',
   );
   const guardedMutations = route.match(
-    // After completion the results editor saves too (owner decision 2026-12-03); the guard picks the key.
+    // Only the atomic approval may write. All wizard phases are a client draft.
     /router\.(?:put|post)\('[^']+', requirePermission\('[^']+'(?:, '[^']+')*\), requireVisitResultContext/g,
   ) ?? [];
 
-  assert.equal(guardedMutations.length, 8);
+  assert.equal(guardedMutations.length, 1);
+  assert.match(guardedMutations[0], /:taskId\/approve/);
+  assert.equal(route.match(/router\.(?:put|post|patch|delete)\(/g)?.length, 1);
   assert.match(route, /const visitId = Number\(req\.query\.visitId\)/);
   assert.match(route, /const visitTaskId = Number\(req\.query\.visitTaskId\)/);
   assert.match(route, /AND vt\.id = \$2/);

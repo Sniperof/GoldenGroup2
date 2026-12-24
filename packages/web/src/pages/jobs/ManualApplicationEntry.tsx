@@ -833,7 +833,7 @@ export default function ManualApplicationEntry() {
                             setR('fullName', '');
                           }}
                           className={inputCls(!!fieldErrors.referrer_employeeId)}
-                          placeholder="Emp-ID"
+                          placeholder="رقم الموظف"
                         />
                         <button type="button" onClick={handleEmployeeLookup} className="px-4 bg-sky-500 hover:bg-sky-600 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5">
                           <Search className="w-3.5 h-3.5" /> جلب

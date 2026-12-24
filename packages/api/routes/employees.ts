@@ -1,11 +1,13 @@
+import { contractCloserSource } from '../services/contractClosers.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
 import { authorize, defaultWriteBranchId, resolveActingBranch } from '../services/authorizationService.js';
 import { readRequestedBranchId, resolveBranchView, sendBranchViewRefusal } from '../services/branchViewService.js';
 import { requirePermission } from '../middleware/permission.js';
-import { assertRoleWithinActorScope, ROLE_ESCALATION_ERROR } from '../services/roleAssignmentGuard.js';
-import { getEmployeeBranchId } from '../repositories/employeeRepository.js';
+import { ACCOUNT_PROTECTED_ERROR, assertRoleWithinActorScope, canManageAccount, ROLE_ESCALATION_ERROR } from '../services/roleAssignmentGuard.js';
+import { findEmployeeSystemAccount, getEmployeeBranchId } from '../repositories/employeeRepository.js';
+import { worksInBranchCondition } from '../services/assigneeEligibility.js';
 import {
   changeEmployeeStatus,
   EmployeeStatusChangeError,
@@ -283,7 +285,7 @@ router.get('/closers', requirePermission('employees.lookup', 'employees.view_lis
     // employees.id; target=employee returns the latter explicitly.
     const target = String(req.query?.target ?? '').trim();
     const branchFilter = branchId != null
-      ? `AND (u.branch_id = ${Number(branchId)} OR rpg.scope_type = 'GLOBAL')`
+      ? `AND (${worksInBranchCondition('u', `= ${Number(branchId)}`)} OR rpg.scope_type = 'GLOBAL')`
       : '';
 
     const { rows } = await (await import('../db.js')).default.query(`
@@ -293,13 +295,7 @@ router.get('/closers', requirePermission('employees.lookup', 'employees.view_lis
         e.id AS "employeeId",
         COALESCE(e.name, u.name) AS name,
         COALESCE(r.display_name, u.role) AS "roleDisplayName"
-      FROM hr_users u
-      LEFT JOIN employees e ON e.id = u.employee_id
-      JOIN roles r ON r.id = u.role_id
-      JOIN role_permission_grants rpg ON rpg.role_id = r.id
-      JOIN permissions p ON p.id = rpg.permission_id
-      WHERE p.key = 'contracts.close'
-        AND u.is_active = true
+      ${contractCloserSource}
         ${target === 'employee' ? 'AND e.id IS NOT NULL' : ''}
         ${branchFilter}
       ORDER BY COALESCE(e.name, u.name)
@@ -550,6 +546,11 @@ router.put('/:id/system-account', requirePermission('admin.roles.users.manage'),
       return forbidBranchAccess(res, access.reason);
     }
 
+    const account = await findEmployeeSystemAccount(Number(employeeIdParam));
+    if (account && !(await canManageAccount(authContext, account))) {
+      return res.status(403).json({ error: ACCOUNT_PROTECTED_ERROR });
+    }
+
     if (req.body?.roleId) {
       const scopeCheck = await assertRoleWithinActorScope(authContext, Number(req.body.roleId));
       if (scopeCheck.ok === false) {
@@ -666,6 +667,7 @@ router.post('/:id/transfer-branch', requirePermission('employees.edit'), async (
       toBranchId,
       actorUserId: authContext.userId,
       note: typeof req.body?.note === 'string' ? req.body.note : null,
+      confirmDropExtraBranches: req.body?.confirmDropExtraBranches === true,
     });
     res.json(result);
   } catch (err: any) {

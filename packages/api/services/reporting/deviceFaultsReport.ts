@@ -215,7 +215,7 @@ export function buildDeviceFaultsQuery(
         problem.updated_at AS "lastUpdatedAt"
         ${options.includeTotalRows === false ? '' : ', COUNT(*) OVER()::int AS "totalRows"'}
       FROM service_request_problems problem
-      JOIN service_requests service_request ON service_request.id = problem.service_request_id
+      LEFT JOIN service_requests service_request ON service_request.id = problem.service_request_id
       JOIN installed_devices device ON device.id = problem.installed_device_id
       JOIN clients client ON client.id = COALESCE(service_request.beneficiary_client_id, device.customer_id)
       JOIN branches branch ON branch.id = ${branchExpression}
@@ -253,7 +253,7 @@ export async function getDeviceFaultsFilterOptions(access: TabularReportAccess) 
     : `AND COALESCE(service_request.branch_id, device.branch_id) = ANY($${params.push(access.branchIds)}::int[])`;
   const baseFrom = `
     FROM service_request_problems problem
-    JOIN service_requests service_request ON service_request.id = problem.service_request_id
+    LEFT JOIN service_requests service_request ON service_request.id = problem.service_request_id
     JOIN installed_devices device ON device.id = problem.installed_device_id`;
   const baseWhere = `WHERE problem.deleted_at IS NULL ${branchCondition}`;
 

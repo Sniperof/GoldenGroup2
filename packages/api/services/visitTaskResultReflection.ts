@@ -1,3 +1,5 @@
+import { offerPriceFromDbFields, sameStoredAcceptedTerms, validateStoredOrNewOfferPrice } from './deviceOfferPricing.js';
+import { issueTaskResultReceipt } from './resultReceipts.js';
 // ============================================================
 // visitTaskResultReflection.ts
 // ============================================================
@@ -54,7 +56,13 @@ import {
   type InstallmentKind,
 } from './installmentCollectionTasks.js';
 import { findUnavailableDeviceModelsForNewCommercialUse } from './catalogActiveStateService.js';
-import { assertCanRecordSuccessfulDeviceTaskResult } from './deviceTaskEligibilityGuard.js';
+import {
+  assertCanRecordSuccessfulDeviceTaskResult,
+  deviceStatusLabel,
+  DISCONNECTABLE_DEVICE_STATUSES,
+  retrievableDeviceStatuses,
+  TASK_FIXED_RETRIEVAL_PURPOSES,
+} from './deviceTaskEligibilityGuard.js';
 import { isInstallationGeoLevel, INSTALLATION_GEO_LEVEL_ERROR } from '../lib/installationGeoLevel.js';
 import {
   assertActiveGoldenWarrantyCardLinks,
@@ -360,7 +368,7 @@ export interface DeviceCheckupReflectionResult {
 
 export interface DeviceRetrievalResultBody {
   final_decision: DeviceRetrievalFinalDecision;
-  retrieval_purpose?: 'maintenance' | 'replacement' | 'trial_return' | null;
+  retrieval_purpose?: 'maintenance' | 'replacement' | 'trial_return' | 'contract_cancel_return' | null;
   service_branch_id?: number | null;
   refusal_reason_id?: number | null;
   reschedule_reason_id?: number | null;
@@ -1023,7 +1031,7 @@ function assertRetrievalShape(
   openTask: { retrieval_purpose?: string | null; service_branch_id?: number | null },
 ): {
   decision: DeviceRetrievalFinalDecision;
-  retrievalPurpose: 'maintenance' | 'replacement' | 'trial_return';
+  retrievalPurpose: 'maintenance' | 'replacement' | 'trial_return' | 'contract_cancel_return';
   serviceBranchId: number;
   openTaskNewStatus: 'completed' | 'needs_follow_up' | 'cancelled';
   deviceNewStatus: 'in_workshop' | 'retrieved' | 'unchanged';
@@ -1040,13 +1048,18 @@ function assertRetrievalShape(
   // replacement and sent 'maintenance', so a completed trial return left the
   // contract active and parked the device in the workshop. Conversely a body
   // can't turn an ordinary retrieval into a trial return (that ends the contract).
-  const taskIsTrialReturn = openTask.retrieval_purpose === 'trial_return';
-  if (!taskIsTrialReturn && body.retrieval_purpose === 'trial_return') {
-    throw new ResultValidationError('غرض «إرجاع جهاز تجربة» يحدده نوع المهمة ولا يُختار عند تسجيل النتيجة');
+  // contract_cancel_return (opened by the contract's cancel) is fixed the same way.
+  const taskFixedPurpose = (TASK_FIXED_RETRIEVAL_PURPOSES as readonly string[]).includes(String(openTask.retrieval_purpose))
+    ? openTask.retrieval_purpose as 'trial_return' | 'contract_cancel_return'
+    : null;
+  if (!taskFixedPurpose && (TASK_FIXED_RETRIEVAL_PURPOSES as readonly string[]).includes(String(body.retrieval_purpose))) {
+    throw new ResultValidationError(body.retrieval_purpose === 'trial_return'
+      ? 'غرض «إرجاع جهاز تجربة» يحدده نوع المهمة ولا يُختار عند تسجيل النتيجة'
+      : 'غرض «إرجاع جهاز عقد ملغى» يحدده نوع المهمة ولا يُختار عند تسجيل النتيجة');
   }
-  const purpose = taskIsTrialReturn ? 'trial_return' : (body.retrieval_purpose ?? openTask.retrieval_purpose);
-  if (purpose !== 'maintenance' && purpose !== 'replacement' && purpose !== 'trial_return') {
-    throw new ResultValidationError('غرض السحب مطلوب ويجب أن يكون maintenance أو replacement أو trial_return');
+  const purpose = taskFixedPurpose ?? (body.retrieval_purpose ?? openTask.retrieval_purpose);
+  if (purpose !== 'maintenance' && purpose !== 'replacement' && purpose !== 'trial_return' && purpose !== 'contract_cancel_return') {
+    throw new ResultValidationError('غرض السحب مطلوب ويجب أن يكون maintenance أو replacement');
   }
 
   // The task's stored service branch (= the device's branch at creation) wins;
@@ -1713,9 +1726,10 @@ async function applyDemoResult(
         // before writing, and reject a payload that tries to pair two unrelated
         // existing identities. A NULL stored link is valid: result recording
         // will create the CDPO row and attach it to this same task offer.
+        let storedTaskQuote: any = null;
         if (openTaskPreOfferId != null && vt.source_open_task_id) {
           const { rows: existingRows } = await db.query(
-            `SELECT source_customer_pre_offer_id AS "cdpoId"
+            `SELECT *, source_customer_pre_offer_id AS "cdpoId"
                FROM open_task_pre_offers
               WHERE id = $1
                 AND open_task_id = $2
@@ -1725,6 +1739,7 @@ async function applyDemoResult(
           if (existingRows.length === 0) {
             throw new ResultValidationError('العرض المسبق المحدد غير موجود ضمن مهمة عرض الجهاز');
           }
+          storedTaskQuote = existingRows[0];
           sourceCustomerPreOfferId = resolveStoredDeviceDemoOfferSourceId(
             existingRows[0].cdpoId,
             sourceCustomerPreOfferId,
@@ -1742,11 +1757,23 @@ async function applyDemoResult(
         }
 
         let cdpoId: number | null = null;
+        const { rows: [cdpoBefore] } = sourceCustomerPreOfferId == null ? { rows: [] }
+          : await db.query('SELECT * FROM customer_device_pre_offers WHERE id = $1 AND customer_id = $2 FOR UPDATE',
+            [sourceCustomerPreOfferId, vt.client_id]);
+        if (sourceCustomerPreOfferId != null && !cdpoBefore) {
+          throw new ResultValidationError('العرض المرتبط المحدد غير موجود لهذا الزبون');
+        }
+        const pricing = offerPriceFromDbFields(offer);
+        const acceptedBefore = cdpoBefore?.response_state === 'accepted';
+        if (acceptedBefore && !sameStoredAcceptedTerms(pricing, cdpoBefore)) {
+          throw new ResultValidationError('تعديل سعر عرض مقبول يحتاج تصحيح النتيجة');
+        }
+        // An existing accepted quote is history; never recalculate it against today's catalog.
+        if (!acceptedBefore) {
+          const priceError = await validateStoredOrNewOfferPrice(db, pricing, cdpoBefore ?? storedTaskQuote);
+          if (priceError) throw new ResultValidationError(priceError);
+        }
         if (sourceCustomerPreOfferId != null) {
-          const { rows: [cdpoBefore] } = await db.query(
-            'SELECT * FROM customer_device_pre_offers WHERE id = $1 FOR UPDATE',
-            [sourceCustomerPreOfferId],
-          );
           if (cdpoBefore && !customerOffersUpdated.some(item => item.id === Number(cdpoBefore.id))) {
             customerOffersUpdated.push({ id: Number(cdpoBefore.id), before: cdpoBefore });
           }
@@ -2440,6 +2467,7 @@ async function applyGiftResult(
         detachedBooking,
       })],
     );
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, giftRecordIds, visitCompleted: completion.completed };
@@ -2813,6 +2841,7 @@ async function applyGoldenOfferResult(
         })],
       );
     }
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, visitCompleted: completion.completed, createdWarrantyIds };
@@ -3079,6 +3108,7 @@ async function applyGoldenCardResult(
         })],
       );
     }
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
     if (!useExternal) await db.query('COMMIT');
     return { visitTaskResultId, openTaskNewStatus, visitCompleted: completion.completed, deliveredCount };
@@ -3594,6 +3624,7 @@ async function applyDeliveryResult(
       })],
     );
 
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -3942,6 +3973,7 @@ export async function applyDeviceInstallationResult(
       })],
     );
 
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -4459,7 +4491,9 @@ export async function applyDeviceDisconnectionResult(
     if (!isPositiveInteger(vt.device_id)) {
       throw new ResultValidationError('مهمة فك الجهاز يجب أن ترتبط بجهاز مثبت');
     }
-    if (!['active', 'installed', 'faulty', 'out_of_service'].includes(String(vt.device_status))) {
+    // contract_cancelled: the contract was cancelled with the device still at
+    // the customer; it is disconnected before its return to the company.
+    if (!(DISCONNECTABLE_DEVICE_STATUSES as readonly string[]).includes(String(vt.device_status))) {
       throw new ResultValidationError('لا يمكن تسجيل فك إلا لجهاز موجود لدى الزبون');
     }
     if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
@@ -4533,7 +4567,9 @@ export async function applyDeviceDisconnectionResult(
     );
     const visitTaskResultId = Number(vtrRows[0].id);
 
-    if (shape.deviceNewStatus === 'out_of_service') {
+    // A cancelled contract's device keeps contract_cancelled: it is out of every
+    // service path already, and its return retrieval reads that status.
+    if (shape.deviceNewStatus === 'out_of_service' && vt.device_status !== 'contract_cancelled') {
       await db.query(
         `UPDATE installed_devices
             SET status = 'out_of_service',
@@ -4720,8 +4756,16 @@ export async function applyDeviceRetrievalResult(
     if (!isPositiveInteger(vt.device_id)) {
       throw new ResultValidationError('مهمة سحب الجهاز يجب أن ترتبط بجهاز مثبت');
     }
-    if (vt.device_status !== 'out_of_service') {
-      throw new ResultValidationError('لا يمكن تسجيل سحب إلا لجهاز حالته out_of_service');
+    // DEF-049: a trial return takes a device still at the customer; the purpose
+    // is the task's own (trial-retrieval sets it), never the result body's.
+    if (!retrievableDeviceStatuses(vt.retrieval_purpose).includes(String(vt.device_status))) {
+      throw new ResultValidationError(
+        vt.retrieval_purpose === 'trial_return'
+          ? `لا يمكن تسجيل سحب جهاز التجربة إلا لجهاز موجود لدى الزبون (حالة الجهاز: «${deviceStatusLabel(vt.device_status)}»)`
+          : vt.retrieval_purpose === 'contract_cancel_return'
+            ? `لا يمكن تسجيل سحب جهاز عقد ملغى إلا لجهاز ما يزال لدى الزبون (حالة الجهاز: «${deviceStatusLabel(vt.device_status)}»)`
+            : `لا يمكن تسجيل سحب إلا لجهاز مفكوك حالته «خارج الخدمة» (حالة الجهاز: «${deviceStatusLabel(vt.device_status)}»)`,
+      );
     }
     if (vt.service_branch_status === 'inactive') {
       throw new ResultValidationError('فرع الخدمة المحدد موقوف عن العمل');
@@ -4738,6 +4782,8 @@ export async function applyDeviceRetrievalResult(
       taskType: 'device_retrieval',
       installedDeviceId: Number(vt.device_id),
       finalDecision: shape.decision,
+      // trial_return only when the task says so (assertRetrievalShape).
+      retrievalPurpose: shape.retrievalPurpose,
     });
     let refusalReasonId: number | null = null;
     let rescheduleReasonId: number | null = null;
@@ -4895,6 +4941,53 @@ export async function applyDeviceRetrievalResult(
              (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, created_at)
            VALUES ($1, 'status_change', $2, NULL, 'cancelled', 'device_retrieved_for_replacement', $3, NOW())`,
           [cancelledId, performedByUserId, visitTaskResultId],
+        );
+      }
+    }
+
+    // Return after the contract's cancel: the contract is already cancelled (the
+    // cancel voided the money at once); the device now leaves the customer for
+    // the company's workshop and nothing else stays open on it.
+    if (shape.decision === 'retrieved_successfully' && shape.retrievalPurpose === 'contract_cancel_return') {
+      const employeeId = await resolveEmployeeIdForUser(db, performedByUserId);
+
+      await db.query(
+        `UPDATE device_possession_log
+            SET end_at = NOW()
+          WHERE device_id = $1
+            AND end_at IS NULL`,
+        [Number(vt.device_id)],
+      );
+      await db.query(
+        `INSERT INTO device_possession_log
+           (device_id, holder_type, holder_id, start_at, reason, notes, created_by)
+         VALUES ($1, 'workshop', $2, NOW(), 'retrieval', $3, $4)`,
+        [
+          Number(vt.device_id),
+          shape.serviceBranchId,
+          notes ?? 'إرجاع جهاز عقد ملغى إلى الشركة',
+          employeeId,
+        ],
+      );
+
+      const { rows: cancelReturnCancelled } = await db.query(
+        `UPDATE open_tasks
+            SET status = 'cancelled',
+                cancellation_reason = COALESCE(cancellation_reason, 'contract_cancelled'),
+                updated_at = NOW()
+          WHERE device_id = $1
+            AND id <> $2
+            AND status NOT IN ('completed', 'closed', 'cancelled')
+          RETURNING id`,
+        [Number(vt.device_id), Number(vt.open_task_id)],
+      );
+      for (const row of cancelReturnCancelled) {
+        cancelledOpenTaskIds.push(Number(row.id));
+        await db.query(
+          `INSERT INTO task_activity_log
+             (task_id, event_type, performed_by, old_value, new_value, reason, reference_id, created_at)
+           VALUES ($1, 'status_change', $2, NULL, 'cancelled', 'contract_cancelled', $3, NOW())`,
+          [Number(row.id), performedByUserId, visitTaskResultId],
         );
       }
     }
@@ -5607,6 +5700,8 @@ export async function applyDeviceReturnResult(
       visitTaskBefore: String(vt.status),
       before: stageBefore,
     });
+
+    await issueTaskResultReceipt(db, visitTaskResultId);
 
     const completion = await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
@@ -7049,6 +7144,7 @@ async function applyCollectionResult(
         detachedBooking,
       })],
     );
+    await issueTaskResultReceipt(db, visitTaskResultId);
     const completion = office ? { completed: false } : await checkAndCompleteVisit(vt.field_visit_id, performedByUserId, db);
 
     if (!useExternal) await db.query('COMMIT');
@@ -7106,7 +7202,7 @@ export async function applyEmergencyMaintenanceLifecycleResult(
               fv.status AS visit_status, fv.branch_id
          FROM visit_tasks vt
          JOIN field_visits fv ON fv.id = vt.field_visit_id
-        WHERE vt.id = $1 LIMIT 1`,
+        WHERE vt.id = $1 LIMIT 1 FOR UPDATE OF vt,fv`,
       [visitTaskId],
     );
     if (vtRows.length === 0) throw new ResultValidationError('visit_task غير موجود');
@@ -7117,10 +7213,14 @@ export async function applyEmergencyMaintenanceLifecycleResult(
     if (!['in_progress', 'ended', 'completed'].includes(vt.visit_status)) {
       throw new ResultValidationError(`لا يمكن تسجيل النتيجة — الزيارة في حالة "${vt.visit_status}"`);
     }
-    if (!['pending', 'in_progress', 'completed'].includes(vt.status)) {
+    if (!['pending', 'in_progress'].includes(vt.status)) {
       throw new ResultValidationError(`المهمة في حالة "${vt.status}" ولا تقبل تسجيل نتيجة جديدة`);
     }
 
+    if(!vt.source_open_task_id)throw new ResultValidationError('تعذر إثبات المهمة الأصلية');
+    await db.query('SELECT id FROM open_tasks WHERE id=$1 FOR UPDATE',[vt.source_open_task_id]);
+    if((await db.query('SELECT id FROM visit_task_results WHERE visit_task_id=$1 AND reverted_at IS NULL',[visitTaskId])).rowCount)
+      throw new ResultValidationError('النتيجة معتمدة، استخدم التراجع',409);
     const decision = body.final_decision;
     if (decision !== 'rescheduled' && decision !== 'cancelled') {
       throw new ResultValidationError(`final_decision غير صالح: ${decision}`);
@@ -7160,13 +7260,6 @@ export async function applyEmergencyMaintenanceLifecycleResult(
       `INSERT INTO visit_task_results
          (visit_task_id, final_decision, reason_code, closing_notes, closed_by, closed_at, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), NOW())
-       ON CONFLICT (visit_task_id) WHERE reverted_at IS NULL DO UPDATE SET
-         final_decision = EXCLUDED.final_decision,
-         reason_code    = EXCLUDED.reason_code,
-         closing_notes  = COALESCE(EXCLUDED.closing_notes, visit_task_results.closing_notes),
-         closed_by      = EXCLUDED.closed_by,
-         closed_at      = NOW(),
-         updated_at     = NOW()
        RETURNING id`,
       [visitTaskId, decision, String(body.reason_code_id), body.closing_notes ?? null, performedByUserId],
     );
@@ -7206,7 +7299,7 @@ export async function applyEmergencyMaintenanceLifecycleResult(
     }
 
     if (vt.source_open_task_id) {
-      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: Number(vt.source_open_task_id), taskType: vt.task_type });
+      await writeMaintenanceJournal(db, { visitTaskId, openTaskId: Number(vt.source_open_task_id), taskType: vt.task_type, detail:{version:1,operational:true,decision,follow:false,links:[],total:0,paid:0} });
     }
 
     // Auto-advance the visit if guards pass

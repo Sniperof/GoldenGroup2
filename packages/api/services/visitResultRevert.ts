@@ -1,3 +1,4 @@
+import {reverseMaintenance} from './maintenanceReversal.js';
 // ============================================================
 // visitResultRevert.ts — «تراجع من هنا» on a visit task (DEC-023, phase 1)
 // ============================================================
@@ -47,6 +48,8 @@ type Revert = (db: PoolClient, openTaskId: number, target: ResultRevertTarget, r
 
 /** Task types whose visit results can be reverted (they write an effects journal). */
 export const VISIT_REVERTIBLE_TASK_TYPES: Record<string, Revert> = {
+  emergency_maintenance: reverseMaintenance,
+  periodic_maintenance: reverseMaintenance,
   installment_collection: (db, id, target, reason, userId) =>
     reverseVisitInstallmentCollection(db, id, { ...target, visitTaskId: Number(target.visitTaskId) }, reason, userId),
   device_delivery: reverseOfficeDeviceDelivery,

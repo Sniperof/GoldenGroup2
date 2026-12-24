@@ -38,7 +38,7 @@ export default function NameNominationPanel({ request, canDecide, canCreateCandi
         <th className="p-3 text-right">الموقع</th><th className="p-3 text-right">الفرع</th><th className="p-3 text-right">الحالة</th>
       </tr></thead><tbody className="divide-y divide-slate-100 bg-white">{items.map((item:any)=><tr key={item.id}>
         <td className="p-3"><input type="checkbox" checked={selected.includes(Number(item.id))} disabled={busy||item.status!=='pending'} onChange={()=>toggle(Number(item.id))}/></td>
-        <td className="p-3 font-semibold">{[item.firstName,item.lastName].filter(Boolean).join(' ')}</td>
+        <td className="p-3 font-semibold">{[item.firstName,item.fatherName,item.lastName].filter(Boolean).join(' ')}</td>
         <td className="p-3" dir="ltr">{item.primaryPhone}</td>
         <td className="p-3">{Object.values(item.geoSnapshot?.labels??{}).filter(Boolean).join(' / ')}</td>
         <td className="p-3">{item.branchName??(item.branchResolutionStatus==='ambiguous'?'تغطية ملتبسة':'خارج التغطية')}</td>

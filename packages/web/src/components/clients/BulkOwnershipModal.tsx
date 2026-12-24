@@ -8,6 +8,7 @@
 // shows the counts first; the apply call sends the count it showed, so a
 // result that changed in between is refused instead of silently differing.
 
+import { branchMembership, worksInBranch } from '../../lib/worksInBranch';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, UserPlus } from '../ui/icons';
 import Modal from '../ui/Modal';
@@ -25,7 +26,7 @@ interface Props {
     onApplied: () => void;
 }
 
-type AssignableUser = { id: number; name: string; branchId: number | null; roleName: string | null };
+type AssignableUser = { id: number; name: string; branchId: number | null; branchIds: number[]; roleName: string | null };
 type Counts = Omit<ClientBulkOwnershipResult, 'reasonOptions' | 'applied'>;
 
 export default function BulkOwnershipModal({ open, onClose, filters, clientIds, branchId, onApplied }: Props) {
@@ -75,7 +76,7 @@ export default function BulkOwnershipModal({ open, onClose, filters, clientIds, 
             .then(rows => setUsers((rows ?? []).map((u: any) => ({
                 id: Number(u.id),
                 name: u.name,
-                branchId: u.branch_id ?? u.branchId ?? null,
+                ...branchMembership(u),
                 roleName: u.role_display_name ?? null,
             }))))
             .catch(() => setUsers([]));
@@ -84,7 +85,7 @@ export default function BulkOwnershipModal({ open, onClose, filters, clientIds, 
     }, [open]);
 
     const branchUsers = useMemo(
-        () => users.filter(user => branchId == null || user.branchId == null || user.branchId === branchId),
+        () => users.filter(user => branchId == null || worksInBranch(user, branchId)),
         [users, branchId],
     );
 

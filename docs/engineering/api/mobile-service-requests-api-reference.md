@@ -68,7 +68,7 @@ Every submission is based on the following envelope:
 - `detailedAddress` is required and remains editable for registered customers because it represents the service location, not a profile update.
 - The complete SmartGeo selection may be sent with the shared account-form vocabulary: `governorate`, `cityOrArea`, `subArea`, and `neighborhood`. The older water-check aliases `governorateId`, `regionId`, `subdistrictId`, and `neighborhoodId` remain accepted for backward compatibility. Values are numeric `geo_units.id` identifiers, not display names.
 - `mapLocation` is optional. The application must not submit `(0, 0)` as a location.
-- The father's name is optional for externally submitted water-check parties. It remains required in the account-creation contract.
+- The father's name is optional for externally submitted water-check parties, and in the account-creation contract.
 - A Boolean WhatsApp value is required for every submitted primary phone number.
 - The father's name, secondary phone, and secondary-phone WhatsApp Boolean are
   optional. When a secondary phone is supplied without its WhatsApp Boolean,
@@ -375,7 +375,7 @@ The account-creation contract was extended to ensure that an authenticated water
 
 ### Required account-creation changes
 
-- `fatherName` is required and must not be blank.
+- `fatherName` is optional; a missing or blank value is stored as `null`.
 - `primaryMobileHasWhatsapp` is required and must be a real Boolean.
 - `secondaryMobileHasWhatsapp` is required when `secondaryMobile` is supplied.
 - `secondaryMobileHasWhatsapp` must not be `true` when no secondary mobile exists.

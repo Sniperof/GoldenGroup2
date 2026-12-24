@@ -179,6 +179,12 @@ function buildApplicationAddressHint(detail: JobApplicationDetail) {
   ].filter(Boolean).join(' - ');
 }
 
+const GENDER_LABELS = new Map([['male', 'ذكر'], ['female', 'أنثى']]);
+
+function applicationGenderLabel(value?: string | null) {
+  return value ? GENDER_LABELS.get(value) ?? value : '—';
+}
+
 function buildEmployeeInitialValuesFromApplication(detail: JobApplicationDetail): EmployeeFormInitialValues {
   return {
     firstName: detail.applicant?.firstName ?? '',
@@ -756,7 +762,7 @@ export default function ApplicationDetail() {
                     )}
                     {detail.applicant?.gender && (
                       <span className="flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 border border-slate-100 px-2.5 py-1 rounded-lg">
-                        <User className="w-3 h-3 text-slate-400" />{detail.applicant.gender}
+                        <User className="w-3 h-3 text-slate-400" />{applicationGenderLabel(detail.applicant.gender)}
                       </span>
                     )}
                     {detail.applicant?.governorate && (
@@ -795,7 +801,7 @@ export default function ApplicationDetail() {
                 </h3>
                 <div className="space-y-3">
                   <InfoRow label="تاريخ الميلاد" value={detail.applicant?.dob ? new Date(detail.applicant.dob).toLocaleDateString('ar-IQ') : '—'} icon={<Calendar className="w-3.5 h-3.5" />} />
-                  <InfoRow label="الجنس" value={detail.applicant?.gender || '—'} />
+                  <InfoRow label="الجنس" value={applicationGenderLabel(detail.applicant?.gender)} />
                   <InfoRow label="الحالة الاجتماعية" value={detail.applicant?.maritalStatus || '—'} />
                   <InfoRow label="هاتف بديل" value={detail.applicant?.secondaryMobile || '—'} icon={<Phone className="w-3.5 h-3.5" />} />
                   <InfoRow label="الراتب المتوقع" value={detail.applicant?.expectedSalary ? `${detail.applicant.expectedSalary.toLocaleString('ar-IQ')} د.ع` : '—'} icon={<DollarSign className="w-3.5 h-3.5" />} />
@@ -1731,7 +1737,7 @@ export default function ApplicationDetail() {
                     { label: 'الاختصاص', applicant: app.specialization || '—', vacancy: vac.requiredMajor || 'لا يهم', level: specMatch },
                     { label: 'سنوات الخبرة', applicant: (app.yearsOfExperience || 0).toString(), vacancy: vac.requiredExperienceYears != null ? `${vac.requiredExperienceYears}+` : 'لا يهم', level: expMatch },
                     { label: 'نطاق السكن', applicant: [app.governorate, app.cityOrArea].filter(Boolean).join(' / ') || '—', vacancy: [vac.governorate, vac.cityOrArea].filter(Boolean).join(' / ') || 'لا يهم', level: locMatch },
-                    { label: 'الجنس', applicant: app.gender || '—', vacancy: vac.requiredGender || 'لا يهم', level: genderMatch },
+                    { label: 'الجنس', applicant: applicationGenderLabel(app.gender), vacancy: vac.requiredGender ? applicationGenderLabel(vac.requiredGender) : 'لا يهم', level: genderMatch },
                     { label: 'العمر', applicant: appAge != null ? `${appAge} سنة` : '—', vacancy: (vac.requiredAgeMin || vac.requiredAgeMax) ? `${vac.requiredAgeMin || '—'} – ${vac.requiredAgeMax || '—'} سنة` : 'لا يهم', level: ageMatch },
                     { label: 'رخصة القيادة', applicant: app.drivingLicense ? 'نعم' : 'لا', vacancy: vac.drivingLicenseRequired ? 'مطلوبة' : 'غير مطلوبة', level: dlMatch },
                     { label: 'هل يمتلك سيارة', applicant: app.hasCar ? 'نعم' : 'لا', vacancy: vac.hasCarRequired ? 'مطلوب' : 'غير مطلوب', level: carMatch },

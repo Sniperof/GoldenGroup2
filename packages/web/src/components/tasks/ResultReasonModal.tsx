@@ -21,7 +21,7 @@ export default function ResultReasonModal({
   tone?: 'primary' | 'danger';
   busy?: boolean;
   /** An error from the operation that follows the choice. */
-  error?: string;
+  error?: ReactNode;
   onCancel: () => void;
   /** The chosen reason, and its readable form («label — note»). */
   onConfirm: (reason: ResultReasonInput, label: string) => void;

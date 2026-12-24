@@ -1,7 +1,7 @@
 // ============================================================
 // EmergencyProblemsSection — Phase 6c.1
-// Shown above MaintenanceActionsForm when the open_task came from
-// a service_request (taskMeta.sourceServiceRequestId != null).
+// Shown above MaintenanceActionsForm. The faults come from the task's service
+// request, or sit on the task itself when it has none (migration 538).
 //
 // Constitution: maintenance.md §٠.١٩ + §٠.١٩.ط (Field Discovery)
 //
@@ -9,17 +9,13 @@
 //   - Lists the problems linked to this open_task.
 //   - Lets the technician change status (resolved / deferred /
 //     unresolvable_field) with repaired_by + visit_task_id fields.
-//   - "Add discovered problem" → POST /service-requests/:srid/problems
-//     with addedDuringPhase='field_discovery' then stamps open_task_id
-//     via the hybrid /:taskId/actions endpoint (handled server-side).
-//
-// Saves are immediate per-action (matches ProblemsList.tsx UX in the
-// detail page). The wizard's own Save (action meta) stays unchanged.
+//   - Discovered problems and their status updates are kept in the attempt draft.
+//     Approval persists them atomically.
 // ============================================================
 import { labelOf } from '@golden-crm/shared';
 import { DERIVED_LABELS } from './result-phases/CostsForm';
 import { confirmDialog } from '../../lib/dialogs';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Plus, Wrench, CheckCircle2, Clock, XCircle, AlertCircle } from '../ui/icons';
 import { api } from '../../lib/api';
 import Select from '../ui/Select';
@@ -30,7 +26,7 @@ import Button from '../ui/Button';
 
 interface Problem {
   id: number;
-  serviceRequestId: number;
+  serviceRequestId: number | null;
   openTaskId: number | null;
   installedDeviceId: number;
   problemTypeId: number;
@@ -39,6 +35,7 @@ interface Problem {
   addedDuringPhase: string;
   resolvedAt: string | null;
   repairedByEmployeeId: number | null;
+  repairedByEmployeeName?: string | null;
   resolutionVisitTaskId: number | null;
   resolutionNotes: string | null;
   noResolveReason?: string | null;
@@ -50,7 +47,7 @@ const NO_RESOLVE_REASONS: { value: string; label: string }[] = [
   { value: 'needs_lab',      label: 'يَحتاج وَرشة' },
   { value: 'other',          label: 'أخرى' },
 ];
-const NO_RESOLVE_REASON_LABEL: Record<string, string> = Object.fromEntries(
+export const NO_RESOLVE_REASON_LABEL: Record<string, string> = Object.fromEntries(
   NO_RESOLVE_REASONS.map((r) => [r.value, r.label]),
 );
 
@@ -62,6 +59,15 @@ interface ProblemType {
 interface Employee {
   id: number;
   name: string;
+  /** Name with the crew slot, for the «الفني الذي أصلح» list. */
+  label: string;
+}
+
+/** The visit's field crew, from the result endpoint (DEF-048). */
+export interface FieldCrew {
+  visitTaskId: number;
+  members: Array<{ id: number; name: string; slotLabel: string; isLead: boolean }>;
+  defaultEmployeeId: number | null;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -92,31 +98,35 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 export interface EmergencyProblemsSectionProps {
-  taskId: number;
-  serviceRequestId: number;
   installedDeviceId: number | null;
-  /** Default technician (from team_snapshot) — auto-fills repaired_by. */
-  defaultTechnicianEmployeeId?: number | null;
-  defaultTechnicianName?: string | null;
+  /** The visit's field crew: the «الفني الذي أصلح» choices and their default. */
+  fieldCrew?: FieldCrew | null;
   problems: Problem[];
   derivedOutcome: { outcome: string; counts: Record<string, number>; total: number } | null;
   readOnly?: boolean;
-  onChanged: () => void;
+  onChanged: (change:any) => void;
 }
 
 export default function EmergencyProblemsSection({
-  taskId,
-  serviceRequestId,
   installedDeviceId,
-  defaultTechnicianEmployeeId = null,
-  defaultTechnicianName = null,
+  fieldCrew = null,
   problems,
   derivedOutcome,
   readOnly = false,
   onChanged,
 }: EmergencyProblemsSectionProps) {
   const [problemTypes, setProblemTypes] = useState<ProblemType[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
+  // DEF-048: the visit's field crew, not the employee directory.
+  const employees: Employee[] = useMemo(
+    () => (fieldCrew?.members ?? []).map((m) => ({
+      id: m.id,
+      name: m.name,
+      label: m.slotLabel ? `${m.name} — ${m.slotLabel}` : m.name,
+    })),
+    [fieldCrew],
+  );
+  const defaultTechnicianEmployeeId = fieldCrew?.defaultEmployeeId ?? null;
+  const defaultTechnicianName = employees.find((e) => e.id === defaultTechnicianEmployeeId)?.name ?? null;
   const [showAdd, setShowAdd] = useState(false);
   const [newTypeId, setNewTypeId] = useState('');
   const [newDetails, setNewDetails] = useState('');
@@ -136,17 +146,11 @@ export default function EmergencyProblemsSection({
       .then((r) => r.json())
       .then((rows) => setProblemTypes(Array.isArray(rows) ? rows : []))
       .catch(() => {});
-    fetch('/api/employees', {
-      headers: { Authorization: `Bearer ${localStorage.getItem('hr_token') ?? ''}` },
-    })
-      .then((r) => r.json())
-      .then((rows) => setEmployees(Array.isArray(rows) ? rows : []))
-      .catch(() => {});
   }, []);
 
   async function addNew() {
     if (!installedDeviceId) {
-      setError('يَلزم installed_device_id على المهمة');
+      setError('المهمة غير مرتبطة بجهاز، فلا يمكن تسجيل عطل عليها');
       return;
     }
     if (!newTypeId) {
@@ -156,23 +160,10 @@ export default function EmergencyProblemsSection({
     setBusy(true);
     setError(null);
     try {
-      // POST through service_requests (writes to service_request_problems
-      // with phase=field_discovery). The endpoint will stamp open_task_id
-      // automatically since the request is linked.
-      // Pass openTaskId so the backend stamps it immediately
-      // (Phase 6c.1 — added to /service-requests/:id/problems route).
-      await api.serviceRequests.addProblem(serviceRequestId, {
-        installedDeviceId,
-        problemTypeId: Number(newTypeId),
-        details: newDetails || null,
-        addedDuringPhase: 'field_discovery',
-        creatorRoleSnapshot: 'technician',
-        openTaskId: taskId,
-      });
       setShowAdd(false);
       setNewTypeId('');
       setNewDetails('');
-      onChanged();
+      onChanged({installedDeviceId,problemTypeId:Number(newTypeId),details:newDetails||null});
     } catch (e: any) {
       setError(e?.message ?? 'فَشل إضافة العطل');
     } finally {
@@ -182,7 +173,7 @@ export default function EmergencyProblemsSection({
 
   async function startResolve(pid: number) {
     setResolving(pid);
-    // Auto-fill from team_snapshot — one technician per team (per visit rules).
+    // Auto-fill from the visit's field crew (server-chosen default, DEF-048).
     setResolveRepairedBy(defaultTechnicianEmployeeId ? String(defaultTechnicianEmployeeId) : '');
     setResolveNotes('');
   }
@@ -195,12 +186,9 @@ export default function EmergencyProblemsSection({
     setBusy(true);
     setError(null);
     try {
-      await api.serviceRequests.recordProblemResolution(serviceRequestId, pid, {
-        repairedByEmployeeId: Number(resolveRepairedBy),
-        resolutionNotes: resolveNotes || null,
-      });
+      onChanged({problemId:pid,status:"resolved",repairedByEmployeeId:Number(resolveRepairedBy),resolutionNotes:resolveNotes||null});
       setResolving(null);
-      onChanged();
+
     } catch (e: any) {
       setError(e?.message ?? 'فَشل تَسجيل الحلّ');
     } finally {
@@ -212,8 +200,7 @@ export default function EmergencyProblemsSection({
     if (!await confirmDialog(`نَقل العطل إلى "${STATUS_LABELS[toStatus]}"؟`)) return;
     setBusy(true);
     try {
-      await api.serviceRequests.setProblemStatus(serviceRequestId, pid, { toStatus });
-      onChanged();
+      onChanged({problemId:pid,status:toStatus});
     } catch (e: any) {
       setError(e?.message ?? 'فَشل تَغيير الحالة');
     } finally {
@@ -233,12 +220,9 @@ export default function EmergencyProblemsSection({
     setBusy(true);
     setError(null);
     try {
-      await api.serviceRequests.setProblemStatus(serviceRequestId, deferring.pid, {
-        toStatus: deferring.to,
-        noResolveReason: deferReason,
-      });
+      onChanged({problemId:deferring.pid,status:deferring.to,reason:deferReason});
       setDeferring(null);
-      onChanged();
+
     } catch (e: any) {
       setError(e?.message ?? 'فَشل تَغيير الحالة');
     } finally {
@@ -354,7 +338,7 @@ export default function EmergencyProblemsSection({
               const typeLabel = problemTypes.find((t) => t.id === p.problemTypeId)?.value ?? `#${p.problemTypeId}`;
               const isResolved = p.status === 'resolved' || p.status === 'resolved_at_intake';
               const isFieldDiscovery = p.addedDuringPhase === 'field_discovery';
-              const empName = employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
+              const empName = p.repairedByEmployeeName ?? employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
               return (
                 <li
                   key={p.id}
@@ -370,7 +354,7 @@ export default function EmergencyProblemsSection({
                       <div className="flex-1 min-w-0">
                         {/* Title row */}
                         <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                          <span className="text-xs font-mono text-slate-400">#{p.id}</span>
+                          <span className="text-xs font-mono text-slate-400">{p.id < 0 ? 'مسودة' : `#${p.id}`}</span>
                           <span className="text-sm font-bold text-slate-800">{typeLabel}</span>
                           <span className={`text-xs font-bold rounded-full border px-2 py-0.5 ${STATUS_COLORS[p.status]}`}>
                             {STATUS_LABELS[p.status]}
@@ -416,9 +400,9 @@ export default function EmergencyProblemsSection({
                       {/* Action buttons */}
                       {!readOnly && !isResolved && (
                         <div className="flex flex-col gap-1 items-stretch shrink-0">
-                          {(p.status === 'reported' || p.status === 'confirmed' || p.status === 'deferred') && (
+                          {['reported', 'confirmed', 'deferred', 'unresolvable_field'].includes(p.status) && (
                             <Button size="sm" icon={CheckCircle2} disabled={busy} onClick={() => startResolve(p.id)} className="bg-emerald-600 hover:bg-emerald-700">
-                              حُلَّ
+                              تسجيل الإصلاح
                             </Button>
                           )}
                           {(p.status === 'reported' || p.status === 'confirmed') && (
@@ -486,8 +470,11 @@ export default function EmergencyProblemsSection({
                             placeholder="— اختر —"
                             ariaLabel="الفني الذي أَصلَح"
                             className="w-full"
-                            options={employees.map(e => ({ value: String(e.id), label: e.name }))}
+                            options={employees.map(e => ({ value: String(e.id), label: e.label }))}
                           />
+                          {employees.length === 0 && (
+                            <p className="text-xs text-amber-700">لا يوجد فريق ميداني مسجَّل لهذه الزيارة</p>
+                          )}
                         </div>
                         <textarea
                           value={resolveNotes}
@@ -568,14 +555,14 @@ function ProblemsTable(props: ProblemsTableProps) {
           {active.map((p) => {
             const typeLabel = problemTypes.find((t) => t.id === p.problemTypeId)?.value ?? `#${p.problemTypeId}`;
             const isResolved = p.status === 'resolved' || p.status === 'resolved_at_intake';
-            const empName = employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
+            const empName = p.repairedByEmployeeName ?? employees.find((e) => e.id === p.repairedByEmployeeId)?.name;
             const isEditingResolve = resolving === p.id;
             const isEditingDefer = deferring?.pid === p.id;
             const sCls = STATUS_COLORS[p.status] ?? '';
             return (
               <FragmentRow key={p.id}>
                 <tr className={`text-sm text-slate-700 ${isResolved ? 'bg-emerald-50/30' : ''}`}>
-                  <td className="px-3 py-2 border-b border-slate-100 font-mono text-xs text-slate-400">#{p.id}</td>
+                  <td className="px-3 py-2 border-b border-slate-100 font-mono text-xs text-slate-400">{p.id < 0 ? 'مسودة' : `#${p.id}`}</td>
                   <td className="px-3 py-2 border-b border-slate-100">
                     <div className="font-bold text-slate-800">{typeLabel}</div>
                     {p.details && <div className="text-xs text-slate-500 line-clamp-1">{p.details}</div>}
@@ -596,9 +583,9 @@ function ProblemsTable(props: ProblemsTableProps) {
                   <td className="px-3 py-2 border-b border-slate-100 text-center">
                     {!readOnly && !isResolved && (
                       <div className="flex gap-1 justify-center flex-wrap">
-                        {(p.status === 'reported' || p.status === 'confirmed' || p.status === 'deferred') && (
+                        {['reported', 'confirmed', 'deferred', 'unresolvable_field'].includes(p.status) && (
                           <Button size="sm" onClick={() => startResolve(p.id)} disabled={busy} className="bg-emerald-600 hover:bg-emerald-700 px-2 text-xs h-7">
-                            حُلَّ
+                            تسجيل الإصلاح
                           </Button>
                         )}
                         {(p.status === 'reported' || p.status === 'confirmed') && (
@@ -619,7 +606,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                 {isEditingResolve && (
                   <tr><td colSpan={6} className="p-3 bg-emerald-50/40 border-b border-emerald-200">
                     <div className="space-y-2">
-                      <div className="text-xs font-bold text-emerald-700">تَسجيل حلّ العطل #{p.id}</div>
+                      <div className="text-xs font-bold text-emerald-700">تَسجيل حلّ العطل {p.id < 0 ? 'مسودة' : `#${p.id}`}</div>
                       <div className="flex gap-2 flex-wrap">
                         <Select
                           value={resolveRepairedBy}
@@ -627,7 +614,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                           placeholder={`— الفني ${defaultTechnicianName ? `(افتراضي: ${defaultTechnicianName})` : ''} —`}
                           ariaLabel="الفني"
                           className="flex-1 min-w-[200px]"
-                          options={employees.map(e => ({ value: String(e.id), label: e.name }))}
+                          options={employees.map(e => ({ value: String(e.id), label: e.label }))}
                         />
                         <div className="flex-[2] min-w-[200px]">
                           <Input value={resolveNotes} onChange={(e) => setResolveNotes(e.target.value)}
@@ -650,7 +637,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                   <tr><td colSpan={6} className="p-3 bg-amber-50/40 border-b border-amber-200">
                     <div className="space-y-2">
                       <div className="text-xs font-bold text-amber-700">
-                        {deferring!.to === 'deferred' ? 'سَبب التَأجيل' : 'سَبب عَدم القَابلية ميدانياً'} للعطل #{p.id}
+                        {deferring!.to === 'deferred' ? 'سَبب التَأجيل' : 'سَبب عَدم القَابلية ميدانياً'} للعطل {p.id < 0 ? 'مسودة' : `#${p.id}`}
                       </div>
                       <Select
                         value={deferReason}

@@ -1,3 +1,4 @@
+import { contactPath, type ContactRead } from './contactRead';
 import { confirmDialog } from './dialogs';
 import type {
   ClientReferrer,
@@ -16,6 +17,9 @@ import type {
 } from '@golden-crm/shared';
 import { fromZoneMapWire } from '@golden-crm/shared';
 import { branchContextHeaderValue } from './branchContext';
+import { writeErrorMessage } from './uiErrors';
+import { isWriteRequest, missingResponseFailure, responseFailure } from './apiFailure';
+import { rethrowWithServerCode } from './serverErrorCode';
 import { authFetch } from './authFetch';
 import { DEVICE_BLOCK_MESSAGE_KEY, deviceClassHeader, readDeviceBlock } from './deviceClass';
 
@@ -205,6 +209,8 @@ export interface VisitContractCreationContext {
     finalDecision: string;
   };
   acceptedOfferCount: number;
+  /** DEF-050: every device-demo task of the visit that can become a contract. */
+  contractDemoTaskIds: number[];
   eligibleOffers: Array<{
     id: number;
     deviceModelId: number;
@@ -212,6 +218,8 @@ export interface VisitContractCreationContext {
     offerType: 'cash' | 'installment';
     quantity: number;
     totalAmount: number;
+    basePrice?: number | null;
+    discountAmount?: number | null;
     firstPaymentAmount: number;
     installmentMonths: number;
     currency: string;
@@ -675,6 +683,7 @@ export interface DashboardWidget {
 }
 
 export interface EmergencyResultContext {
+  draft?: Record<string,any>;
   visitId: number;
   visitTaskId: number;
   /** After the visit completed: the editor's reason (owner decision 2026-12-03). */
@@ -1148,14 +1157,20 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const branchCtx = getBranchContextHeader();
   if (branchCtx && !headers['X-Branch-Id']) headers['X-Branch-Id'] = branchCtx;
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-
+  const write = isWriteRequest(options?.method);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  } catch (error) {
+    if (options?.signal?.aborted) throw error;
+    throw missingResponseFailure(write);
+  }
   if (res.status === 401) {
     // Token expired or invalid — clear session and redirect to login
     localStorage.removeItem('hr_token');
     localStorage.removeItem('hr_user');
     window.location.href = '/login';
-    throw new Error('انتهت صلاحية الجلسة — يرجى تسجيل الدخول مرة أخرى');
+    throw Object.assign(new Error('انتهت صلاحية الجلسة — يرجى تسجيل الدخول مرة أخرى'), { status: 401 });
   }
 
   if (res.status === 403) {
@@ -1169,33 +1184,21 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       localStorage.removeItem('hr_user');
       sessionStorage.setItem(DEVICE_BLOCK_MESSAGE_KEY, blocked);
       window.location.href = '/login';
-      throw new Error(blocked);
+      throw Object.assign(new Error(blocked), { status: 403 });
     }
   }
 
+  const requestId = res.headers.get('X-Request-Id');
   if (!res.ok) {
-    const text = await res.text();
-    try {
-      const parsed = JSON.parse(text);
-      const err = new Error(parsed.error || parsed.message || `API Error ${res.status}`) as Error & {
-        status?: number;
-        payload?: unknown;
-        response?: { status: number; data: unknown };
-      };
-      err.status = res.status;
-      err.payload = parsed;
-      err.response = { status: res.status, data: parsed };
-      throw err;
-    } catch (error) {
-      if (error instanceof Error && !error.message.startsWith('Unexpected')) {
-        throw error;
-      }
-      throw new Error(`API Error ${res.status}: ${text}`);
-    }
+    const payload = await res.json().catch(() => undefined);
+    throw responseFailure(res.status, write, requestId, payload);
   }
-  return res.json();
+  try {
+    return await res.json();
+  } catch {
+    throw missingResponseFailure(write, res.status, requestId);
+  }
 }
-
 type CatalogStateListOptions = {
   activeOnly?: boolean;
   includeInactive?: boolean;
@@ -1220,6 +1223,12 @@ export interface ResultReasonInput { reasonId: number; reasonNote: string }
 export interface ResultReasonOption { id: number; value: string; label: string; requiresNote: boolean }
 
 export const api = {
+  contactView: <T>(context: ContactRead, view: 'tabs' | 'tasks' | 'edit', signal?: AbortSignal) =>
+    request<T>(`/telemarketing/task-lists/${encodeURIComponent(context.contactList)}/items/${encodeURIComponent(context.contactItem)}/client-details?view=${view}`, { signal, cache:'no-store' }),
+  clientCard: (path: string, signal: AbortSignal) =>
+    request<{ snapshot: import('../components/ClientSnapshot').ClientSnapshotData }>(
+      path + '?view=client-card', { signal, cache: 'no-store' },
+    ),
   reports: {
     catalog: () => request<{ groups: ReportCatalogGroup[] }>('/reports/catalog'),
     filterOptions: (key: string, params?: Record<string, string | number | null | undefined>) => {
@@ -1494,8 +1503,8 @@ export const api = {
       return request<any[]>(`/employees/manager-candidates?${query.toString()}`);
     },
     upsertSystemAccount: (id: number, data: any) => request<any>(`/employees/${id}/system-account`, { method: 'PUT', body: JSON.stringify(data) }),
-    transferBranch: (id: number, data: { toBranchId: number; note?: string | null }) =>
-      request<{ employeeId: number; fromBranchId: number | null; toBranchId: number; movedAccounts: number }>(
+    transferBranch: (id: number, data: { toBranchId: number; note?: string | null; confirmDropExtraBranches?: boolean }) =>
+      request<{ employeeId: number; fromBranchId: number | null; toBranchId: number; movedAccounts: number; droppedBranches: string[] }>(
         `/employees/${id}/transfer-branch`,
         { method: 'POST', body: JSON.stringify(data) },
       ),
@@ -1517,6 +1526,7 @@ export const api = {
     delete: (id: number) => request<any>(`/employees/${id}`, { method: 'DELETE' }),
   },
   clients: {
+    accountReceipts: (id: number) => request<import('../components/tasks/ReceiptDocumentsModal').ReceiptDocument[]>(`/clients/${id}/account-receipts`),
     // branchId narrows a GLOBAL viewer to one branch (sent as X-Branch-Id, the
     // header the list endpoint reads); null/undefined lets the server scope.
     list: (branchId?: number | null) => request<any[]>(
@@ -1567,7 +1577,7 @@ export const api = {
     },
     getOwnership: (id: number) => request<ClientOwnershipView>(`/clients/${id}/ownership`),
     getActivity: (id: number) => request<ClientActivityEntry[]>(`/clients/${id}/activity`),
-    getLifecycle: (id: number) => request<ClientLifecycleResponse>(`/clients/${id}/lifecycle`),
+    getLifecycle: (id: number, context?: ContactRead) => request<ClientLifecycleResponse>(contactPath(`/clients/${id}/lifecycle`, context)),
     applyOwnershipOperation: (id: number, operation: ClientOwnershipOperation) =>
       request<ClientOwnershipView>(`/clients/${id}/ownership/operations`, {
         method: 'POST',
@@ -1579,6 +1589,7 @@ export const api = {
     getAccountStatement: (
       id: number,
       params?: { from?: string; to?: string; types?: string; view?: 'due' | 'total' },
+      context?: ContactRead,
     ) => {
       const query = new URLSearchParams();
       if (params?.view === 'total') query.set('view', 'total');
@@ -1586,7 +1597,7 @@ export const api = {
       if (params?.to) query.set('to', params.to);
       if (params?.types) query.set('types', params.types);
       const suffix = query.size > 0 ? `?${query.toString()}` : '';
-      return request<AccountStatementResponse>(`/clients/${id}/account-statement${suffix}`);
+      return request<AccountStatementResponse>(contactPath(`/clients/${id}/account-statement${suffix}`, context));
     },
     smartMatch: (data: { phone?: string; mobile?: string; name?: string; branchId?: number }) =>
       request<any>('/clients/smart-match', { method: 'POST', body: JSON.stringify(data) }),
@@ -1605,8 +1616,8 @@ export const api = {
       }),
   },
   customers: {
-    getPurchaseHistory: (customerId: number) =>
-      request<any>(`/customers/${customerId}/purchase-history`),
+    getPurchaseHistory: (customerId: number, context?: ContactRead) =>
+      request<any>(contactPath(`/customers/${customerId}/purchase-history`, context)),
     getPartsStock: (customerId: number) =>
       request<any>(`/customers/${customerId}/parts-stock`),
     // Pre-offers tab — every device-demo pre-offer with its outcome.
@@ -1619,7 +1630,7 @@ export const api = {
       }),
   },
   customerCalls: {
-    list: (customerId: number) => request<any[]>(`/customers/${customerId}/calls`),
+    list: (customerId: number, context?: ContactRead) => request<any[]>(contactPath(`/customers/${customerId}/calls`, context)),
     listByContact: (customerId: number, contactId: string) =>
       request<any[]>(`/customers/${customerId}/calls?contactId=${encodeURIComponent(contactId)}`),
     stats: (customerId: number) => request<any[]>(`/customers/${customerId}/calls/stats`),
@@ -1764,8 +1775,8 @@ export const api = {
       );
     },
     get: (id: number) => request<any>(`/contracts/${id}`),
-    getCreationContextForVisit: (visitId: number) =>
-      request<VisitContractCreationContext>(`/contracts/creation-context/visit/${visitId}`),
+    getCreationContextForVisit: (visitId: number, visitTaskId?: number | null) =>
+      request<VisitContractCreationContext>(`/contracts/creation-context/visit/${visitId}${visitTaskId ? `?visitTaskId=${visitTaskId}` : ''}`),
     searchCustomers: (query: string, signal?: AbortSignal) => {
       const qs = new URLSearchParams({ q: query, limit: '20' });
       return request<ContractCustomerLookupResponse>(`/contracts/customer-lookup?${qs.toString()}`, { signal });
@@ -1805,11 +1816,6 @@ export const api = {
       request<any>(`/contracts/${contractId}/trial-retrieval`, {
         method: 'POST',
         body: JSON.stringify(data ?? {}),
-      }),
-    toggleLineItemInstallation: (contractId: number, itemId: number, isInstalled: boolean) =>
-      request<any>(`/contracts/${contractId}/line-items/${itemId}/installation`, {
-        method: 'PUT',
-        body: JSON.stringify({ isInstalled }),
       }),
     // DEC-CT-01 follow-up: approve / reject the draft → terminal transitions.
     approve: (contractId: number, body?: { closingEmployeeId?: number }) =>
@@ -1867,14 +1873,16 @@ export const api = {
     getActivity: (id: number) => request<DeviceActivityEntry[]>(`/installed-devices/${id}/activity`),
     getOverview: (id: number) => request<DeviceOverview>(`/installed-devices/${id}/overview`),
     getLifecycle: (id: number) => request<DeviceLifecycleResponse>(`/installed-devices/${id}/lifecycle`),
+    updateLocation: (id: number, data: { geoUnitId: number; addressText: string; lat: number | null; lng: number | null; reason: string }) =>
+      request<{ ok: true; id: number; contractFrozen: boolean }>(`/installed-devices/${id}/location`, { method: 'PATCH', body: JSON.stringify(data) }),
     updateDetails: (id: number, data: { serialNumber: string; reason: string }) =>
       request<{ ok: true; id: number; serialNumber: string }>(`/installed-devices/${id}/details`, { method: 'PATCH', body: JSON.stringify(data) }),
-    list: (params?: { customerId?: number; branchId?: number; status?: string }) => {
+    list: (params?: { customerId?: number; branchId?: number; status?: string }, context?: ContactRead) => {
       const qs = new URLSearchParams();
       if (params?.customerId) qs.set('customerId', String(params.customerId));
       if (params?.branchId)   qs.set('branchId', String(params.branchId));
       if (params?.status)     qs.set('status', params.status);
-      return request<any[]>(`/installed-devices?${qs}`);
+      return request<any[]>(contactPath(`/installed-devices?${qs}`, context));
     },
     listPaged: (params: PagedInstalledDevicesParams = {}) => {
       const { branchId, ...rest } = params;
@@ -2003,19 +2011,14 @@ export const api = {
   // is retired (410). Maintenance goes through service requests and
   // emergency-maintenance tasks.
   emergencyResult: {
-    get:          (taskId: number)            => request<any>(`/emergency-result/${taskId}`),
-    savePreState: (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/pre-state`, context),  { method: 'PUT', body: JSON.stringify(data) }),
-    saveActions:  (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/actions`, context),    { method: 'PUT', body: JSON.stringify(data) }),
-    savePostState:(taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/post-state`, context), { method: 'PUT', body: JSON.stringify(data) }),
-    saveCosts:    (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/costs`, context),      { method: 'PUT', body: JSON.stringify(data) }),
-    saveParts:          (taskId: number, parts: any[], context: EmergencyResultContext) => request<any[]>(withEmergencyResultContext(`/emergency-result/${taskId}/parts`, context), { method: 'PUT', body: JSON.stringify({ parts }) }),
+    deliveries: (taskId:number) => request<any[]>(`/emergency-result/${taskId}/deliveries`),
+    approve: (taskId:number,data:any,context:EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/approve`,context),{method:'POST',body:JSON.stringify(data)}),
+    get:          (taskId: number, visitTaskId?: number | null) =>
+      request<any>(`/emergency-result/${taskId}${visitTaskId ? `?visitTaskId=${visitTaskId}` : ''}`),
     getParts:           (taskId: number)              => request<any[]>(`/emergency-result/${taskId}/parts`),
     deviceHistory:      (contractId: number)          => request<any[]>(`/emergency-result/device/${contractId}/history`),
     getPaymentEntries:  (taskId: number)              => request<any[]>(`/emergency-result/${taskId}/payment-entries`),
-    savePaymentEntries: (taskId: number, entries: any[], context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/payment-entries`, context), { method: 'PUT', body: JSON.stringify({ entries }) }),
     getInstallments:    (taskId: number)              => request<any>(`/emergency-result/${taskId}/installments`),
-    saveInstallments:   (taskId: number, data: any, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/installments`, context), { method: 'PUT', body: JSON.stringify(data) }),
-    confirmInstallments:(taskId: number, context: EmergencyResultContext) => request<any>(withEmergencyResultContext(`/emergency-result/${taskId}/installments/confirm`, context), { method: 'POST' }),
   },
   emergencyTickets: {
     list: (params?: { openTaskId?: number }) => {
@@ -2026,6 +2029,7 @@ export const api = {
     update: (id: number, data: any) => request<any>(`/emergency-tickets/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   },
   openTasks: {
+    receipts: (id: number) => request<import('../components/tasks/ReceiptDocumentsModal').ReceiptDocument[]>(`/open-tasks/${id}/receipts`),
     create: (data: any) => request<any>('/open-tasks', { method: 'POST', body: JSON.stringify(data) }),
     listByClient: (clientId: number) => request<any[]>(`/open-tasks/client/${clientId}`),
     listByDevice: (deviceId: number) => request<any[]>(`/open-tasks/device/${deviceId}`),
@@ -2327,10 +2331,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ previewToken }),
     }),
-    assignedTasks: (date: string, teamKey: string) => {
-      const query = new URLSearchParams({ date, teamKey });
-      return request<any>(`/planning/assigned-tasks?${query.toString()}`);
-    },
     contactTargetsDashboard: (date: string, teamKey: string) => {
       const query = new URLSearchParams({ date, teamKey });
       return request<any>(`/planning/contact-targets-dashboard?${query.toString()}`);
@@ -2740,7 +2740,7 @@ export const api = {
         taskLists: any[];
         appointments: any[];
         callLogs: any[];
-        availableTeams: Array<{ key: string; label: string; type: 'team' | 'solo'; count: number }>;
+        availableTeams: Array<{ key: string; label: string }>;
       }>(`/telemarketing/snapshot${qs}`);
     },
     clientDetails: (taskListId: string, itemId: string) => request<any>(
@@ -3097,7 +3097,8 @@ export const api = {
         return { collision: data as { existingOpenTaskId: number; installedDeviceId: number } };
       }
       if (!res.ok) {
-        const error = Object.assign(new Error(data?.message || data?.error || `API Error ${res.status}`), {
+        const metadata = { status: res.status, requestId: res.headers.get('X-Request-Id'), payload: data };
+        const error = Object.assign(new Error(writeErrorMessage(metadata, 'تعذّر تسليم الطلب.')), metadata, {
           code: data?.error,
           details: data?.details,
           status: res.status,
@@ -3132,7 +3133,7 @@ export const api = {
       request<any>(`/service-requests/${id}/handoff-golden-warranty`, {
         method: 'POST',
         body: JSON.stringify(body),
-      }),
+      }).catch(rethrowWithServerCode),
     refreshNameNominationBranches: (id: number) =>
       request<any>(`/service-requests/${id}/name-nomination/refresh-branches`, { method: 'POST', body: '{}' }),
     convertNameNominationItems: (id: number, itemIds: number[]) =>
@@ -3160,7 +3161,7 @@ export const api = {
     ) => request<any>(`/service-requests/${id}/handoff-periodic-maintenance`, {
       method: 'POST',
       body: JSON.stringify(data),
-    }),
+    }).catch(rethrowWithServerCode),
     archive: (id: number, reason?: string | null) =>
       request<any>(`/service-requests/${id}/archive`, {
         method: 'POST',

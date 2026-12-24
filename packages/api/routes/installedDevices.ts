@@ -1,9 +1,12 @@
 import { beginRegistration, checkRegistrationScope, finishRegistration, RegistrationError } from '../services/externalDeviceRegistration.js';
+import { contactScope } from '../services/contactTabScope.js';
+import { buildClientSnapshot } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import { readRequestedBranchId, resolveBranchViewAny, sendBranchViewRefusal } from '../services/branchViewService.js';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
 import { labelDeviceChange } from '../services/deviceActivityContext.js';
+import { DeviceLocationEditError, editDeviceLocation } from '../services/deviceLocationEdit.js';
 import { listDeviceLifecycle } from '../services/deviceLifecycleTimeline.js';
 import { loadDeviceOverview } from '../services/deviceOverview.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -14,8 +17,7 @@ import { assertGeoUnitInScope, listAllGeoUnits, resolveGeoScopeForBranch } from 
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { createManualPeriodicMaintenanceTask } from '../services/periodicMaintenanceTasks.js';
 import { loadPeriodicCommitmentLabels } from '../services/periodicCommitmentLabels.js';
-import { syncServiceAgreementMovements } from '../services/financialMovements.js';
-import { insertServiceAgreementPayment, normalizeServiceAgreementPayment } from '../services/serviceAgreementPayments.js';
+import { agreementRefusal, createServiceAgreement, parseAgreementTerms, parseSigningPayments, type FirstPeriodic } from '../services/serviceAgreementLifecycle.js';
 import {
   assertDeviceSerialAvailable,
   deviceSerialConflictPayload,
@@ -99,7 +101,13 @@ router.get('/', requirePermission('installed_devices.view', 'clients.devices.vie
   const conditions: string[] = [];
   const params: any[] = [];
 
+    const scope = await contactScope(req, res, Number(customerId), ['clients.devices.view', 'installed_devices.view', 'contracts.view_list']);
+    if (scope === false) return;
   if (customerId) { params.push(Number(customerId)); conditions.push(`d.customer_id = $${params.length}`); }
+  if (scope) {
+    params.push(scope.branchId);
+    conditions.push(`d.branch_id = $${params.length}`);
+  }
   if (branchId && readRequestedBranchId(branchId) == null) {
     return res.status(400).json({ error: 'معرف الفرع غير صالح' });
   }
@@ -141,6 +149,13 @@ router.get('/', requirePermission('installed_devices.view', 'clients.devices.vie
   // DEC-031: one customer's devices (the customer's devices tab) carry the
   // commitment label, for the rows the user may see it on. An unfiltered list
   // stays without it.
+  if (scope && !scope.can('contracts.view_list')) {
+    for (const row of rows) {
+      delete row.contractId;
+      delete row.contractNumber;
+      delete row.saleSubtype;
+    }
+  }
   if (customerId) {
     const labels = await loadPeriodicCommitmentLabels(authContext, rows);
     return res.json(rows.map((row: any) => ({ ...row, periodicCommitment: labels.get(Number(row.id)) ?? null })));
@@ -387,29 +402,9 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     const key = req.body.submissionKey == null ? null : String(req.body.submissionKey).trim().toLowerCase();
     if (key === '' || (requestId && !key)) return res.status(400).json({ error: 'معرّف الحفظ مطلوب' });
     checkRegistrationScope(authContext, registrationBranch, branchId, wantsServiceAgreement);
-    const start = serviceAgreement?.startDate ?? serviceAgreement?.start_date;
-    const end = serviceAgreement?.endDate ?? serviceAgreement?.end_date;
-    if (wantsServiceAgreement && start && end && start > end) {
-      return res.status(400).json({ error: 'تاريخ انتهاء الاتفاق يسبق بدايته' });
-    }
-    const agreementDate = wantsServiceAgreement
-      ? String(serviceAgreement.agreementDate ?? serviceAgreement.agreement_date ?? '').trim() || new Date().toISOString().slice(0, 10)
-      : null;
-    const visitsCountRaw = wantsServiceAgreement ? (serviceAgreement.visitsCount ?? serviceAgreement.visits_count) : null;
-    const visitsCount = visitsCountRaw == null || visitsCountRaw === '' ? null : Number(visitsCountRaw);
-    const feeRaw = wantsServiceAgreement ? (serviceAgreement.feeSyp ?? serviceAgreement.fee_syp) : null;
-    const feeSyp = feeRaw == null || feeRaw === '' ? 0 : Number(feeRaw);
-    if (wantsServiceAgreement && visitsCount != null && (!Number.isFinite(visitsCount) || visitsCount <= 0)) {
-      return res.status(400).json({ error: 'عدد زيارات اتفاق الخدمة غير صالح' });
-    }
-    if (wantsServiceAgreement && (!Number.isFinite(feeSyp) || feeSyp < 0)) {
-      return res.status(400).json({ error: 'بدل اتفاق الخدمة غير صالح' });
-    }
-    // Reject a bad payment-at-signing before any row is written.
-    for (const p of wantsServiceAgreement && Array.isArray(serviceAgreement.payments) ? serviceAgreement.payments : []) {
-      const n = normalizeServiceAgreementPayment(p);
-      if ('error' in n) return res.status(400).json({ error: n.error });
-    }
+    // Reject bad terms or a bad payment-at-signing before any row is written.
+    const agreementTerms = wantsServiceAgreement ? parseAgreementTerms(serviceAgreement) : null;
+    const signingPayments = agreementTerms ? parseSigningPayments(serviceAgreement.payments, agreementTerms.feeSyp) : [];
 
     const deviceCheck = await assertDeviceModelInScope(authContext, deviceModelId, branchId);
     if (!deviceCheck.allowed) {
@@ -520,49 +515,18 @@ router.post('/external', requirePermission('installed_devices.create_external'),
         ],
       );
 
-      if (wantsServiceAgreement) {
-        const { rows: agreementRows } = await db.query(
-          `INSERT INTO service_agreements (
-             agreement_number, customer_id, customer_name, branch_id, installed_device_id, agreement_date,
-             external_device_model_name, external_device_serial, external_device_notes,
-             maintenance_plan, visits_count, fee_syp,
-             status, start_date, end_date,
-             created_by, notes, activated_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,NOW())
-           RETURNING id`,
-          [
-            serviceAgreement.agreementNumber ?? serviceAgreement.agreement_number ?? null,
-            customerId,
-            clientRows[0].name,
-            branchId,
-            deviceId,
-            agreementDate,
-            deviceModelName,
-            serialNumber,
-            externalDeviceNotes,
-            serviceAgreement.maintenancePlan ?? serviceAgreement.maintenance_plan ?? null,
-            visitsCount,
-            feeSyp,
-            serviceAgreement.startDate ?? serviceAgreement.start_date ?? null,
-            serviceAgreement.endDate ?? serviceAgreement.end_date ?? null,
-            authContext.userId ?? null,
-            serviceAgreement.notes ?? null,
-          ],
-        );
-        // Payments taken at signing, then fee charge + payments → unified ledger (migr 485).
-        for (const p of Array.isArray(serviceAgreement.payments) ? serviceAgreement.payments : []) {
-          const n = normalizeServiceAgreementPayment(p);
-          if ('error' in n) throw Object.assign(new Error(n.error), { statusCode: 400 });
-          if (n.values.amountSyp > 0) {
-            await insertServiceAgreementPayment(db, Number(agreementRows[0].id), n.values, authContext.userId ?? null);
-          }
-        }
-        await syncServiceAgreementMovements(db, Number(agreementRows[0].id), authContext.userId ?? null);
+      let firstPeriodic: FirstPeriodic | null = null;
+      if (agreementTerms) {
+        ({ firstPeriodic } = await createServiceAgreement(db, {
+          customerId, customerName: clientRows[0].name, branchId, deviceId, status: 'active',
+          terms: agreementTerms, payments: signingPayments, actorId: authContext.userId ?? null,
+          deviceModelName, deviceSerial: serialNumber, deviceNotes: externalDeviceNotes,
+        }));
       }
 
       await finishRegistration(db, authContext, deviceId, requestId, key, attempt.hash);
       await db.query('COMMIT');
-      res.status(201).json({ ok: true, id: deviceId });
+      res.status(201).json({ ok: true, id: deviceId, firstPeriodic });
     } catch (err) {
       try {
         await db.query('ROLLBACK');
@@ -575,6 +539,8 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     }
   } catch (err) {
     if (err instanceof RegistrationError) return res.status(err.status).json({ error: err.message, code: err.code });
+    const refusal = agreementRefusal(err);
+    if (refusal) return res.status(refusal.status).json(refusal.body);
     const conflict = deviceSerialConflictPayload(err);
     if (conflict) return res.status(409).json(conflict);
     next(err);
@@ -613,6 +579,12 @@ router.get('/:id', requirePermission('installed_devices.view', 'clients.devices.
       authorize(authContext, { permission: 'contracts.view_list', branchId: rows[0].branchId }).allowed,
   };
   if (!access.allowed) return res.status(403).json({ error: 'غير مسموح' });
+  if (req.query.view === 'client-card') {
+    if (!authorize(authContext, { permission: 'installed_devices.view', branchId: rows[0].branchId }).allowed) return res.sendStatus(403);
+    const snapshot = await buildClientSnapshot(pool, Number(rows[0].customerId), true);
+    if (!snapshot) return res.sendStatus(404);
+    return res.set('Cache-Control', 'no-store').json({ snapshot });
+  }
   res.json(rows[0]);
 });
 
@@ -780,6 +752,55 @@ router.patch('/:id/details', requirePermission('installed_devices.edit_details')
     if (conflict) return res.status(409).json(conflict);
     console.error('[installed-devices] PATCH /:id/details error:', err);
     return res.status(500).json({ error: 'تعذّر حفظ التعديل' });
+  } finally {
+    db.release();
+  }
+});
+
+// PATCH /api/installed-devices/:id/location — the device changes place with the
+// same client and possession. Body: { geoUnitId, addressText, lat?, lng?, reason }.
+router.patch('/:id/location', requirePermission('installed_devices.edit_details'), async (req, res) => {
+  const deviceId = Number(req.params.id);
+  if (!Number.isInteger(deviceId) || deviceId <= 0) return res.status(400).json({ error: 'معرف الجهاز غير صالح' });
+  const body = req.body ?? {};
+  const geoUnitId = Number(body.geoUnitId);
+  if (!Number.isInteger(geoUnitId) || geoUnitId <= 0) return res.status(400).json({ error: 'اختر الناحية أو الحي' });
+  const coordinate = (value: unknown) => (value == null || value === '' ? null : Number(value));
+
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const { rows: [device] } = await db.query(
+      'SELECT branch_id AS "branchId" FROM installed_devices WHERE id = $1 FOR UPDATE',
+      [deviceId],
+    );
+    if (!device) {
+      await db.query('ROLLBACK');
+      return res.status(404).json({ error: 'الجهاز غير موجود' });
+    }
+    if (!authorize(req.authContext!, { permission: 'installed_devices.edit_details', branchId: device.branchId }).allowed) {
+      await db.query('ROLLBACK');
+      return res.status(403).json({ error: 'ليس لديك صلاحية تعديل بيانات هذا الجهاز' });
+    }
+    const result = await editDeviceLocation(db, {
+      deviceId,
+      geoUnitId,
+      addressText: typeof body.addressText === 'string' ? body.addressText : '',
+      lat: coordinate(body.lat),
+      lng: coordinate(body.lng),
+      reason: typeof body.reason === 'string' ? body.reason : '',
+      authContext: req.authContext!,
+      employeeId: (req as any).user?.employeeId ?? null,
+    });
+    await db.query('COMMIT');
+    return res.json({ ok: true, id: deviceId, ...result });
+  } catch (err) {
+    await db.query('ROLLBACK').catch(() => {});
+    if (err instanceof DeviceLocationEditError) {
+      return res.status(err.status).json({ error: err.message, code: err.code, details: err.details ?? null });
+    }
+    console.error('[installed-devices] PATCH /:id/location error:', err);
+    return res.status(500).json({ error: 'تعذّر حفظ موقع التركيب' });
   } finally {
     db.release();
   }

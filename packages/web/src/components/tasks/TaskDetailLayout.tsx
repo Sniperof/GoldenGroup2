@@ -1,3 +1,4 @@
+import ReceiptDocumentsModal from './ReceiptDocumentsModal';
 // The one task detail page for every task type
 // (docs/constitution/components/task-detail-page.md §2): the same pattern as
 // the device and client profile pages — breadcrumb bar, header card,
@@ -83,6 +84,7 @@ export default function TaskDetailLayout({
   const [error, setError] = useState<string | null>(null);
   const [clientPopupId, setClientPopupId] = useState<number | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [receiptsOpen, setReceiptsOpen] = useState(false);
   const canEditOpenTasks = useAuthStore(state => state.hasPermission('open_tasks.edit'));
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -185,6 +187,7 @@ export default function TaskDetailLayout({
   const canCancelTask = canEditOpenTasks && canCancelOpenTaskBeforeScheduling(task.status, Boolean(task.activeVisit));
 
   const headerActions: ReactNode[] = [];
+  if (task.hasIssuedReceipts) headerActions.push(<Button key="receipts" variant="secondary" size="sm" icon={FileText} onClick={() => setReceiptsOpen(true)}>الوصولات</Button>);
   const typeActions = extension?.headerActions?.(data);
   if (typeActions) headerActions.push(<span key="type" className="contents">{typeActions}</span>);
   if (canCancelTask) {
@@ -258,6 +261,7 @@ export default function TaskDetailLayout({
               attempts={attempts}
               rendererProps={{ preOffers }}
               resultActions={extension?.resultActions?.(data)}
+              resultSections={extension?.resultSections?.(data)}
             />
           )}
 
@@ -269,10 +273,11 @@ export default function TaskDetailLayout({
             <TaskNotesTab task={task} calls={calls} activity={activity} onSubmitNote={handleSubmitNote} />
           )}
 
-          {activeTab === 'log' && <TaskLogTab activity={activity} />}
+          {activeTab === 'log' && <TaskLogTab activity={activity} taskType={taskType} />}
         </div>
       </div>
 
+      {receiptsOpen && <ReceiptDocumentsModal source="task" id={taskId} onClose={() => setReceiptsOpen(false)} />}
       {clientPopupId !== null && (
         <ClientCardPopup clientId={clientPopupId} onClose={() => setClientPopupId(null)} />
       )}

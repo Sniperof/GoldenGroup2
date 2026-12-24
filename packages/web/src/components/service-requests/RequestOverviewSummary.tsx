@@ -1,4 +1,6 @@
 import { CheckCircle2, HardDrive, Link2, MapPin, UserRound, UsersRound } from 'lucide-react';
+import { isValidElement, type ReactNode } from 'react';
+import { GeoPathDisplay } from '../geo/GeoPathDisplay';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -24,11 +26,12 @@ function phone(party: any, key: 'primary' | 'secondary'): string {
 
 function Field({ label, value }: { label: string; value: unknown }) {
   const empty = value == null || value === '';
+  const node = isValidElement(value) ? value : String(value);
   return (
     <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-3">
       <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</div>
       <div className={`mt-1 text-sm font-semibold ${empty ? 'text-slate-300' : 'text-slate-800'}`}>
-        {empty ? 'غير متوفر' : String(value)}
+        {empty ? 'غير متوفر' : node}
       </div>
     </div>
   );
@@ -99,14 +102,32 @@ function PartyCard({
   );
 }
 
-function geoPath(address: any): string {
-  const labels = address?.labels ?? {};
-  return [
-    labels.governorate ?? address?.governorate,
-    labels.city_or_area ?? labels.cityOrArea ?? address?.city_or_area ?? address?.district,
-    labels.sub_area ?? labels.subArea ?? address?.sub_area ?? address?.subArea,
-    labels.neighborhood ?? address?.neighborhood,
-  ].map(text).filter(Boolean).join(' / ');
+function addressGeoUnitId(address: any): number | null {
+  for (const raw of [address?.geo_unit_id, address?.geoUnitId, address?.neighborhoodId, address?.subdistrictId, address?.regionId, address?.governorateId]) {
+    const id = Number(raw);
+    if (raw != null && raw !== '' && Number.isInteger(id) && id > 0) return id;
+  }
+  return null;
+}
+
+/**
+ * Place names saved with the address (mobile requests) are shown as they are.
+ * Staff-entered addresses keep only the place ids, so their chain is read from
+ * the geo tree instead of printing an id.
+ */
+function geoPath(address: any): ReactNode {
+  const labels = address?.labels;
+  if (labels && typeof labels === 'object') {
+    const named = [
+      labels.governorate,
+      labels.city_or_area ?? labels.cityOrArea,
+      labels.sub_area ?? labels.subArea,
+      labels.neighborhood,
+    ].map(text).filter(Boolean).join(' / ');
+    if (named) return named;
+  }
+  const geoUnitId = addressGeoUnitId(address);
+  return geoUnitId ? <GeoPathDisplay geoUnitId={geoUnitId} compact pathOnly /> : '';
 }
 
 function deviceName(request: any): string {
@@ -158,7 +179,15 @@ export default function RequestOverviewSummary({
 }) {
   const submitted = request.submittedPayload?.data ?? request.submittedPayload?.applicant ?? {};
   const requester = { ...partyFromClientSnapshot(requesterSnapshot), ...(request.requesterExternal ?? submitted ?? {}) };
-  const beneficiary = { ...partyFromClientSnapshot(beneficiarySnapshot), ...(request.beneficiaryExternal ?? requester) };
+  // The requester stands in for the beneficiary only when they are the same
+  // person; a request for another client shows that client's own record.
+  const beneficiaryIsRequester = request.beneficiaryClientId == null
+    ? request.beneficiaryCandidateId == null
+    : Number(request.beneficiaryClientId) === Number(request.requesterClientId);
+  const beneficiary = {
+    ...partyFromClientSnapshot(beneficiarySnapshot),
+    ...(request.beneficiaryExternal ?? (beneficiaryIsRequester ? requester : {})),
+  };
   const mediator = request.referrerExternal || referrerSnapshot
     ? { ...partyFromClientSnapshot(referrerSnapshot), ...(request.referrerExternal ?? {}) }
     : null;

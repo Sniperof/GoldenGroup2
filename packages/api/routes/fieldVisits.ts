@@ -1,3 +1,6 @@
+import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
+import {inspectMaintenance,isMaintenance,MaintenanceReversalError} from '../services/maintenanceReversal.js';
+import { buildClientSnapshot, canReadServiceCard } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
 import pool from '../db.js';
 import { runWithChangeContext } from '../auditContext.js';
@@ -11,6 +14,7 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
+import { eligibleHrUserWithPermissionCondition } from '../services/assigneeEligibility.js';
 import { HIDDEN_OPERATIONAL_TASK_TYPES, taskStatusLabel, taskTypeLabel, visitStatusLabel } from '@golden-crm/shared';
 import type { AuthContext, VisitResultTaskType } from '@golden-crm/shared';
 import {
@@ -38,6 +42,7 @@ import {
 } from '../services/customerOwnership.js';
 import { createInstantVisit, getInstantVisitOptions, BookingError } from '../services/visitBooking.js';
 import { refreshVisitType } from '../services/visitClassification.js';
+import { ReferralSheetCapacityError, setVisitSheetTarget } from '../services/referralSheetCapacity.js';
 import { getOpenTaskLinkageIssue } from '../services/openTaskLinkagePolicy.js';
 import { loadVisitMaintenanceFinance } from '../services/visitMaintenanceFinance.js';
 import { attachReceivableUsdDues, getRateOn, getVisitCollectionDay } from '../services/fxRates.js';
@@ -1450,6 +1455,9 @@ router.get('/my-visits', requirePermission('field_visits.my_visits.view'), async
          -- DEC-026: a member of any travelling slot of the team that goes (migr 507).
          AND $2 = ANY(public.field_visit_member_ids(fv.team_snapshot, fv.reassigned_supervisor_id,
                fv.reassigned_technician_id, fv.reassigned_trainee_id, fv.reassigned_team_snapshot))
+         -- A cancelled visit is no longer the team's work (2026-12-21): most are
+         -- the legacy system's auto-closed plan entries imported by the sync.
+         AND fv.status <> 'cancelled'
          ${statusClause}
        GROUP BY fv.id, c.id, neigh.id, neigh.name, neigh.level, neigh_parent.id, neigh_parent.name,
                 district.id, district.name, sup.name, tech.name, train.name, vsa.visit_id
@@ -1859,6 +1867,14 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
     const fv = fvRows[0];
+  if (req.query.view === 'client-card') {
+    if (!await canReadServiceCard(pool, authContext, 'visit', visitId, Number(fv.client_id), fv.branch_id)) {
+      return res.sendStatus(403);
+    }
+    const snapshot = await buildClientSnapshot(pool, Number(fv.client_id), true);
+    if (!snapshot) return res.sendStatus(404);
+    return res.set('Cache-Control', 'no-store').json({ snapshot });
+  }
 
     const [tasksRes, geoRes, sourceRes, stationRes, sheetRes, surveyRes, clientGeoRes, ownershipRes] = await Promise.all([
       // Tasks: arabic label + location basis + general result + linked contract.
@@ -1868,6 +1884,7 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
                 ttc.arabic_label, ttc.location_basis,
                 vtr.id AS result_id, vtr.final_decision, vtr.reason_code,
                 vtr.closing_notes, vtr.closed_at,
+                result_reason.value AS reason_label,
                 ot.reason,
                 gift_info.gift_name,
                 gift_info.approved_quantity,
@@ -1890,10 +1907,16 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
                 idev.installation_address_text AS current_device_address,
                 idev.installation_geo_unit_id AS current_device_geo_unit_id,
                 ct.contract_number, ct.device_model_name,
-                COALESCE(task_dev.serial_number, task_dev.external_device_serial) AS device_serial_number
+                COALESCE(task_dev.serial_number, task_dev.external_device_serial) AS device_serial_number,
+                -- Only a flag: GET /open-tasks/:id/receipts decides what the user may read.
+                EXISTS (SELECT 1 FROM result_receipts rr
+                          JOIN visit_task_results receipt_result ON receipt_result.id = rr.visit_task_result_id
+                         WHERE receipt_result.visit_task_id = vt.id) AS "hasIssuedReceipts"
          FROM visit_tasks vt
          LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
+         -- reason_code holds a system_lists id for list-driven reasons, a fixed code otherwise.
+         LEFT JOIN system_lists result_reason ON result_reason.id::text = vtr.reason_code
          LEFT JOIN open_tasks ot ON ot.id = vt.source_open_task_id
          LEFT JOIN LATERAL (
            SELECT
@@ -1917,7 +1940,13 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
          ORDER BY vt.sequence_no`,
         [visitId, Array.from(HIDDEN_OPERATIONAL_TASK_TYPES)],
       ),
-      pool.query('SELECT * FROM visit_geo_logs WHERE visit_id = $1', [visitId]),
+      pool.query(
+        `SELECT vgl.*, missing.value AS location_missing_reason_label
+           FROM visit_geo_logs vgl
+           LEFT JOIN system_lists missing ON missing.id::text = vgl.location_missing_reason::text
+          WHERE vgl.visit_id = $1`,
+        [visitId],
+      ),
       pool.query('SELECT * FROM visit_sources WHERE visit_id = $1', [visitId]),
       // Station (VDP §3): geo unit of the contract-based task if any, else the
       // client's neighborhood — returned with its full ancestor hierarchy.
@@ -3076,6 +3105,26 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
     }
 
     const ownerUserId = visit.team_responsible_user_id ?? authContext.userId ?? null;
+    const creatorUserId = authContext.userId ?? ownerUserId;
+
+    // DEF-047: assign the list to its owner (D47 team snapshot), as a list made
+    // on the name-lists page is assigned to its owner. ASSIGNED-scope view/edit
+    // read assigned_hr_user_id only, so an empty assignee hid the list from its
+    // own supervisor. Same eligibility rule as the page; an ineligible owner
+    // leaves the list unassigned for manual assignment.
+    let assignedHrUserId: number | null = null;
+    if (ownerUserId != null) {
+      const { rows: eligibleRows } = await pool.query(
+        `SELECT u.id
+           FROM hr_users u
+           LEFT JOIN roles r ON r.id = u.role_id
+           LEFT JOIN employees e ON e.id = u.employee_id
+          WHERE u.id = $1
+            AND ${eligibleHrUserWithPermissionCondition('u', 'r', 'e', 'candidates.name_lists.can_be_assigned')}`,
+        [ownerUserId],
+      );
+      assignedHrUserId = eligibleRows[0] ? Number(eligibleRows[0].id) : null;
+    }
 
     const { rows: created } = await pool.query(
       `INSERT INTO referral_sheets (
@@ -3088,7 +3137,8 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
          target_candidates,
          status,
          referral_date,
-         created_by
+         created_by,
+         assigned_hr_user_id
        ) VALUES (
          'client', $1,
          $2, $3,
@@ -3099,9 +3149,11 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
          $7,
          'New',
          $8,
-         $5
+         $9,
+         $10
        )
-       RETURNING id, target_candidates AS "targetCandidates", status, owner_user_id AS "ownerUserId"`,
+       RETURNING id, target_candidates AS "targetCandidates", status, owner_user_id AS "ownerUserId",
+                 assigned_hr_user_id AS "assignedHrUserId"`,
       [
         visit.client_id,
         visit.client_name ?? null,
@@ -3111,6 +3163,8 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
         visit.branch_id,
         targetCandidates,
         String(visit.scheduled_date ?? '').slice(0, 10),
+        creatorUserId,
+        assignedHrUserId,
       ],
     );
 
@@ -3123,7 +3177,9 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
 
 /**
  * PATCH /api/field-visits/:id/referral-sheet/target  (DEC-007 D41)
- * Updates target_candidates on the visit's referral_sheet.
+ * Updates target_candidates on the visit's referral_sheet. The count is the
+ * ceiling for the sheet's names, so it is open only while the visit is
+ * in progress or ended (D46), and is fixed from the first name entered.
  */
 router.patch('/:id/referral-sheet/target', requirePermission('field_visits.edit'), async (req, res) => {
   try {
@@ -3133,18 +3189,33 @@ router.patch('/:id/referral-sheet/target', requirePermission('field_visits.edit'
     if (!Number.isFinite(targetCandidates) || targetCandidates < 0) {
       return res.status(400).json({ error: 'targetCandidates يجب أن يكون رقماً ≥ 0' });
     }
-    const { rows } = await pool.query(
-      `UPDATE referral_sheets
-          SET target_candidates = $1
-        WHERE field_visit_id = $2
-        RETURNING id, target_candidates AS "targetCandidates"`,
-      [Math.floor(targetCandidates), visitId],
+    const { rows: visitRows } = await pool.query(
+      'SELECT branch_id, status FROM field_visits WHERE id = $1 LIMIT 1',
+      [visitId],
     );
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'لا توجد لائحة لهذه الزيارة' });
+    if (visitRows.length === 0) return res.status(404).json({ error: 'الزيارة غير موجودة' });
+    if (!canEditFieldVisit(getAuthContext(req), visitRows[0].branch_id).allowed) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
-    return res.json(rows[0]);
+    if (visitRows[0].status !== 'in_progress' && visitRows[0].status !== 'ended') {
+      return res.status(409).json({
+        error: `تعديل عدد الأسماء مسموح فقط خلال الزيارة أو بعد إنهائها وقبل اكتمالها (الحالة الحالية: «${visitStatusLabel(visitRows[0].status)}»)`,
+      });
+    }
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const sheet = await setVisitSheetTarget(db, visitId, Math.floor(targetCandidates));
+      await db.query('COMMIT');
+      return res.json(sheet);
+    } catch (err) {
+      await db.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      db.release();
+    }
   } catch (err: any) {
+    if (err instanceof ReferralSheetCapacityError) return res.status(err.status).json({ error: err.message, code: err.code });
     console.error('[field-visits] PATCH /:id/referral-sheet/target error:', err);
     res.status(500).json({ error: err?.message ?? 'فشل التحديث' });
   }
@@ -3500,6 +3571,11 @@ router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visi
       return res.status(403).json({ error: 'ليست لديك صلاحية تعديل نتائج زيارات هذا الفرع' });
     }
     const chain = await loadRevertChain(pool, visitId, taskId);
+    for(const link of chain) if(isMaintenance(link.taskType)){
+      if(!await allowsMaintenanceVisit(pool,authContext,visitId,'field_visits.edit_results'))return res.status(403).json({error:'الزيارة خارج نطاق صلاحيتك'});
+      assertVisitEditable(state);
+      await inspectMaintenance(pool,link.openTaskId,link.resultId,false,true);
+    }
     return res.json({
       chain: chain.map(link => ({
         ...link,
@@ -3507,6 +3583,9 @@ router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visi
       })),
     });
   } catch (error) {
+    if(error instanceof MaintenanceReversalError)
+      return res.status(error.status).json(await error.publicResponse(pool, getAuthContext(req)));
+    if(error instanceof VisitResultRevertError) return res.status(error.status).json({error:error.message});
     console.error('[field-visits] revert chain failed', error);
     return res.status(500).json({ error: 'فشل تحميل سلسلة التراجع' });
   }
@@ -3530,6 +3609,9 @@ router.post('/:visitId/tasks/:taskId/revert', requirePermission('field_visits.ed
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    const selected=await db.query('SELECT task_type FROM visit_tasks WHERE id=$1 AND field_visit_id=$2',[taskId,visitId]);
+    if(isMaintenance(selected.rows[0]?.task_type)&&!await allowsMaintenanceVisit(db,authContext,visitId,'field_visits.edit_results',true))
+      throw new VisitResultRevertError('الزيارة خارج نطاق صلاحيتك',403);
     await useResultReason(db, revertReason);
     const result = await revertVisitTaskResult(db, visitId, taskId, revertReason.text, authContext.userId,
       branchId => authorize(authContext, { permission: 'field_visits.edit_results', branchId }).allowed);
@@ -3537,6 +3619,8 @@ router.post('/:visitId/tasks/:taskId/revert', requirePermission('field_visits.ed
     return res.json({ success: true, ...result });
   } catch (error: any) {
     await db.query('ROLLBACK');
+    if(error instanceof MaintenanceReversalError)
+      return res.status(error.status).json(await error.publicResponse(db, authContext));
     if (error instanceof VisitResultRevertError || (Number.isInteger(error?.status) && /ReversalError$/.test(String(error?.name)))) {
       return res.status(error.status).json({ error: error.message });
     }
@@ -3615,6 +3699,8 @@ router.post('/:visitId/tasks/:taskId/result', requirePermission('tasks.results.r
     }
 
     const taskType = vtRows[0].task_type;
+    if(isMaintenance(taskType)&&!await allowsMaintenanceVisit(pool,authContext,visitId,redo?'field_visits.edit_results':'tasks.results.record'))
+      return res.status(403).json({error:'الزيارة خارج نطاق صلاحيتك'});
     const body = req.body ?? {};
     const applyResult = VISIT_TASK_RESULT_APPLIERS[taskType as VisitResultTaskType];
     if (applyResult) {

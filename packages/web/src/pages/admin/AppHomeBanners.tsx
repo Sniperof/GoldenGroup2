@@ -98,7 +98,7 @@ export default function AppHomeBanners() {
   const flash = (msg: string) => { setSuccess(msg); setTimeout(() => setSuccess(null), 2500); };
 
   const deviceOptions = useMemo(
-    () => options.devices.map(d => ({ value: d.id, label: d.category ? `${d.nameAr} — ${d.category}` : d.nameAr })),
+    () => options.devices.map(d => ({ value: d.id, label: d.nameAr })),
     [options.devices],
   );
   const requestTypeOptions = useMemo(
