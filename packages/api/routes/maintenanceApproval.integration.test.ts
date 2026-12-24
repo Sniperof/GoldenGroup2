@@ -845,7 +845,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
         const faults=(await q("SELECT open_task_id,service_request_id,status,resolution_visit_task_id,no_resolve_reason FROM service_request_problems WHERE open_task_id=10 ORDER BY id")).rows;
         assert.deepEqual(faults.map(f=>[f.open_task_id,f.service_request_id,f.status,f.resolution_visit_task_id,f.no_resolve_reason]),
           [[10,null,'resolved',106,null],[10,null,'deferred',null,'awaiting_parts'],[10,null,'resolved',106,null]],JSON.stringify(response));
-        assert.equal((await q("SELECT 1 FROM task_activity_log WHERE task_id=10 AND event_type='note_added' AND reason LIKE '%العطل #%'")).rowCount,5);
+        assert.equal((await q("SELECT 1 FROM task_activity_log WHERE task_id=10 AND context='maintenance_fault' AND new_value LIKE '%العطل #%'")).rowCount,5);
       }
       assert.equal(response.status,200,JSON.stringify(response));
     }

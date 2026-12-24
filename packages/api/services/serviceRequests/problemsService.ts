@@ -66,8 +66,8 @@ async function logOnTask(
   input: { openTaskId: number; actorUserId: number; text: string },
 ): Promise<void> {
   await db.query(
-    `INSERT INTO task_activity_log (task_id, event_type, performed_by, reason)
-     VALUES ($1, 'note_added', $2, $3)`,
+    `INSERT INTO task_activity_log (task_id, event_type, performed_by, new_value, context)
+     VALUES ($1, 'note_added', $2, $3, 'maintenance_fault')`,
     [input.openTaskId, input.actorUserId, input.text],
   );
 }

@@ -7,8 +7,9 @@ import {
   PlusCircle, RotateCcw, ShoppingCart, Users, type LucideIcon,
 } from '../../ui/icons';
 import { labelOf, OPEN_TASK_STATUS_LABELS, type OpenTaskStatus } from '@golden-crm/shared';
-import { formatDateTime } from '../shared';
+import { formatDateTime, isStaffNote } from '../shared';
 import { historicalRoleLabel } from '../../../lib/historicalRoleLabels';
+import { taskDecisionLabel } from '../../../lib/taskDecisionLabels';
 import { teamDisplayName } from '../../../lib/planningLabels';
 import { SectionEmpty, SectionShell } from '../page/primitives';
 
@@ -64,19 +65,14 @@ const CONTEXT_LABELS: Record<string, { label: string; tone: string }> = {
   office_result: { label: 'مكتب', tone: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   customer_self_result: { label: 'الزبون نفسه', tone: 'bg-teal-50 text-teal-700 border-teal-200' },
   result_revert: { label: 'تراجع', tone: 'bg-rose-50 text-rose-700 border-rose-200' },
+  maintenance_fault: { label: 'أعطال', tone: 'bg-amber-50 text-amber-700 border-amber-200' },
   booking: { label: 'حجز', tone: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
 };
 
-const FINAL_DECISION_LABELS: Record<string, string> = {
-  delivered: 'تم التسليم', delivered_successfully: 'تم التسليم', installed_successfully: 'تم التركيب',
-  activated: 'تم التفعيل', activated_successfully: 'تم التفعيل', disconnected_successfully: 'تم الفصل',
-  retrieved_successfully: 'تم السحب', returned_successfully: 'تم الإرجاع', transferred_successfully: 'تم النقل',
-  offer_presented: 'تم تقديم العرض', performed: 'تم التنفيذ', partially_performed: 'تنفيذ جزئي',
-  paid_full: 'دفع كامل', paid_partial: 'دفع جزئي', refused_to_pay: 'رفض الدفع', device_issue: 'مشكلة بالجهاز',
-  rescheduled: 'تحتاج متابعة', cancelled: 'إلغاء',
-};
+/** The log keeps some automatic events under the note type; they are not notes. */
+const eventLabel = (entry: any) => entry.eventType !== 'note_added' || isStaffNote(entry) ? labelOf(EVENT_TYPE_LABELS, entry.eventType)
+  : entry.context === 'maintenance_fault' ? 'تحديث عطل' : 'حدث آلي';
 
-const decisionLabel = (code: string | null | undefined) => (code ? labelOf(FINAL_DECISION_LABELS, code): null);
 const statusLabel = (code: string | null | undefined) => (code ? labelOf(OPEN_TASK_STATUS_LABELS, code): null);
 
 type FilterKey = 'all' | 'status' | 'results' | 'notes';
@@ -84,10 +80,11 @@ const FILTERS: Array<{ key: FilterKey; label: string; match: (e: any) => boolean
   { key: 'all', label: 'الكل', match: () => true },
   { key: 'status', label: 'الحالة', match: e => ['status_change', 'created', 'needs_follow_up', 'lifecycle_skip', 'rescheduled'].includes(e.eventType) },
   { key: 'results', label: 'النتائج', match: e => ['result_recorded', 'result_edited', 'result_reverted', 'offer_presented', 'customer_response'].includes(e.eventType) },
-  { key: 'notes', label: 'الملاحظات', match: e => e.eventType === 'note_added' },
+  { key: 'notes', label: 'الملاحظات', match: isStaffNote },
 ];
 
-function Change({ entry }: { entry: any }) {
+function Change({ entry, taskType }: { entry: any; taskType?: string | null }) {
+  const decisionLabel = (code: string | null | undefined) => (code ? taskDecisionLabel(code, taskType) : null);
   const arrow = (before: string | null, after: string | null) => (
     <span>
       {before && <><span className="text-slate-400 line-through">{before}</span><span className="mx-1 text-slate-300">←</span></>}
@@ -114,7 +111,7 @@ function Change({ entry }: { entry: any }) {
   }
 }
 
-export default function TaskLogTab({ activity }: { activity: any[] }) {
+export default function TaskLogTab({ activity, taskType }: { activity: any[]; taskType?: string | null }) {
   const [filter, setFilter] = useState<FilterKey>('all');
   const counts = useMemo(() => Object.fromEntries(FILTERS.map(f => [f.key, activity.filter(f.match).length])), [activity]);
   const rows = activity.filter(FILTERS.find(f => f.key === filter)!.match);
@@ -159,11 +156,11 @@ export default function TaskLogTab({ activity }: { activity: any[] }) {
                     <td className="px-3 py-3">
                       <span className="inline-flex items-center gap-2 whitespace-nowrap">
                         <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${meta.tone}`}><Icon className="h-3.5 w-3.5" /></span>
-                        <span className="text-xs font-bold text-slate-700">{labelOf(EVENT_TYPE_LABELS, entry.eventType)}</span>
+                        <span className="text-xs font-bold text-slate-700">{eventLabel(entry)}</span>
                       </span>
                     </td>
                     <td className="max-w-sm px-3 py-3 text-xs text-slate-700">
-                      <Change entry={entry} />
+                      <Change entry={entry} taskType={taskType} />
                       {entry.reason && <div className="mt-1 text-slate-500">السبب: {entry.reason}</div>}
                     </td>
                     <td className="px-3 py-3 text-xs">

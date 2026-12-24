@@ -273,7 +273,7 @@ export default function TaskDetailLayout({
             <TaskNotesTab task={task} calls={calls} activity={activity} onSubmitNote={handleSubmitNote} />
           )}
 
-          {activeTab === 'log' && <TaskLogTab activity={activity} />}
+          {activeTab === 'log' && <TaskLogTab activity={activity} taskType={taskType} />}
         </div>
       </div>
 

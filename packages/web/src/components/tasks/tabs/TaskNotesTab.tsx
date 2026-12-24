@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { Layers, Lock, MessageSquare, Phone, PhoneCall, PhoneMissed, Pin, Send } from '../../ui/icons';
 import { labelOf, getOutcomeMeta } from '@golden-crm/shared';
-import { formatDateTime } from '../shared';
+import { formatDateTime, isStaffNote } from '../shared';
 import { historicalRoleLabel } from '../../../lib/historicalRoleLabels';
 import { writeErrorMessage } from '../../../lib/uiErrors';
 import Button from '../../ui/Button';
@@ -31,7 +31,7 @@ export default function TaskNotesTab({ task, calls, activity, onSubmitNote }: Ta
     ? { id: 'creator-note', author: task.createdByName || 'منشئ المهمة', role: 'منشئ المهمة', createdAt: task.createdAt, text: task.notes, pinned: true }
     : null;
   const thread = activity
-    .filter(a => a.eventType === 'note_added')
+    .filter(isStaffNote)
     .map(a => ({ id: a.id, author: a.performedByName || 'مستخدم', role: historicalRoleLabel(a.roleDisplayName || a.role), createdAt: a.createdAt, text: a.newValue, pinned: false }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const notes = [...(creatorNote ? [creatorNote] : []), ...thread];
