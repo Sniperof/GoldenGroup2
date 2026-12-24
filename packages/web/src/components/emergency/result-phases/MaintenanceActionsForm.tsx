@@ -8,6 +8,7 @@ import { useSystemListItems } from '../../../hooks/useSystemListItems';
 import Select from '../../ui/Select';
 import Card from '../../ui/Card';
 import Badge from '../../ui/Badge';
+import CustomerStockPicker, { type MountChoice } from './CustomerStockPicker';
 
 // ── Styles ────────────────────────────────────────────────────────────────────
 
@@ -478,8 +479,6 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
   }, [taskId]);
   const partsLocked = readOnly || warrantyUnverified;
 
-  const [leftReason, setLeftReason]=useState('');
-  const [leftNote, setLeftNote]=useState('');
   const [deliveries,setDeliveries]=useState<any[]>([]);
   const persistParts=async (next:SavedPart[])=>{
     if(!resultContext?.draft) throw new Error('المسودة غير متاحة');
@@ -568,27 +567,46 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
     finally { setSavingMeta(false); }
   };
 
+  // ── Parts the customer owns ─────────────────────────────────────────────────
+  const stockKey = (row: any) => row.fromCustomerStock ? `stock-${row.sparePartId}` : `delivery-${row.id}`;
+  const usedFromStock = (row: any) => savedParts.filter(p => row.fromCustomerStock
+    ? p.fromCustomerStock && p.sparePartId === Number(row.sparePartId)
+    : p.sourceDeliveryId === Number(row.id)).length;
+  const stockItems = partsLocked ? [] : deliveries
+    .map(row => ({
+      key: stockKey(row),
+      name: row.partNameSnapshot,
+      code: row.partCodeSnapshot || null,
+      remaining: Number(row.remaining) - usedFromStock(row),
+      source: row.fromCustomerStock ? row.sourceLabel : `تسليم سابق #${row.id}`,
+    }))
+    .filter(item => item.remaining > 0);
+
+  const mountFromStock = async (key: string, choice: MountChoice) => {
+    const row = deliveries.find(item => stockKey(item) === key);
+    if (!row) return;
+    setError('');
+    try {
+      const unit: SavedPart = {
+        ...savedPartFromServer({ ...row, id: undefined, quantity: 1, unitPrice: 0, executionStatus: 'replaced', customerDecision: 'approved' }),
+        oldPart: choice.oldPart,
+        retrieved: choice.oldPart === 'taken',
+        noRetrievalReasonId: choice.reasonId,
+        noRetrievalReasonText: choice.reasonText,
+        ...(row.fromCustomerStock ? { fromCustomerStock: true } : { sourceDeliveryId: Number(row.id) }),
+      };
+      setSavedParts(await persistParts([...savedParts, unit]));
+    } catch (err: any) { setError(err.message || 'فشل الحفظ'); }
+  };
+
   const totalValue = savedParts.reduce((s, p) => s + (isExecutedPart(p) ? p.unitPrice * p.quantity : 0), 0);
 
   return (
     <Card padding="none" className="overflow-hidden" dir="rtl">
-      {!partsLocked&&deliveries.length>0&&<div className="p-3 text-sm">
-        <p>أضف وحدة لكل تركيب. عند عدم استرجاع القديمة حدّد السبب أولاً.</p>
-        <select value={leftReason} onChange={e=>setLeftReason(e.target.value)}><option value="">سبب عدم الاسترجاع</option>{noRetrievalReasons.items.map(r=><option key={r.id} value={r.id}>{r.value}</option>)}</select>
-        <input placeholder="تفاصيل السبب الآخر" value={leftNote} onChange={e=>setLeftNote(e.target.value)}/>
-      </div>}
-      {!partsLocked && deliveries.map(row=>{
-        const remaining=Number(row.remaining)-savedParts.filter(p=>row.fromCustomerStock?p.fromCustomerStock&&p.sparePartId===Number(row.sparePartId):p.sourceDeliveryId===Number(row.id)).length;
-        return remaining>0 && <div className="p-3 bg-blue-50" key={row.fromCustomerStock?`stock-${row.sparePartId}`:row.id}>{row.partNameSnapshot} · لدى الزبون {remaining} · {row.fromCustomerStock?row.sourceLabel:`تسليم #${row.id}`}
-          {['taken','left','none'].filter(v=>v!=='left'||leftReason).map(oldPart=><button type="button" key={oldPart} className="mx-2 underline" onClick={async()=>{
-            const unit={...savedPartFromServer({...row,id:undefined,quantity:1,unitPrice:0,executionStatus:'replaced',customerDecision:'approved'}),oldPart,retrieved:oldPart==='taken',noRetrievalReasonId:oldPart==='left'?Number(leftReason):null,noRetrievalReasonText:oldPart==='left'?leftNote:'',...(row.fromCustomerStock?{fromCustomerStock:true}:{sourceDeliveryId:Number(row.id)})};
-            setSavedParts(await persistParts([...savedParts,unit]));
-          }}>تركيب دون تكلفة · {oldPart==='taken'?'استرجاع القديمة':oldPart==='left'?'بقيت القديمة':'لا توجد قديمة'}</button>)}</div>
-      })}
       {/* Header */}
       <div className="px-5 py-3.5 border-b border-slate-100 bg-rose-50/50 flex items-center justify-between">
         <h3 className="font-bold text-slate-800 text-base">توصيات وقطع الصيانة</h3>
-        {(initialData || savedParts.length > 0) && (
+        {(savedParts.length > 0 || (readOnly && initialData)) && (
           <Badge variant="success" size="sm">
             {readOnly ? 'القطع والتوصيات المعتمدة' : 'تم حفظ القطع والتوصيات ضمن المسودة'}
           </Badge>
@@ -601,11 +619,13 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
             actionTypes / actionTypeId / actionsTaken state يَبقى للـ legacy فقط
             ويُرسَل null عند الحفظ. */}
 
+        <CustomerStockPicker items={stockItems} reasons={noRetrievalReasons.items} onMount={mountFromStock} />
+
         {/* ══════════════ توصيات وقطع الصيانة ══════════════ */}
         <div>
           <div className="flex items-center justify-between mb-3">
             <p className="text-xs font-bold text-slate-700">
-              توصيات وقطع الصيانة
+              القطع والتوصيات المسجلة
               {savedParts.length > 0 && (
                 <span className="mr-2 font-normal text-slate-400">({savedParts.length} قطعة)</span>
               )}
@@ -635,7 +655,11 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
           {savedParts.length === 0 && !showAddForm ? (
             <div className="rounded-xl border border-dashed border-slate-200 py-5 text-center">
               <Package className="h-6 w-6 text-slate-200 mx-auto mb-1" />
-              <p className="text-xs text-slate-400">لا توجد قطع — اضغط "إضافة قطعة"</p>
+              <p className="text-xs text-slate-400">
+                {partsLocked ? 'لا توجد قطع مسجلة' : stockItems.length > 0
+                  ? 'لم تُسجّل قطع بعد. ركّب من قطع الزبون أو اضغط «إضافة قطعة»'
+                  : 'لم تُسجّل قطع بعد. اضغط «إضافة قطعة»'}
+              </p>
             </div>
           ) : (
             <div className="space-y-2">
@@ -655,7 +679,7 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
                   />
                 ) : (
                   /* Display row */
-                  <div key={i} className={`flex items-center gap-3 rounded-xl border px-4 py-3 ${saving ? 'opacity-60' : 'hover:bg-slate-50/60'} transition-colors`}>
+                  <div key={i} className={`flex items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 ${saving ? 'opacity-60' : 'hover:bg-slate-50/60'} transition-colors`}>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold text-slate-800">{p.partNameSnapshot}</span>
@@ -679,10 +703,10 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
                             رفض الزبون
                           </span>
                         )}
-                        {p.sourceDeliveryId&&<span>من تسليم #{p.sourceDeliveryId}</span>}
-                        {p.fromCustomerStock&&<span>من مخزون الزبون</span>}
-                        {p.executionStatus==='replaced'&&p.oldPart==='none'&&<span>لا توجد قطعة قديمة</span>}
-                        {p.executionStatus === 'replaced' && !p.retrieved && (
+                        {p.sourceDeliveryId && <Badge variant="info" size="sm">من تسليم سابق #{p.sourceDeliveryId}</Badge>}
+                        {p.fromCustomerStock && <Badge variant="info" size="sm">من مخزون الزبون</Badge>}
+                        {p.executionStatus === 'replaced' && p.oldPart === 'none' && <Badge variant="neutral" size="sm">لا توجد قطعة قديمة</Badge>}
+                        {p.executionStatus === 'replaced' && !p.retrieved && p.oldPart !== 'none' && (
                           <span className="text-xs font-bold rounded-full border border-amber-200 bg-amber-50 text-amber-700 px-2 py-0.5">
                             لم تُسحب
                           </span>
@@ -705,7 +729,7 @@ export default function MaintenanceActionsForm({ taskId, resultContext, initialD
                     {!readOnly && !isLockedPart(p) && (
                       <div className="flex items-center gap-1 shrink-0">
                         <button onClick={() => startEdit(i)} disabled={saving || warrantyUnverified || !!p.sourceDeliveryId || !!p.fromCustomerStock}
-                          title={warrantyUnverified ? 'التعديل موقوف حتى يُتحقق من كفالة الجهاز' : undefined}
+                          title={warrantyUnverified ? 'التعديل موقوف حتى يُتحقق من كفالة الجهاز' : p.sourceDeliveryId || p.fromCustomerStock ? 'للتعديل احذف القطعة ثم ركّبها من جديد' : undefined}
                           className="p-1.5 text-slate-400 hover:text-sky-500 hover:bg-sky-50 rounded-lg transition-colors disabled:opacity-40">
                           <Edit className="h-3.5 w-3.5" />
                         </button>
