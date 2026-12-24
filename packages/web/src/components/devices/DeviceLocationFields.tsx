@@ -5,6 +5,8 @@ import GeoSmartSearch, { type GeoSelection } from '../GeoSmartSearch';
 import MapPicker from '../MapPicker';
 
 interface Props {
+  /** Label of the place picker. */
+  label?: string;
   geoUnits: any[];
   geoSelection: GeoSelection;
   onGeoSelection: (selection: GeoSelection) => void;
@@ -15,7 +17,7 @@ interface Props {
 }
 
 export function DeviceLocationFields({
-  geoUnits, geoSelection, onGeoSelection, addressText, onAddressText, mapPosition, onMapPosition,
+  label = 'موقع الجهاز الجديد', geoUnits, geoSelection, onGeoSelection, addressText, onAddressText, mapPosition, onMapPosition,
 }: Props) {
   return (
     <>
@@ -23,7 +25,7 @@ export function DeviceLocationFields({
         geoUnits={geoUnits}
         value={geoSelection}
         onChange={onGeoSelection}
-        label="موقع الجهاز الجديد"
+        label={label}
         required
         minSelectableLevel={3}
         placeholder="ابحث عن الناحية أو الحي"

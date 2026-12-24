@@ -7,7 +7,8 @@ import ContextClientCard from '../../components/ContextClientCard';
 //
 // Layout (operational dashboard, 2026-11-20): the header card, then the
 // operational strip — the device's journey and four indicators (next
-// maintenance, warranty in force, what is owed, open work) — then five tabs.
+// maintenance, warranty in force, what is owed, open work) — then the tasks
+// that can be added to the device now, then five tabs.
 // Only the active tab is rendered, so sections that load their own data
 // (faults, technical health, lifecycle, change log) load when opened. The tab
 // is kept in the URL (?tab=).
@@ -44,6 +45,7 @@ import { InstalledPartsSection } from './sections/InstalledPartsSection';
 import type { DevicePartEvent } from '../../lib/deviceParts';
 import { LinkedContractSection } from './sections/LinkedContractSection';
 import { FinancialSection } from './sections/FinancialSection';
+import { DeviceTaskActions } from './sections/DeviceTaskActions';
 import { TasksSection } from './sections/TasksSection';
 import { ProblemsHistorySection } from './sections/ProblemsHistorySection';
 import { TechnicalHealthSection } from './sections/TechnicalHealthSection';
@@ -119,6 +121,7 @@ export default function DeviceProfilePage() {
   const [tasks, setTasks] = useState<any[]>([]);
   // Why the tasks are missing; null when the list is the real one.
   const [tasksError, setTasksError] = useState<string | null>(null);
+  const [tasksReady, setTasksReady] = useState(false);
   const user = useAuthStore(s => s.user);
   const grants = useAuthStore(s => s.grants);
   const branchId = useBranchContextStore(s => s.branchId);
@@ -141,6 +144,7 @@ export default function DeviceProfilePage() {
         ? 'اختر فرعاً من مبدّل الفروع لعرض مهام الجهاز.'
         : err?.message || 'تعذّر تحميل مهام الجهاز.');
     }
+    setTasksReady(true);
   }, [deviceId, mustPickBranch]);
 
   const fetchAll = useCallback(async () => {
@@ -278,6 +282,8 @@ export default function DeviceProfilePage() {
       {/* Operational strip: journey + indicators */}
       <DeviceOverviewStrip device={device} overview={overview} />
 
+      {tasksReady && <DeviceTaskActions device={device} tasks={tasks} loadError={tasksError} onCreated={refresh} />}
+
       {missing.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -303,9 +309,8 @@ export default function DeviceProfilePage() {
           {device.customerId && <ContextClientCard path={`/installed-devices/${device.id}`} />}
           <OperationalStatusSection
             device={device}
-            tasks={tasks}
             canManageDeliverySuspension={canManageDeliverySuspension}
-            onTaskCreated={refresh}
+            onChanged={refresh}
           />
           <LinkedContractSection contract={contract} apiBase={API_BASE} />
         </>
@@ -313,7 +318,7 @@ export default function DeviceProfilePage() {
 
       {activeTab === 'service' && (
         <>
-          <TasksSection tasks={tasks} loadError={tasksError} deviceId={deviceId} contractId={device.contractId} device={device} onTaskCreated={refresh} />
+          <TasksSection tasks={tasks} loadError={tasksError} deviceId={deviceId} contractId={device.contractId} />
           <ProblemsHistorySection deviceId={deviceId} />
           <TechnicalHealthSection deviceId={deviceId} />
           <InstalledPartsSection deviceParts={parts} />

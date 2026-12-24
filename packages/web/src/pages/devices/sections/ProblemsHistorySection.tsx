@@ -7,6 +7,11 @@ import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, Loader2, Wrench } from '../../../components/ui/icons';
 import { api } from '../../../lib/api';
 import SmartTable, { type ColumnDef } from '../../../components/SmartTable';
+import { ShowAllButton } from '../../../components/ui/ShowAllButton';
+import { previewRows } from '../../../lib/previewRows';
+
+// Faults still waiting for a repair.
+const isOpenFault = (row: any) => ['reported', 'confirmed', 'deferred'].includes(row.status);
 
 const STATUS_META: Record<string, { label: string; cls: string }> = {
   reported: { label: 'مُبلَّغ', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
@@ -30,6 +35,7 @@ function formatDate(d?: string | null) {
 export function ProblemsHistorySection({ deviceId }: { deviceId: number }) {
   const navigate = useNavigate();
   const [rows, setRows] = useState<any[]>([]);
+  const [showAll, setShowAll] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -103,9 +109,11 @@ export function ProblemsHistorySection({ deviceId }: { deviceId: number }) {
       ) : (
         <SmartTable<any>
           title="سجل أعطال الجهاز"
-          subtitle={`${rows.length} عطل`}
+          subtitle={rows.length > 0 ? `غير المحلولة ${rows.filter(isOpenFault).length} من أصل ${rows.length}` : undefined}
           icon={Wrench}
-          data={rows}
+          headerActions={<ShowAllButton total={rows.length} showAll={showAll} onToggle={() => setShowAll(v => !v)} />}
+          data={previewRows(rows, isOpenFault, showAll)}
+          exportRows={async () => previewRows(rows, isOpenFault, true)}
           columns={columns}
           getId={p => p.id}
           hideFilterBar

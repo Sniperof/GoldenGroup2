@@ -698,7 +698,7 @@ const CATEGORIES: CategoryMeta[] = [
     description: 'الأسباب المعتمدة عند إنشاء مهمة تركيب جهاز. تحفظ في سبب الإنشاء ولا تستخدم كقائمة لعدم اكتمال أو رفض التركيب.',
     impact: 'medium',
     usedIn: [
-      { label: 'مودال إنشاء مهمة تركيب الجهاز', route: 'الأجهزة > الحالة الحالية > جدولة مهمة تركيب', icon: <Wrench className="w-3 h-3" /> },
+      { label: 'مودال إنشاء مهمة تركيب الجهاز', route: 'الأجهزة > صفحة الجهاز > إضافة مهمة > تركيب', icon: <Wrench className="w-3 h-3" /> },
     ],
   },
   {
@@ -751,7 +751,7 @@ const CATEGORIES: CategoryMeta[] = [
     description: 'الأسباب المعتمدة عند إنشاء مهمة سحب الجهاز. تحفظ في سبب الإنشاء ولا تستخدم كقائمة رفض أو إعادة جدولة.',
     impact: 'medium',
     usedIn: [
-      { label: 'إنشاء مهمة سحب الجهاز', route: 'الأجهزة > المهام > سحب', icon: <Package className="w-3 h-3" /> },
+      { label: 'إنشاء مهمة سحب الجهاز', route: 'الأجهزة > صفحة الجهاز > إضافة مهمة > سحب', icon: <Package className="w-3 h-3" /> },
     ],
   },
   {
@@ -760,7 +760,7 @@ const CATEGORIES: CategoryMeta[] = [
     description: 'الأسباب المعتمدة عند إنشاء مهمة إرجاع الجهاز بعد الصيانة. تحفظ في سبب الإنشاء ولا تختلط مع أسباب نتيجة الإرجاع.',
     impact: 'medium',
     usedIn: [
-      { label: 'إنشاء مهمة إرجاع الجهاز', route: 'الأجهزة > المهام > إرجاع', icon: <Truck className="w-3 h-3" /> },
+      { label: 'إنشاء مهمة إرجاع الجهاز', route: 'الأجهزة > صفحة الجهاز > إضافة مهمة > إرجاع', icon: <Truck className="w-3 h-3" /> },
     ],
   },
   {
@@ -769,7 +769,7 @@ const CATEGORIES: CategoryMeta[] = [
     description: 'الأسباب المعتمدة عند إنشاء مهمة تشييك الجهاز. تحفظ في سبب الإنشاء ولا تختلط مع رفض أو إعادة جدولة التشييك.',
     impact: 'medium',
     usedIn: [
-      { label: 'إنشاء مهمة تشييك الجهاز', route: 'الأجهزة > المهام > تشييك', icon: <Gauge className="w-3 h-3" /> },
+      { label: 'إنشاء مهمة تشييك الجهاز', route: 'الأجهزة > صفحة الجهاز > إضافة مهمة > تشييك', icon: <Gauge className="w-3 h-3" /> },
     ],
   },
   {
@@ -778,7 +778,7 @@ const CATEGORIES: CategoryMeta[] = [
     description: 'الأسباب المعتمدة عند إنشاء مهمة فك الجهاز. تحفظ في سبب الإنشاء ولا تستخدم كقائمة فشل أو إعادة جدولة الفك.',
     impact: 'medium',
     usedIn: [
-      { label: 'إنشاء مهمة فك الجهاز', route: 'الأجهزة > الحالة التشغيلية > فك', icon: <Package className="w-3 h-3" /> },
+      { label: 'إنشاء مهمة فك الجهاز', route: 'الأجهزة > صفحة الجهاز > إضافة مهمة > فك', icon: <Package className="w-3 h-3" /> },
     ],
   },
   {
@@ -787,7 +787,7 @@ const CATEGORIES: CategoryMeta[] = [
     description: 'الأسباب المعتمدة عند إنشاء مهمة نقل الجهاز. تحفظ في سبب الإنشاء ولا تختلط مع رفض أو إعادة جدولة النقل.',
     impact: 'medium',
     usedIn: [
-      { label: 'إنشاء مهمة نقل الجهاز', route: 'الأجهزة > المهام > نقل', icon: <Truck className="w-3 h-3" /> },
+      { label: 'إنشاء مهمة نقل الجهاز', route: 'الأجهزة > صفحة الجهاز > إضافة مهمة > نقل', icon: <Truck className="w-3 h-3" /> },
     ],
   },
   {
@@ -886,7 +886,7 @@ const CATEGORIES: CategoryMeta[] = [
     description: 'الأسباب التشغيلية المعتمدة عند إنشاء مهمة تسليم جهاز. تحفظ في سبب الإنشاء ولا تستخدم كقائمة لإعادة الجدولة أو فشل التسليم.',
     impact: 'medium',
     usedIn: [
-      { label: 'إنشاء مهمة تسليم الجهاز من حالة الجهاز', route: 'الأجهزة > الحالة الحالية > جدولة مهمة تسليم', icon: <Truck className="w-3 h-3" /> },
+      { label: 'إنشاء مهمة تسليم الجهاز من حالة الجهاز', route: 'الأجهزة > صفحة الجهاز > إضافة مهمة > تسليم', icon: <Truck className="w-3 h-3" /> },
     ],
   },
   {
