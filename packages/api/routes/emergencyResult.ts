@@ -9,7 +9,7 @@ import {mountableCustomerParts} from '../services/customerPartsStock.js';
 import { findUnavailableSparePartsForNewCommercialUse } from '../services/catalogActiveStateService.js';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
-import { evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
+import { countOpenFaults, evaluateMembraneEfficiency, membraneEfficiencyIssueMessage } from '@golden-crm/shared';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getOrBuildAuthContext, requirePermission } from '../middleware/permission.js';
@@ -1170,6 +1170,14 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
         throw new ResultValidationError('سبب القرار غير صالح');
       }
     }
+    // A task is not done while one of its faults is open; the fault changes of this attempt are already applied.
+    if (finalDecision === 'resolved' || finalDecision === 'performed') {
+      const openFaults = countOpenFaults((await computeDerivedOutcome(taskId, db)).counts);
+      if (openFaults > 0) {
+        const [done, instead] = finalDecision === 'resolved' ? ['تمت المعالجة', 'تحتاج متابعة'] : ['نُفذت', 'نُفذت جزئياً'];
+        throw new ResultValidationError(`لا يمكن اعتماد «${done}» لأن عدد الأعطال غير المحلولة على المهمة: ${openFaults}. اختر «${instead}» وحدد موعد المتابعة.`);
+      }
+    }
 
 
     // A periodic visit under an active service agreement charges no visit fees —
@@ -1320,6 +1328,9 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
       let nextPeriodicTask: unknown = null;
       let supersededPeriodicTask: unknown = null;
       if (meta.taskType === 'emergency_maintenance' && coveredPeriodicTaskId) {
+        if (countOpenFaults((await computeDerivedOutcome(Number(coveredPeriodicTaskId), db)).counts) > 0) {
+          throw new ResultValidationError('لا يمكن اعتبار الدورية منجزة ضمن هذه الطارئة، لأن عليها أعطالاً غير محلولة.');
+        }
         supersededPeriodicTask = await supersedePeriodicWithinEmergency(db, {
           emergencyTaskId: taskId,
           periodicTaskId: Number(coveredPeriodicTaskId),

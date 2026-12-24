@@ -400,7 +400,7 @@ export default function EmergencyProblemsSection({
                       {/* Action buttons */}
                       {!readOnly && !isResolved && (
                         <div className="flex flex-col gap-1 items-stretch shrink-0">
-                          {(p.status === 'reported' || p.status === 'confirmed' || p.status === 'deferred') && (
+                          {['reported', 'confirmed', 'deferred', 'unresolvable_field'].includes(p.status) && (
                             <Button size="sm" icon={CheckCircle2} disabled={busy} onClick={() => startResolve(p.id)} className="bg-emerald-600 hover:bg-emerald-700">
                               تسجيل الإصلاح
                             </Button>
@@ -583,7 +583,7 @@ function ProblemsTable(props: ProblemsTableProps) {
                   <td className="px-3 py-2 border-b border-slate-100 text-center">
                     {!readOnly && !isResolved && (
                       <div className="flex gap-1 justify-center flex-wrap">
-                        {(p.status === 'reported' || p.status === 'confirmed' || p.status === 'deferred') && (
+                        {['reported', 'confirmed', 'deferred', 'unresolvable_field'].includes(p.status) && (
                           <Button size="sm" onClick={() => startResolve(p.id)} disabled={busy} className="bg-emerald-600 hover:bg-emerald-700 px-2 text-xs h-7">
                             تسجيل الإصلاح
                           </Button>

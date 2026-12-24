@@ -812,20 +812,40 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
         assert.equal((await post({...draft,costs:{finalDecision}},7)).status,400);
         await q("INSERT INTO service_agreements(id,installed_device_id,status,customer_id,branch_id) VALUES(3,7,'active',4,1)");
       }
+      if(!index) await q(`INSERT INTO service_request_problems(id,open_task_id,installed_device_id,problem_type_id,status,no_resolve_reason)
+        VALUES(900,11,7,45,'deferred',null),(901,10,5,45,'unresolvable_field','needs_lab')`);
       // Neither task has a service request: the emergency's faults are kept on the task itself.
       const actions=index?draft.actions:{...draft.actions,
         newProblems:[{temporaryId:-1,installedDeviceId:5,problemTypeId:45,details:'Direct fault'},{temporaryId:-2,installedDeviceId:5,problemTypeId:45}],
-        problemsStatusUpdates:[{problemId:-1,status:'resolved',repairedByEmployeeId:11},{problemId:-2,status:'deferred',reason:'awaiting_parts'}]};
+        problemsStatusUpdates:[{problemId:-1,status:'resolved',repairedByEmployeeId:11},{problemId:-2,status:'deferred',reason:'awaiting_parts'},
+          {problemId:901,status:'resolved',repairedByEmployeeId:11}]};
       if(!index){
         const wrongDevice={...actions,newProblems:[{installedDeviceId:7,problemTypeId:45}],problemsStatusUpdates:[]};
         assert.equal((await post({...draft,actions:wrongDevice,costs:{finalDecision,closingEmployeeId:80}},6)).status,400);
+        // The deferred fault keeps the task from being done; nothing of the attempt is kept.
+        const refused=await post({...draft,actions,costs:{finalDecision,closingEmployeeId:80}},6);
+        assert.equal(refused.status,400);
+        assert.match(refused.body.error,/الأعطال غير المحلولة/);
+        assert.equal((await q('SELECT 1 FROM service_request_problems WHERE id<900')).rowCount,0);
+        const covering=await post({...draft,actions:{...draft.actions,problemsStatusUpdates:[{problemId:901,status:'resolved',repairedByEmployeeId:11}]},
+          costs:{finalDecision,closingEmployeeId:80,coveredPeriodicTaskId:11}},6);
+        assert.equal(covering.status,400);
+        assert.match(covering.body.error,/الدورية منجزة/);
+      } else {
+        const refused=await post({...draft,costs:{finalDecision,closingEmployeeId:81}},7);
+        assert.equal(refused.status,400);
+        assert.match(refused.body.error,/نُفذت جزئياً/);
+        await q("UPDATE service_request_problems SET status='cancelled' WHERE id=900");
       }
-      const response=await post({...draft,actions,costs:{finalDecision,closingEmployeeId:index?81:80}},index+6);
+      // Closing with a fault left needs the customer's final refusal.
+      const costs=index?{finalDecision,closingEmployeeId:81}
+        :{finalDecision:'needs_followup',refuseRemainder:true,closingNotes:'declined the rest',closingEmployeeId:80};
+      const response=await post({...draft,actions,costs},index+6);
       if(!index){
-        const faults=(await q("SELECT open_task_id,service_request_id,status,resolution_visit_task_id,no_resolve_reason FROM service_request_problems ORDER BY id")).rows;
+        const faults=(await q("SELECT open_task_id,service_request_id,status,resolution_visit_task_id,no_resolve_reason FROM service_request_problems WHERE open_task_id=10 ORDER BY id")).rows;
         assert.deepEqual(faults.map(f=>[f.open_task_id,f.service_request_id,f.status,f.resolution_visit_task_id,f.no_resolve_reason]),
-          [[10,null,'resolved',106,null],[10,null,'deferred',null,'awaiting_parts']],JSON.stringify(response));
-        assert.equal((await q("SELECT 1 FROM task_activity_log WHERE task_id=10 AND event_type='note_added' AND reason LIKE '%العطل #%'")).rowCount,4);
+          [[10,null,'resolved',106,null],[10,null,'deferred',null,'awaiting_parts'],[10,null,'resolved',106,null]],JSON.stringify(response));
+        assert.equal((await q("SELECT 1 FROM task_activity_log WHERE task_id=10 AND event_type='note_added' AND reason LIKE '%العطل #%'")).rowCount,5);
       }
       assert.equal(response.status,200,JSON.stringify(response));
     }

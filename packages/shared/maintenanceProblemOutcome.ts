@@ -32,6 +32,13 @@ export function classifyMaintenanceOutcome(counts: Record<string, number>, total
   return 'mixed';
 }
 
+const CLOSED_FAULT_STATUSES = ['resolved', 'resolved_at_intake', 'cancelled'];
+
+/** Faults still waiting for work. While any remains, a maintenance may not be approved as done. */
+export function countOpenFaults(counts: Record<string, number>): number {
+  return Object.entries(counts).reduce((sum, [status, n]) => sum + (CLOSED_FAULT_STATUSES.includes(status) ? 0 : n), 0);
+}
+
 export function summarizeMaintenanceProblems(problems: readonly { status: string }[]): OutcomeBreakdown {
   const counts: Record<string, number> = {};
   for (const problem of problems) counts[problem.status] = (counts[problem.status] ?? 0) + 1;

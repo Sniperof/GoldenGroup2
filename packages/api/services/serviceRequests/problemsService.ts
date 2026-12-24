@@ -341,7 +341,7 @@ const STATUS_TRANSITIONS: Record<ProblemStatus, ProblemStatus[]> = {
   resolved_at_intake: [], // terminal at intake
   resolved: [], // EM-PROB-02 — override-only
   deferred: ['confirmed', 'resolved', 'unresolvable_field', 'cancelled'],
-  unresolvable_field: ['cancelled'],
+  unresolvable_field: ['resolved', 'cancelled'], // repaired later, e.g. in the workshop
   cancelled: [],
 };
 

@@ -1,4 +1,4 @@
-import { labelOf } from '@golden-crm/shared';
+import { countOpenFaults, labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle, ArrowRight, CheckCircle2, Loader2, Plus, Save,
@@ -199,6 +199,10 @@ export default function CostsForm({
     || finalDecision === 'not_performed';
   const requiresDecisionReason = finalDecision === 'partially_performed'
     || finalDecision === 'not_performed';
+
+  // The server refuses "done" while a fault is open; say so before the choice is made.
+  const openFaults = readOnly ? 0 : countOpenFaults(derivedOutcome?.counts ?? {});
+  const doneBlocked = (value: DecisionValue) => openFaults > 0 && (value === 'resolved' || value === 'performed');
 
   const activeDecision  = decisionOptions.find(d => d.value === finalDecision);
   const decisionReasons = useSystemListItems(activeDecision?.reasonKey ?? '');
@@ -416,9 +420,9 @@ export default function CostsForm({
             <SectionLabel>القرار النهائي <span className="text-red-500 normal-case">*</span></SectionLabel>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {decisionOptions.map(d => (
-                <button key={d.value} type="button" disabled={readOnly}
+                <button key={d.value} type="button" disabled={readOnly || doneBlocked(d.value)}
                   onClick={() => { setFinalDecision(d.value); setDecisionReasonId(''); }}
-                  className={`flex flex-col items-center gap-1.5 px-3 py-3 rounded-xl border-2 text-xs font-bold transition-all ${
+                  className={`flex flex-col items-center gap-1.5 px-3 py-3 rounded-xl border-2 text-xs font-bold transition-all ${doneBlocked(d.value) ? 'opacity-50 cursor-not-allowed ' : ''}${
                     finalDecision === d.value ? `${d.cls} text-white` : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
                   }`}>
                   {finalDecision === d.value && <CheckCircle2 className="h-4 w-4" />}
@@ -427,6 +431,12 @@ export default function CostsForm({
                 </button>
               ))}
             </div>
+            {openFaults > 0 && (
+              <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+                عدد الأعطال غير المحلولة: {openFaults}، لذلك لا يمكن اختيار «{isPeriodic ? 'نُفذت' : 'تمت المعالجة'}».
+                اختر «{isPeriodic ? 'نُفذت جزئياً' : 'تحتاج متابعة'}» وحدد موعد المتابعة، أو سجّل أن الزبون رفض المتبقي نهائياً.
+              </p>
+            )}
           </div>
         )}
 
