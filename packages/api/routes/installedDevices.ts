@@ -16,9 +16,7 @@ import { assertGeoUnitInScope, listAllGeoUnits, resolveGeoScopeForBranch } from 
 import { assertDeviceModelInScope } from '../services/deviceScopeService.js';
 import { createManualPeriodicMaintenanceTask } from '../services/periodicMaintenanceTasks.js';
 import { loadPeriodicCommitmentLabels } from '../services/periodicCommitmentLabels.js';
-import { syncServiceAgreementMovements } from '../services/financialMovements.js';
-import { issueActivationPaymentReceipts } from '../services/resultReceipts.js';
-import { insertServiceAgreementPayment, normalizeServiceAgreementPayment } from '../services/serviceAgreementPayments.js';
+import { agreementRefusal, createServiceAgreement, parseAgreementTerms, parseSigningPayments, type FirstPeriodic } from '../services/serviceAgreementLifecycle.js';
 import {
   assertDeviceSerialAvailable,
   deviceSerialConflictPayload,
@@ -403,29 +401,9 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     const key = req.body.submissionKey == null ? null : String(req.body.submissionKey).trim().toLowerCase();
     if (key === '' || (requestId && !key)) return res.status(400).json({ error: 'معرّف الحفظ مطلوب' });
     checkRegistrationScope(authContext, registrationBranch, branchId, wantsServiceAgreement);
-    const start = serviceAgreement?.startDate ?? serviceAgreement?.start_date;
-    const end = serviceAgreement?.endDate ?? serviceAgreement?.end_date;
-    if (wantsServiceAgreement && start && end && start > end) {
-      return res.status(400).json({ error: 'تاريخ انتهاء الاتفاق يسبق بدايته' });
-    }
-    const agreementDate = wantsServiceAgreement
-      ? String(serviceAgreement.agreementDate ?? serviceAgreement.agreement_date ?? '').trim() || new Date().toISOString().slice(0, 10)
-      : null;
-    const visitsCountRaw = wantsServiceAgreement ? (serviceAgreement.visitsCount ?? serviceAgreement.visits_count) : null;
-    const visitsCount = visitsCountRaw == null || visitsCountRaw === '' ? null : Number(visitsCountRaw);
-    const feeRaw = wantsServiceAgreement ? (serviceAgreement.feeSyp ?? serviceAgreement.fee_syp) : null;
-    const feeSyp = feeRaw == null || feeRaw === '' ? 0 : Number(feeRaw);
-    if (wantsServiceAgreement && visitsCount != null && (!Number.isFinite(visitsCount) || visitsCount <= 0)) {
-      return res.status(400).json({ error: 'عدد زيارات اتفاق الخدمة غير صالح' });
-    }
-    if (wantsServiceAgreement && (!Number.isFinite(feeSyp) || feeSyp < 0)) {
-      return res.status(400).json({ error: 'بدل اتفاق الخدمة غير صالح' });
-    }
-    // Reject a bad payment-at-signing before any row is written.
-    for (const p of wantsServiceAgreement && Array.isArray(serviceAgreement.payments) ? serviceAgreement.payments : []) {
-      const n = normalizeServiceAgreementPayment(p);
-      if ('error' in n) return res.status(400).json({ error: n.error });
-    }
+    // Reject bad terms or a bad payment-at-signing before any row is written.
+    const agreementTerms = wantsServiceAgreement ? parseAgreementTerms(serviceAgreement) : null;
+    const signingPayments = agreementTerms ? parseSigningPayments(serviceAgreement.payments, agreementTerms.feeSyp) : [];
 
     const deviceCheck = await assertDeviceModelInScope(authContext, deviceModelId, branchId);
     if (!deviceCheck.allowed) {
@@ -536,50 +514,18 @@ router.post('/external', requirePermission('installed_devices.create_external'),
         ],
       );
 
-      if (wantsServiceAgreement) {
-        const { rows: agreementRows } = await db.query(
-          `INSERT INTO service_agreements (
-             agreement_number, customer_id, customer_name, branch_id, installed_device_id, agreement_date,
-             external_device_model_name, external_device_serial, external_device_notes,
-             maintenance_plan, visits_count, fee_syp,
-             status, start_date, end_date,
-             created_by, notes, activated_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,NOW())
-           RETURNING id`,
-          [
-            serviceAgreement.agreementNumber ?? serviceAgreement.agreement_number ?? null,
-            customerId,
-            clientRows[0].name,
-            branchId,
-            deviceId,
-            agreementDate,
-            deviceModelName,
-            serialNumber,
-            externalDeviceNotes,
-            serviceAgreement.maintenancePlan ?? serviceAgreement.maintenance_plan ?? null,
-            visitsCount,
-            feeSyp,
-            serviceAgreement.startDate ?? serviceAgreement.start_date ?? null,
-            serviceAgreement.endDate ?? serviceAgreement.end_date ?? null,
-            authContext.userId ?? null,
-            serviceAgreement.notes ?? null,
-          ],
-        );
-        // Payments taken at signing, then fee charge + payments → unified ledger (migr 485).
-        for (const p of Array.isArray(serviceAgreement.payments) ? serviceAgreement.payments : []) {
-          const n = normalizeServiceAgreementPayment(p);
-          if ('error' in n) throw Object.assign(new Error(n.error), { statusCode: 400 });
-          if (n.values.amountSyp > 0) {
-            await insertServiceAgreementPayment(db, Number(agreementRows[0].id), n.values, authContext.userId ?? null);
-          }
-        }
-        await syncServiceAgreementMovements(db, Number(agreementRows[0].id), authContext.userId ?? null);
-        await issueActivationPaymentReceipts(db, 'service_agreement_payment', Number(agreementRows[0].id));
+      let firstPeriodic: FirstPeriodic | null = null;
+      if (agreementTerms) {
+        ({ firstPeriodic } = await createServiceAgreement(db, {
+          customerId, customerName: clientRows[0].name, branchId, deviceId, status: 'active',
+          terms: agreementTerms, payments: signingPayments, actorId: authContext.userId ?? null,
+          deviceModelName, deviceSerial: serialNumber, deviceNotes: externalDeviceNotes,
+        }));
       }
 
       await finishRegistration(db, authContext, deviceId, requestId, key, attempt.hash);
       await db.query('COMMIT');
-      res.status(201).json({ ok: true, id: deviceId });
+      res.status(201).json({ ok: true, id: deviceId, firstPeriodic });
     } catch (err) {
       try {
         await db.query('ROLLBACK');
@@ -592,6 +538,8 @@ router.post('/external', requirePermission('installed_devices.create_external'),
     }
   } catch (err) {
     if (err instanceof RegistrationError) return res.status(err.status).json({ error: err.message, code: err.code });
+    const refusal = agreementRefusal(err);
+    if (refusal) return res.status(refusal.status).json(refusal.body);
     const conflict = deviceSerialConflictPayload(err);
     if (conflict) return res.status(409).json(conflict);
     next(err);
