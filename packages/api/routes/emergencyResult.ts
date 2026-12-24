@@ -690,10 +690,10 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
 
     // Phase 6b — expose problems + source path so the wizard can dispatch V1/V2.
     const problemServiceRequestId = meta.problemServiceRequestId ?? meta.sourceServiceRequestId ?? null;
-    const isNewPath = problemServiceRequestId != null;
     let problems: any[] = [];
     let derivedOutcome: { outcome: string; counts: Record<string, number>; total: number } | null = null;
-    if (isNewPath) {
+    // A task without a request keeps its faults on itself (migration 538).
+    {
       const problemsRes = await pool.query(
         `SELECT id,
                 service_request_id AS "serviceRequestId",
@@ -720,7 +720,7 @@ router.get('/:taskId', requirePermission(...MAINTENANCE_RESULT_READ_KEYS), requi
       );
       // pg returns BIGSERIAL ids as strings; the wizard and approval require numeric ids.
       problems = problemsRes.rows.map(problem => ({ ...problem, id: Number(problem.id) }));
-      derivedOutcome = await computeDerivedOutcome(taskId);
+      if (problemServiceRequestId != null || problems.length > 0) derivedOutcome = await computeDerivedOutcome(taskId);
     }
 
     // DEF-048: «الفني الذي أصلح» comes from the visit's own field crew, not the
@@ -857,7 +857,7 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     }
     await db.query("SELECT set_config('app.visit_task_id',$1,true),set_config('app.change_context',$2,true)",[String(visitTaskId),context.visitStatus==='completed'?'result_redo':'visit_result']);
     const meta=await getTaskMeta(taskId,db);
-    const isNewPath = (meta?.problemServiceRequestId ?? meta?.sourceServiceRequestId) != null;
+    const problemRequestId = meta?.problemServiceRequestId ?? meta?.sourceServiceRequestId ?? null;
     if(!meta) throw new ResultValidationError('المهمة غير موجودة');
     const selectedCloser = draft?.costs?.closingEmployeeId;
     if (!Number.isInteger(selectedCloser) || selectedCloser <= 0 || selectedCloser > 2147483647) {
@@ -917,13 +917,12 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     /** Updates to existing problems on this open_task.
      *  Each entry: { problemId, status, reason?, repairedByEmployeeId?,
      *                resolutionRecordedByUserId?, resolutionNotes?,
-     *                resolutionVisitTaskId? }
-     *  Ignored when source_service_request_id IS NULL (legacy path). */
+     *                resolutionVisitTaskId? } */
     problemsStatusUpdates,
     /** Field-discovery problems added during the visit (٠.١٩.ط).
      *  Each entry: { installedDeviceId, problemTypeId, details?,
      *                creatorRoleSnapshot? }
-     *  Ignored when source_service_request_id IS NULL. */
+     *  They join the task's request, or the task itself when it has none. */
     newProblems,
   } = draft.actions ?? {};
 
@@ -948,15 +947,12 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
       await db.query('UPDATE open_tasks SET em_action_id = $1 WHERE id = $2', [actionId, taskId]);
     }
 
-    // ── Phase 6 new-path block: service_request_problems writes ─────────────
+    // ── Faults: service_request_problems writes ─────────────
     const newProblemsCreated: Array<{ id: number; status: string }> = [];
     const problemsUpdated: Array<{ id: number; from: string; to: string }> = [];
 
     const temporaryProblemIds = new Map<number, number>();
-    if (!isNewPath && (newProblems?.length || problemsStatusUpdates?.length)) {
-      throw new ResultValidationError('لا توجد لائحة أعطال مرتبطة بهذه المهمة');
-    }
-    if (isNewPath) {
+    {
       // 1. Add field-discovery problems first so their IDs can be referenced
       //    by later status updates if the frontend bundles them.
       if (Array.isArray(newProblems) && newProblems.length > 0) {
@@ -971,7 +967,8 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
           }
           const result = await addProblem(
             {
-              serviceRequestId: meta.problemServiceRequestId ?? meta.sourceServiceRequestId,
+              serviceRequestId: problemRequestId,
+              openTaskId: taskId,
               installedDeviceId: Number(np.installedDeviceId),
               problemTypeId: Number(np.problemTypeId),
               details: np.details ?? null,
@@ -988,13 +985,6 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
           }
           if (temporaryId != null) temporaryProblemIds.set(temporaryId, Number(result.data.id));
           newProblemsCreated.push({ id: result.data.id, status: result.data.status });
-          // Stamp the new problem onto this open_task so it shows up in queries.
-          await db.query(
-            `UPDATE service_request_problems
-                SET open_task_id = $2, updated_at = NOW()
-              WHERE id = $1`,
-            [result.data.id, taskId],
-          );
         }
       }
 
@@ -1450,9 +1440,14 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
     const charge=installments.length?totalSyp:total;
     if(charge) await recordMaintenanceMovement(db,{...move,kind:'charge',attemptSyp:charge});
     const followUpTaskId=null;
+      // A task without a request and without faults is judged by the decision alone.
+      const faultsAllowRestore = async () => {
+        const faults = await computeDerivedOutcome(taskId, db);
+        return faults.outcome === 'fully_resolved' || (problemRequestId == null && faults.total === 0);
+      };
       if (draft.costs.operationRestored === true && finalDecision === 'resolved' && !directWorkshopRetrievalResult
           && visitTaskId && recordedBy && meta.installedDeviceId && meta.taskType === 'emergency_maintenance'
-          && (!isNewPath || (await computeDerivedOutcome(taskId, db))?.outcome === 'fully_resolved')) {
+          && await faultsAllowRestore()) {
         await confirmRestoredOperation(db, taskId, visitTaskId, meta.installedDeviceId, recordedBy);
       }
 

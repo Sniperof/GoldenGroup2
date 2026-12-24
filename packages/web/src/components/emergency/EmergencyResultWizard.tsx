@@ -186,11 +186,9 @@ export default function EmergencyResultWizard({ taskId, visitId = null, visitTas
       )}
       {activePhase === 'actions' && (
         <>
-          {/* Phase 6c.1 — Problems list visible only for new-path tasks */}
-          {problemServiceRequestId && (
+          {/* Every maintenance task has a faults list; an old approved result without faults shows none. */}
+          {result && (!readOnly || problemServiceRequestId || result.problems?.length > 0) && (
             <EmergencyProblemsSection
-              taskId={taskId}
-              serviceRequestId={problemServiceRequestId}
               installedDeviceId={result.taskMeta.installedDeviceId ?? null}
               fieldCrew={result.fieldCrew ?? null}
               problems={result.problems ?? []}

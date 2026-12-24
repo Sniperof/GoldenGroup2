@@ -47,11 +47,39 @@ const ADD_PHASES = [
 export type AddedDuringPhase = (typeof ADD_PHASES)[number];
 
 // ============================================================
+// History of a fault: the request's audit log, or the task's activity log when
+// the fault belongs to a maintenance task directly (migration 538).
+// ============================================================
+
+const STATUS_LABELS: Record<ProblemStatus, string> = {
+  reported: 'مُبلَّغ',
+  confirmed: 'مؤكَّد',
+  resolved_at_intake: 'محلول في الاستلام',
+  resolved: 'محلول',
+  deferred: 'مؤجَّل',
+  unresolvable_field: 'غير قابل للحلّ ميدانياً',
+  cancelled: 'مُلغى',
+};
+
+async function logOnTask(
+  db: PoolClient,
+  input: { openTaskId: number; actorUserId: number; text: string },
+): Promise<void> {
+  await db.query(
+    `INSERT INTO task_activity_log (task_id, event_type, performed_by, reason)
+     VALUES ($1, 'note_added', $2, $3)`,
+    [input.openTaskId, input.actorUserId, input.text],
+  );
+}
+
+// ============================================================
 // addProblem
 // ============================================================
 
 export interface AddProblemInput {
-  serviceRequestId: number;
+  /** Null only for a maintenance task created without a request; openTaskId is then required. */
+  serviceRequestId: number | null;
+  openTaskId?: number | null;
   installedDeviceId: number;
   problemTypeId: number;
   details?: string | null;
@@ -74,12 +102,11 @@ export async function addProblem(
 ): Promise<ServiceResult<AddedProblem>> {
   const tx = await acquireTx(db);
   try {
-    // EM-PROB-05: device must belong to the request's beneficiary (if linked).
-    const ownershipCheck = await assertDeviceOwnership(
-      tx.client,
-      input.serviceRequestId,
-      input.installedDeviceId,
-    );
+    // EM-PROB-05: device must belong to the request's beneficiary (if linked),
+    // or be the device of the task the fault is recorded on.
+    const ownershipCheck = input.serviceRequestId != null
+      ? await assertDeviceOwnership(tx.client, input.serviceRequestId, input.installedDeviceId)
+      : await assertTaskDevice(tx.client, input.openTaskId ?? null, input.installedDeviceId);
     if (ownershipCheck.ok !== true) {
       await rollbackTx(tx);
       return ownershipCheck as ServiceResult<AddedProblem>;
@@ -95,12 +122,12 @@ export async function addProblem(
          service_request_id, installed_device_id, problem_type_id,
          details, status,
          created_by_user_id, added_during_phase, creator_role_snapshot,
-         resolved_at, resolution_recorded_by_user_id
+         resolved_at, resolution_recorded_by_user_id, open_task_id
        ) VALUES (
          $1::int, $2::int, $3::int,
          $4::text, $5::text,
          $6::int, $7::text, $8::text,
-         $9::timestamptz, $10::int
+         $9::timestamptz, $10::int, $11::int
        )
        RETURNING id`,
       [
@@ -114,24 +141,35 @@ export async function addProblem(
         input.creatorRoleSnapshot,
         resolvedAtIntake ? new Date() : null,
         resolvedAtIntake ? input.createdByUserId : null,
+        input.openTaskId ?? null,
       ],
     );
     const problemId = rows[0].id;
 
-    await appendAudit(tx.client, {
-      serviceRequestId: input.serviceRequestId,
-      eventType: 'problem_added',
-      actorUserId: input.createdByUserId,
-      actorRole: input.actorRole,
-      payload: {
-        problem_id: problemId,
-        problem_type_id: input.problemTypeId,
-        added_during_phase: input.addedDuringPhase,
-        creator_role_snapshot: input.creatorRoleSnapshot,
-        installed_device_id: input.installedDeviceId,
-        initial_status: initialStatus,
-      },
-    });
+    if (input.serviceRequestId != null) {
+      await appendAudit(tx.client, {
+        serviceRequestId: input.serviceRequestId,
+        eventType: 'problem_added',
+        actorUserId: input.createdByUserId,
+        actorRole: input.actorRole,
+        payload: {
+          problem_id: problemId,
+          problem_type_id: input.problemTypeId,
+          added_during_phase: input.addedDuringPhase,
+          creator_role_snapshot: input.creatorRoleSnapshot,
+          installed_device_id: input.installedDeviceId,
+          initial_status: initialStatus,
+        },
+      });
+    } else {
+      const { rows: [type] } = await tx.client.query<{ value: string }>(
+        'SELECT value FROM system_lists WHERE id = $1', [input.problemTypeId]);
+      await logOnTask(tx.client, {
+        openTaskId: Number(input.openTaskId),
+        actorUserId: input.createdByUserId,
+        text: `إضافة العطل #${problemId}: ${type?.value ?? 'نوع غير محدد'}${input.details ? ` (${input.details})` : ''}`,
+      });
+    }
 
     await commitTx(tx);
     return { ok: true, data: { id: problemId, status: initialStatus } };
@@ -177,6 +215,27 @@ async function assertDeviceOwnership(
       code: 'device_not_owned_by_beneficiary',
       message: 'EM-PROB-05: installed_device must belong to the beneficiary',
     };
+  }
+  return { ok: true, data: undefined };
+}
+
+/** A fault without a request sits on a maintenance task and on that task's own device. */
+async function assertTaskDevice(
+  db: PoolClient,
+  openTaskId: number | null,
+  installedDeviceId: number,
+): Promise<ServiceResult<void>> {
+  if (openTaskId == null) return { ok: false, code: 'problem_parent_required' };
+  const { rows: [task] } = await db.query<{ task_type: string; device_id: number | null }>(
+    'SELECT task_type, device_id FROM open_tasks WHERE id = $1',
+    [openTaskId],
+  );
+  if (!task) return { ok: false, code: 'open_task_not_found' };
+  if (!['emergency_maintenance', 'periodic_maintenance'].includes(task.task_type)) {
+    return { ok: false, code: 'task_not_maintenance' };
+  }
+  if (task.device_id == null || Number(task.device_id) !== installedDeviceId) {
+    return { ok: false, code: 'device_not_on_task' };
   }
   return { ok: true, data: undefined };
 }
@@ -310,11 +369,12 @@ export async function changeProblemStatus(
   const tx = await acquireTx(db);
   try {
     const { rows } = await tx.client.query<{
-      service_request_id: number;
+      service_request_id: number | null;
+      open_task_id: number | null;
       status: ProblemStatus;
       deleted_at: string | null;
     }>(
-      `SELECT service_request_id, status, deleted_at
+      `SELECT service_request_id, open_task_id, status, deleted_at
          FROM service_request_problems
         WHERE id = $1
         FOR UPDATE`,
@@ -391,6 +451,16 @@ export async function changeProblemStatus(
       `UPDATE service_request_problems SET ${setParts.join(', ')} WHERE id = $1`,
       params,
     );
+
+    if (row.service_request_id == null) {
+      await logOnTask(tx.client, {
+        openTaskId: Number(row.open_task_id),
+        actorUserId: input.actorUserId,
+        text: `تغيير حالة العطل #${input.problemId} من «${STATUS_LABELS[row.status]}» إلى «${STATUS_LABELS[input.toStatus]}»`,
+      });
+      await commitTx(tx);
+      return { ok: true, data: { from: row.status, to: input.toStatus } };
+    }
 
     await appendAudit(tx.client, {
       serviceRequestId: row.service_request_id,

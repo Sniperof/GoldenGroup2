@@ -52,7 +52,11 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    CREATE TABLE installed_devices(id int,customer_id int,device_model_id int,status text);
    CREATE TABLE spare_parts(id int,compatible_device_ids jsonb,name text,code text,is_active bool DEFAULT true,deleted_at timestamptz);
    CREATE TABLE service_requests(id int,linked_open_task_id int,status text,closed_at timestamptz);
-   CREATE TABLE service_request_problems(id bigserial,open_task_id int);
+   CREATE TABLE service_request_problems(id bigserial,open_task_id int,service_request_id int,installed_device_id int,
+     problem_type_id int,details text,status text,created_by_user_id int,added_during_phase text,creator_role_snapshot text,
+     resolved_at timestamptz,resolution_recorded_by_user_id int,repaired_by_employee_id int,resolution_visit_task_id int,
+     resolution_notes text,no_resolve_reason text,deleted_at timestamptz,created_at timestamptz DEFAULT now(),
+     updated_at timestamptz,edit_count int DEFAULT 0,CHECK(service_request_id IS NOT NULL OR open_task_id IS NOT NULL));
    CREATE TABLE service_agreements(id int,installed_device_id int,agreement_number text,status text,start_date date,end_date date,agreement_date date);
    CREATE TABLE open_task_periodic_payload(open_task_id int,commitment_status text,commitment_visit_date date,commitment_grace_days int,commitment_source text,commitment_classified_at timestamp,updated_at timestamp);
    CREATE TABLE open_tasks(id int primary key,task_type text,client_id int,device_id int,status text,branch_id int,priority text,expected_date date,contract_id int,em_pre_state_id int,em_post_state_id int,em_costs_id int,em_action_id int,source_service_request_id int,team_snapshot jsonb,created_at timestamptz default now(),maintenance_installment_id int,assigned_team_key text,assigned_for_date date);
@@ -774,12 +778,6 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
     `);
     await q(`
       ALTER TABLE service_requests ADD beneficiary_client_id int;
-      ALTER TABLE service_request_problems ADD service_request_id int, ADD installed_device_id int,
-        ADD problem_type_id int,ADD details text,ADD status text,ADD created_by_user_id int,
-        ADD added_during_phase text,ADD creator_role_snapshot text,ADD resolved_at timestamptz,
-        ADD resolution_recorded_by_user_id int,ADD repaired_by_employee_id int,ADD resolution_visit_task_id int,
-        ADD resolution_notes text,ADD no_resolve_reason text,ADD deleted_at timestamptz,
-        ADD created_at timestamptz DEFAULT now(),ADD updated_at timestamptz,ADD edit_count int DEFAULT 0;
       CREATE TABLE service_request_audit_log(service_request_id int,event_type text,event_payload jsonb,actor_user_id int,actor_role text,note text);
       INSERT INTO service_requests(id,linked_open_task_id,status,beneficiary_client_id) VALUES(45,10,'promoted',3),(46,11,'promoted',4);
       UPDATE open_tasks SET source_service_request_id=CASE id WHEN 10 THEN 45 ELSE 46 END WHERE id IN (10,11);
@@ -814,7 +812,21 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
         assert.equal((await post({...draft,costs:{finalDecision}},7)).status,400);
         await q("INSERT INTO service_agreements(id,installed_device_id,status,customer_id,branch_id) VALUES(3,7,'active',4,1)");
       }
-      const response=await post({...draft,costs:{finalDecision,closingEmployeeId:index?81:80}},index+6);
+      // Neither task has a service request: the emergency's faults are kept on the task itself.
+      const actions=index?draft.actions:{...draft.actions,
+        newProblems:[{temporaryId:-1,installedDeviceId:5,problemTypeId:45,details:'Direct fault'},{temporaryId:-2,installedDeviceId:5,problemTypeId:45}],
+        problemsStatusUpdates:[{problemId:-1,status:'resolved',repairedByEmployeeId:11},{problemId:-2,status:'deferred',reason:'awaiting_parts'}]};
+      if(!index){
+        const wrongDevice={...actions,newProblems:[{installedDeviceId:7,problemTypeId:45}],problemsStatusUpdates:[]};
+        assert.equal((await post({...draft,actions:wrongDevice,costs:{finalDecision,closingEmployeeId:80}},6)).status,400);
+      }
+      const response=await post({...draft,actions,costs:{finalDecision,closingEmployeeId:index?81:80}},index+6);
+      if(!index){
+        const faults=(await q("SELECT open_task_id,service_request_id,status,resolution_visit_task_id,no_resolve_reason FROM service_request_problems ORDER BY id")).rows;
+        assert.deepEqual(faults.map(f=>[f.open_task_id,f.service_request_id,f.status,f.resolution_visit_task_id,f.no_resolve_reason]),
+          [[10,null,'resolved',106,null],[10,null,'deferred',null,'awaiting_parts']],JSON.stringify(response));
+        assert.equal((await q("SELECT 1 FROM task_activity_log WHERE task_id=10 AND event_type='note_added' AND reason LIKE '%العطل #%'")).rowCount,4);
+      }
       assert.equal(response.status,200,JSON.stringify(response));
     }
   }

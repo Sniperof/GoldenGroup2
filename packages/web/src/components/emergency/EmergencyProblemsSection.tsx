@@ -1,7 +1,7 @@
 // ============================================================
 // EmergencyProblemsSection — Phase 6c.1
-// Shown above MaintenanceActionsForm when the open_task came from
-// a service_request (taskMeta.sourceServiceRequestId != null).
+// Shown above MaintenanceActionsForm. The faults come from the task's service
+// request, or sit on the task itself when it has none (migration 538).
 //
 // Constitution: maintenance.md §٠.١٩ + §٠.١٩.ط (Field Discovery)
 //
@@ -26,7 +26,7 @@ import Button from '../ui/Button';
 
 interface Problem {
   id: number;
-  serviceRequestId: number;
+  serviceRequestId: number | null;
   openTaskId: number | null;
   installedDeviceId: number;
   problemTypeId: number;
@@ -98,8 +98,6 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 export interface EmergencyProblemsSectionProps {
-  taskId: number;
-  serviceRequestId: number;
   installedDeviceId: number | null;
   /** The visit's field crew: the «الفني الذي أصلح» choices and their default. */
   fieldCrew?: FieldCrew | null;
@@ -110,8 +108,6 @@ export interface EmergencyProblemsSectionProps {
 }
 
 export default function EmergencyProblemsSection({
-  taskId,
-  serviceRequestId,
   installedDeviceId,
   fieldCrew = null,
   problems,
@@ -154,7 +150,7 @@ export default function EmergencyProblemsSection({
 
   async function addNew() {
     if (!installedDeviceId) {
-      setError('يَلزم installed_device_id على المهمة');
+      setError('المهمة غير مرتبطة بجهاز، فلا يمكن تسجيل عطل عليها');
       return;
     }
     if (!newTypeId) {

@@ -2238,6 +2238,19 @@ router.post('/:id/notes', requireTypedPermission('review'), async (req, res) => 
 // PROBLEMS (٠.١٩) — per-phase auth left to caller; we expose actions.
 // ------------------------------------------------------------
 
+// The permission is checked on the request in the URL, so the fault must be that
+// request's own. Faults recorded on a task without a request are not reachable here.
+router.param('pid', async (req, res, next, pid) => {
+  try {
+    const { rowCount } = await pool.query(
+      'SELECT 1 FROM service_request_problems WHERE id = $1::bigint AND service_request_id = $2::bigint',
+      [Number(pid) || 0, Number(req.params.id) || 0],
+    );
+    if (!rowCount) return res.status(404).json({ error: 'not_found' });
+    next();
+  } catch (err) { next(err); }
+});
+
 router.post('/:id/problems', requireTypedPermission('review'), blockIfEscalated, async (req, res) => {
   const actor = getActor(req);
   const result = await addProblem({
