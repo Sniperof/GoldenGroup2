@@ -24,8 +24,8 @@ test('planning availability remains boolean for NULL legacy dates and respects e
          (${excludedPredicate}) AS excluded,
          (${availablePredicate}) AS available
        FROM (
-         VALUES (900001::int, 2::int, $3::date)
-       ) AS ot(id, branch_id, excluded_for_date)`,
+         VALUES (900001::int, 2::int, $3::date, NULL::date)
+       ) AS ot(id, branch_id, excluded_for_date, refusal_deferred_until)`,
       [teamKey, planningDate, excludedForDate],
     );
     return rows[0]!;
