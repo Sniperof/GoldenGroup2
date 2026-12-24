@@ -50,6 +50,11 @@ services:
     image: nginx:latest
     container_name: nginx-server
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     ports:
       - "80:80"
       - "443:443"
@@ -74,9 +79,20 @@ EOF
 
 ```bash
 cat > /home/Docker/nginx-reverse-proxy/volume/conf.d/reverse_proxy.conf << 'EOF'
+# One JSON line per request. reqId is the id the app also logs and shows with an
+# error, so one search finds both lines. $uri has no query string on purpose: it
+# can carry phone numbers and names. Defined once, outside every server block.
+log_format golden escape=json
+  '{"time":"$time_iso8601","reqId":"$request_id","ip":"$remote_addr",'
+  '"method":"$request_method","path":"$uri","status":$status,'
+  '"duration":"$request_time","upstream":"$upstream_addr",'
+  '"upstreamStatus":"$upstream_status","upstreamTime":"$upstream_response_time"}';
+
 server {
     listen 80;
     server_name YOUR_DOMAIN;
+
+    access_log /var/log/nginx/access.log golden;
 
     client_max_body_size 150m;
 
@@ -105,6 +121,7 @@ server {
         proxy_set_header   Host            $host;
         proxy_set_header   X-Real-IP       $remote_addr;
         proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Request-Id    $request_id;
         proxy_read_timeout 60s;
         add_header         Cache-Control "no-store";
     }
@@ -120,6 +137,22 @@ EOF
 cd /home/Docker/nginx-reverse-proxy
 docker compose up -d
 docker ps | grep nginx
+```
+
+### التأكد من سجل الطلبات
+
+```bash
+docker exec nginx-server nginx -t && docker exec nginx-server nginx -s reload
+curl -sI http://YOUR_DOMAIN/api/health | grep -i x-request-id
+```
+
+رقم من 32 خانة يعني أن nginx يرسل رقم الطلب إلى التطبيق. رقم من 12 خانة يعني أن سطر `X-Request-Id` غير مطبّق، والتطبيق ولّد الرقم بنفسه.
+
+للبحث عن خطأ برقمه المرجعي في السجلين:
+
+```bash
+docker logs nginx-server 2>&1 | grep REQUEST_ID
+docker compose -p golden-crm logs app 2>&1 | grep REQUEST_ID
 ```
 
 ### لإضافة مشروع جديد لاحقاً
