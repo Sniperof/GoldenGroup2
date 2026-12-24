@@ -31,6 +31,8 @@ import { labelOf, evaluateDeviceTaskEligibility, taskCreatePermissionKey, taskFa
 import { deviceStatusLabel } from '../../../components/devices/DeviceStatusBadge';
 
 interface Props {
+  /** Why the tasks could not be loaded; shown instead of "no tasks". */
+  loadError?: string | null;
   tasks: any[];
   deviceId: number;
   contractId?: number | null;
@@ -285,7 +287,7 @@ function taskAvailability(taskType: string, device: any, deviceTasks: any[]) {
   }
 }
 
-export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreated }: Props) {
+export function TasksSection({ tasks, loadError, deviceId, contractId, device, onTaskCreated }: Props) {
   const { hasPermission } = usePermissions();
   // DEC-032: the type's create key; the generic create path also needs
   // open_tasks.edit, while the manual periodic path needs its type key alone (D3).
@@ -841,7 +843,7 @@ export function TasksSection({ tasks, deviceId, contractId, device, onTaskCreate
           </Button>
         }
         emptyIcon={ClipboardList}
-        emptyMessage="لا مهام مرتبطة بهذا الجهاز."
+        emptyMessage={loadError ?? 'لا مهام مرتبطة بهذا الجهاز.'}
       />
 
       {showDialog && (
