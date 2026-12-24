@@ -7,12 +7,13 @@
 import { labelOf } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle, Clock, Hash, Image as ImageIcon, Loader2, MessageSquare, Quote, Target, Video, Wrench,
+  AlertTriangle, Clock, Hash, Image as ImageIcon, Loader2, MessageSquare, Quote, Target, Video,
 } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import type { TaskDetailData } from '../../components/tasks/types';
 import { Chip, SectionEmpty } from '../../components/tasks/page/primitives';
 import { Indicator } from '../../components/tasks/page/TaskOpsStrip';
+import { FaultItem } from './TaskFaultsSection';
 import { REQUEST_CHANNEL_LABELS } from '../../components/requests/RequestsListView';
 
 const DEFAULT_SLA_HOURS = 48;
@@ -22,16 +23,6 @@ const PRIORITY_META: Record<string, { label: string; cls: string }> = {
   High: { label: 'عالية', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
   Normal: { label: 'عادية', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
   Low: { label: 'منخفضة', cls: 'bg-slate-100 text-slate-500 border-slate-200' },
-};
-
-const PROBLEM_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
-  reported: { label: 'مُبلَّغ', cls: 'bg-slate-100 text-slate-700 border-slate-200', dot: 'bg-slate-400' },
-  confirmed: { label: 'مُؤكَّد', cls: 'bg-blue-50 text-blue-700 border-blue-200', dot: 'bg-blue-500' },
-  resolved_at_intake: { label: 'حُلَّ في الاستلام', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
-  resolved: { label: 'حُلَّ', cls: 'bg-green-50 text-green-700 border-green-200', dot: 'bg-green-500' },
-  deferred: { label: 'مؤجَّل', cls: 'bg-amber-50 text-amber-700 border-amber-200', dot: 'bg-amber-500' },
-  unresolvable_field: { label: 'غير قابل ميدانياً', cls: 'bg-red-50 text-red-700 border-red-200', dot: 'bg-red-500' },
-  cancelled: { label: 'مُلغى', cls: 'bg-slate-200 text-slate-500 border-slate-300', dot: 'bg-slate-300' },
 };
 
 interface MaintenanceRequest {
@@ -213,25 +204,7 @@ export default function EmergencyDetailsTab({ data }: { data: TaskDetailData }) 
 
           {req.problems.length > 0 ? (
             <ul className="mt-4 space-y-2">
-              {req.problems.map((prob: any) => {
-                const meta = PROBLEM_STATUS[prob.status] ?? PROBLEM_STATUS.reported;
-                return (
-                  <li key={prob.id} className={`flex items-start gap-3 rounded-xl border border-slate-100 p-3 ${prob.status === 'cancelled' ? 'opacity-60' : ''}`}>
-                    <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${meta.dot}`} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1 text-sm font-bold text-slate-800"><Wrench className="h-3.5 w-3.5 text-slate-400" /> {prob.problemTypeLabel ?? `نوع #${prob.problemTypeId}`}</span>
-                        <Chip tone={meta.cls}>{meta.label}</Chip>
-                        {prob.addedDuringPhase === 'field_discovery' && <Chip tone="bg-violet-50 text-violet-700 border-violet-200">مُكتشَف ميدانياً</Chip>}
-                        <span className="mr-auto text-[11px] text-slate-400">#{prob.id}</span>
-                      </div>
-                      {prob.details && <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{prob.details}</p>}
-                      {prob.resolutionNotes && <p className="mt-1 text-xs text-emerald-700">الحل: {prob.resolutionNotes}</p>}
-                      {prob.noResolveReason && <p className="mt-1 text-xs text-rose-700">سبب عدم الحل: {prob.noResolveReason}</p>}
-                    </div>
-                  </li>
-                );
-              })}
+              {req.problems.map((prob: any) => <FaultItem key={prob.id} fault={prob} />)}
             </ul>
           ) : (
             <p className="mt-3 rounded-xl border border-dashed border-slate-200 p-3 text-sm font-bold text-slate-400">لا أعطال مسجلة — تُضاف من شاشة طلب الصيانة.</p>

@@ -261,6 +261,7 @@ export default function TaskDetailLayout({
               attempts={attempts}
               rendererProps={{ preOffers }}
               resultActions={extension?.resultActions?.(data)}
+              resultSections={extension?.resultSections?.(data)}
             />
           )}
 

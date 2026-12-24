@@ -6497,31 +6497,49 @@ async function resolveReasonOr400(kind: ResultReasonKind, req: any, res: any): P
 
 router.get('/:id/problems', requirePermission('open_tasks.view'), async (req, res) => {
   const id = Number(req.params.id);
-  const { rows } = await pool.query(
-    `SELECT id,
-            service_request_id AS "serviceRequestId",
-            open_task_id AS "openTaskId",
-            installed_device_id AS "installedDeviceId",
-            problem_type_id AS "problemTypeId",
-            details,
-            status,
-            added_during_phase AS "addedDuringPhase",
-            creator_role_snapshot AS "creatorRoleSnapshot",
-            created_by_user_id AS "createdByUserId",
-            created_at AS "createdAt",
-            resolved_at AS "resolvedAt",
-            resolution_recorded_by_user_id AS "resolutionRecordedByUserId",
-            repaired_by_employee_id AS "repairedByEmployeeId",
-            resolution_visit_task_id AS "resolutionVisitTaskId",
-            resolution_notes AS "resolutionNotes",
-            edit_count AS "editCount",
-            last_edited_at AS "lastEditedAt"
-       FROM service_request_problems
-      WHERE open_task_id = $1 AND deleted_at IS NULL
-      ORDER BY created_at ASC`,
-    [id],
-  );
-  res.json({ items: rows, total: rows.length });
+  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  try {
+    const { rows: taskRows } = await pool.query('SELECT branch_id FROM open_tasks WHERE id = $1', [id]);
+    if (taskRows.length === 0) return res.status(404).json({ error: 'المهمة غير موجودة' });
+    if (!canViewOpenTask(req.authContext!, taskRows[0].branch_id).allowed) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية الوصول لهذه المهمة' });
+    }
+    const { rows } = await pool.query(
+      `SELECT p.id,
+              p.service_request_id AS "serviceRequestId",
+              p.open_task_id AS "openTaskId",
+              p.installed_device_id AS "installedDeviceId",
+              p.problem_type_id AS "problemTypeId",
+              sl.value AS "problemTypeLabel",
+              p.details,
+              p.status,
+              p.added_during_phase AS "addedDuringPhase",
+              p.creator_role_snapshot AS "creatorRoleSnapshot",
+              p.created_by_user_id AS "createdByUserId",
+              p.created_at AS "createdAt",
+              p.resolved_at AS "resolvedAt",
+              p.resolution_recorded_by_user_id AS "resolutionRecordedByUserId",
+              p.repaired_by_employee_id AS "repairedByEmployeeId",
+              e.name AS "repairedByEmployeeName",
+              p.resolution_visit_task_id AS "resolutionVisitTaskId",
+              vt.field_visit_id AS "resolutionVisitId",
+              p.resolution_notes AS "resolutionNotes",
+              p.no_resolve_reason AS "noResolveReason",
+              p.edit_count AS "editCount",
+              p.last_edited_at AS "lastEditedAt"
+         FROM service_request_problems p
+         LEFT JOIN system_lists sl ON sl.id = p.problem_type_id
+         LEFT JOIN employees e ON e.id = p.repaired_by_employee_id
+         LEFT JOIN visit_tasks vt ON vt.id = p.resolution_visit_task_id
+        WHERE p.open_task_id = $1 AND p.deleted_at IS NULL
+        ORDER BY p.created_at ASC, p.id ASC`,
+      [id],
+    );
+    return res.json({ items: rows, total: rows.length });
+  } catch (err) {
+    console.error('[open-tasks] GET /:id/problems error:', err);
+    return res.status(500).json({ error: 'فشل تحميل الأعطال' });
+  }
 });
 
 router.get('/:id/derived-outcome', requirePermission('open_tasks.view'), async (req, res) => {

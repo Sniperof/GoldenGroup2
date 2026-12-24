@@ -47,7 +47,7 @@ const NO_RESOLVE_REASONS: { value: string; label: string }[] = [
   { value: 'needs_lab',      label: 'يَحتاج وَرشة' },
   { value: 'other',          label: 'أخرى' },
 ];
-const NO_RESOLVE_REASON_LABEL: Record<string, string> = Object.fromEntries(
+export const NO_RESOLVE_REASON_LABEL: Record<string, string> = Object.fromEntries(
   NO_RESOLVE_REASONS.map((r) => [r.value, r.label]),
 );
 

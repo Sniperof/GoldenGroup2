@@ -54,6 +54,8 @@ export interface TaskTypeExtension {
   indicator?: (data: TaskDetailData) => ReactNode;
   /** Primary actions in the header card, e.g. «تسجيل تحصيل من المكتب» or the maintenance receipt. */
   headerActions?: (data: TaskDetailData) => ReactNode;
+  /** The type's own sections in «التنفيذ والنتيجة», between the result and the attempts. */
+  resultSections?: (data: TaskDetailData) => ReactNode;
   /** Actions shown under the effective result — only for an office result (§3.5). */
   resultActions?: (data: TaskDetailData) => ReactNode;
   /** Renderer for extra result details (e.g. device demo offers). */

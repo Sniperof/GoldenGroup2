@@ -116,9 +116,11 @@ export interface TaskResultTabProps {
   rendererProps?: Partial<TaskResultRendererProps>;
   /** Actions on the result from the task type — office revert only (§3.5). */
   resultActions?: ReactNode;
+  /** The type's own sections, e.g. the faults of a maintenance. */
+  resultSections?: ReactNode;
 }
 
-export default function TaskResultTab({ task, hasResult, attempts = [], ResultRenderer, rendererProps, resultActions }: TaskResultTabProps) {
+export default function TaskResultTab({ task, hasResult, attempts = [], ResultRenderer, rendererProps, resultActions, resultSections }: TaskResultTabProps) {
   const taskType = task.taskType ?? task.task_type;
   const statusLabel = labelOf(OPEN_TASK_STATUS_LABELS, task.status);
   const isTerminal = TERMINAL_STATUSES.has(task.status);
@@ -245,6 +247,8 @@ export default function TaskResultTab({ task, hasResult, attempts = [], ResultRe
           {resultActions}
         </div>
       </SectionShell>
+
+      {resultSections}
 
       <SectionShell id="attempts" title="محاولات التنفيذ" subtitle="كل زيارة أو نتيجة من المكتب محاولة مستقلة؛ آخر نتيجة فعّالة تنعكس على المهمة">
         {attempts.length > 0 ? (
