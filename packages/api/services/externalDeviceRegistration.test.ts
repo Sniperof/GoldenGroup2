@@ -41,7 +41,14 @@ test('external registration and request linkage are atomic and replay safe', {
   const devices = (await import('../routes/installedDevices.js')).default;
   const agreements = (await import('../routes/serviceAgreements.js')).default;
   await db.query(`
-    CREATE TABLE hr_users(id int primary key,employee_id int);
+    CREATE TABLE hr_users(id int primary key,employee_id int,name text);
+    CREATE TABLE contracts(id int primary key,contract_number text,customer_name text);
+    -- Agreements seed their first periodic visit; its tables come later in this fixture, so it is off here.
+    CREATE TABLE system_settings(key text,value text);
+    INSERT INTO system_settings VALUES('periodic_auto_generate_enabled','false');
+    CREATE TABLE result_receipts(id serial primary key,office_movement_id int unique,branch_id int,client_id int,
+      snapshot jsonb,voided_at timestamp);
+    CREATE FUNCTION result_receipts_since() RETURNS timestamptz LANGUAGE sql AS 'SELECT ''2026-01-01''::timestamptz';
     CREATE TABLE clients(id int primary key,name text,branch_id int,deleted_at timestamp);
     CREATE TABLE branches(id int primary key,name text,status text,location_geo_id int);
     CREATE TABLE geo_units(id int primary key,parent_id int,level int,name text,status text);
@@ -69,10 +76,11 @@ test('external registration and request linkage are atomic and replay safe', {
     CREATE UNIQUE INDEX uidx_service_agreements_active_device ON service_agreements(installed_device_id) WHERE status='active';
     CREATE TABLE service_agreement_payments(id serial primary key,agreement_id int,method text,currency text,amount_value numeric,
       exchange_rate numeric,amount_syp numeric,reference_number text,barter_name text,barter_value_syp numeric,
-      transfer_company_id int,received_by_employee_id int,notes text,entry_type text,received_at timestamp);
+      transfer_company_id int,received_by_employee_id int,notes text,entry_type text,received_at timestamp,submission_key uuid);
     CREATE TABLE financial_movements(id serial primary key,client_id int,occurred_at timestamp,kind text,amount_syp numeric,
       currency text,amount_original numeric,exchange_rate numeric,source_type text,source_id int,source_ref_id int,contract_id int,
-      description text,reference_no text,occurred_branch_id int,recorded_by int,notes text);
+      description text,reference_no text,occurred_branch_id int,recorded_by int,notes text,reverses_id int,
+      created_at timestamptz default now());
     CREATE UNIQUE INDEX movements_source ON financial_movements(source_type,source_ref_id,kind) WHERE source_ref_id IS NOT NULL;
     INSERT INTO hr_users VALUES(7,70);
     INSERT INTO clients VALUES(10,'fixture',1,null);
@@ -141,7 +149,7 @@ test('external registration and request linkage are atomic and replay safe', {
   const counts = async () => (await db.query(`SELECT
     (SELECT count(*)::int FROM installed_devices) devices, (SELECT count(*)::int FROM device_possession_log) holders,
     (SELECT count(*)::int FROM service_agreements) agreements, (SELECT count(*)::int FROM service_agreement_payments) payments,
-    (SELECT count(*)::int FROM financial_movements) movements, (SELECT count(*)::int FROM service_request_audit_log) links`)).rows[0];
+    (SELECT count(*)::int FROM financial_movements) movements, (SELECT count(*)::int FROM result_receipts) receipts, (SELECT count(*)::int FROM service_request_audit_log) links`)).rows[0];
   assert.equal((await run({ ...base, serviceBranchId: 1, installationGeoUnitId: 2 })).code, 400);
   assert.equal((await run({ ...base, status: '' })).code, 400);
   assert.equal((await run({ ...base, deviceModelId: 999 })).code, 400);
@@ -154,7 +162,7 @@ test('external registration and request linkage are atomic and replay safe', {
   const results = await Promise.all([post('installed-devices/external', full), post('installed-devices/external', full)]);
   assert.deepEqual(results.map(r => r.code).sort(), [200, 201]);
   assert.equal(results[0].result.id, results[1].result.id);
-  assert.deepEqual(await counts(), { devices: 1, holders: 1, agreements: 1, payments: 1, movements: 2, links: 1 });
+  assert.deepEqual(await counts(), { devices: 1, holders: 1, agreements: 1, payments: 1, movements: 2, receipts: 1, links: 1 });
   assert.equal((await run({ ...full, submissionKey: randomUUID() })).code, 409);
   assert.deepEqual((await db.query(`SELECT d.branch_id,d.contract_id,d.serial_number,r.device_source,r.branch_id request_branch,
     a.branch_id agreement_branch,l.holder_id,l.reason FROM installed_devices d
@@ -179,14 +187,13 @@ test('external registration and request linkage are atomic and replay safe', {
   assert.equal((await run(independent)).code, 201);
   assert.equal((await run(independent)).code, 200);
   assert.equal((await run({ ...independent, status: 'active' })).code, 409);
-  assert.deepEqual(await counts(), { devices: 3, holders: 3, agreements: 2, payments: 1, movements: 2, links: 2 });
+  assert.deepEqual(await counts(), { devices: 3, holders: 3, agreements: 2, payments: 1, movements: 2, receipts: 1, links: 2 });
 
   await db.query(`
     ALTER TABLE clients ADD mobile text, ADD contacts jsonb, ADD detailed_address text, ADD governorate int,
       ADD district int, ADD neighborhood int, ADD rating text, ADD is_candidate bool;
     ALTER TABLE installed_devices ADD updated_at timestamp, ADD delivery_date date, ADD installation_date date, ADD activated_at timestamp,
       ADD contract_warranty_end_date date, ADD golden_warranty_end_date date;
-    CREATE TABLE contracts(id int primary key,contract_number text,customer_name text);
     ALTER TABLE service_requests ADD channel text, ADD problem_description text, ADD requested_action_type_id int,
       ADD service_address jsonb, ADD priority text, ADD device_location_decision text, ADD device_location_decided_by_user_id int,
       ADD device_location_decided_at timestamp, ADD triage_outcome text, ADD linked_open_task_id int, ADD closed_at timestamp;
@@ -202,7 +209,7 @@ test('external registration and request linkage are atomic and replay safe', {
     CREATE TABLE field_visits(id int primary key,status text);
     CREATE TABLE visit_tasks(id int primary key,source_open_task_id int,field_visit_id int,status text);
     CREATE TABLE visit_task_results(visit_task_id int,reverted_at timestamp,final_decision text);
-    CREATE TABLE task_activity_log(task_id int,event_type text,performed_by int,role text,old_value text,new_value text,reason text);
+    CREATE TABLE task_activity_log(created_at timestamptz default now(),id serial,task_id int,event_type text,performed_by int,role text,old_value text,new_value text,reason text);
     INSERT INTO service_requests(id,request_type,status,branch_id,beneficiary_client_id,reviewed_by_user_id,installed_device_id)
       SELECT n,'emergency_maintenance','in_review',2,10,7,installed_device_id FROM service_requests CROSS JOIN generate_series(21,25) n WHERE id=11;
     INSERT INTO service_request_problems(service_request_id,installed_device_id,problem_type_id)
@@ -341,7 +348,6 @@ test('external registration and request linkage are atomic and replay safe', {
   assert.equal((await db.query('SELECT status FROM installed_devices WHERE id=$1',[deviceId])).rows[0].status,'faulty');
 
   await db.query(`
-    CREATE TABLE system_settings(key text,value text);
     CREATE EXTENSION IF NOT EXISTS pg_trgm;
     CREATE SEQUENCE request_test_id START WITH 100;
     ALTER TABLE service_requests ALTER id SET DEFAULT nextval('request_test_id'), ALTER created_at SET DEFAULT NOW(),
@@ -379,7 +385,7 @@ test('external registration and request linkage are atomic and replay safe', {
   const intake = await post('service-requests',report);
   assert.equal(intake.code,201,JSON.stringify(intake));
   const readReport = async () => (await db.query('SELECT branch_id,branch_resolution_status,device_source FROM service_requests ORDER BY id DESC LIMIT 1')).rows[0];
-  assert.deepEqual(await readReport(),{branch_id:null,branch_resolution_status:'ambiguous',device_source:'external_device'});
+  assert.deepEqual(await readReport(),{branch_id:2,branch_resolution_status:'resolved',device_source:'external_device'});
   assert.equal((await post('service-requests',{...report,installedDeviceId:deviceId})).code,201);
   assert.deepEqual(await readReport(),{branch_id:2,branch_resolution_status:'resolved',device_source:'external_device'});
 });

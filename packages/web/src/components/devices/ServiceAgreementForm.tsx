@@ -1,5 +1,6 @@
 import DateField from '../ui/DateField';
 import Select from '../ui/Select';
+import { BY_VISITS_PLAN, MAINTENANCE_PLAN_OPTIONS, todayYmd } from '../../lib/serviceAgreement';
 
 export type ServiceAgreementDraft = {
   agreementNumber: string;
@@ -15,8 +16,6 @@ export type ServiceAgreementDraft = {
   paidAtSigning: string;
   paymentMethod: string;
 };
-
-export const todayYmd = () => new Date().toISOString().slice(0, 10);
 
 export function emptyServiceAgreementDraft(): ServiceAgreementDraft {
   const today = todayYmd();
@@ -38,7 +37,8 @@ export function serviceAgreementPayloadFromDraft(draft: ServiceAgreementDraft) {
   return {
     agreementNumber: draft.agreementNumber.trim() || null,
     agreementDate: draft.agreementDate || todayYmd(),
-    maintenancePlan: draft.maintenancePlan || null,
+    // No fixed plan: the interval comes from the visits count over the period.
+    maintenancePlan: draft.maintenancePlan === BY_VISITS_PLAN ? null : draft.maintenancePlan || null,
     visitsCount: draft.visitsCount ? Number(draft.visitsCount) : null,
     feeSyp: draft.feeSyp ? Number(draft.feeSyp) : 0,
     payments: Number(draft.paidAtSigning) > 0
@@ -60,12 +60,15 @@ const PAYMENT_METHOD_OPTIONS = [
   { value: 'bank_transfer', label: 'حوالة بنكية' },
 ];
 
-const MAINTENANCE_PLAN_OPTIONS = [
-  { value: 'monthly', label: 'شهري' },
-  { value: 'quarterly', label: 'كل 3 أشهر' },
-  { value: 'semi_annual', label: 'كل 6 أشهر' },
-  { value: 'annual', label: 'سنوي' },
-];
+/** What must be fixed before saving, or '' when the draft is complete. */
+export function serviceAgreementDraftError(draft: ServiceAgreementDraft): string {
+  if (Number(draft.paidAtSigning) > Number(draft.feeSyp || 0)) return 'المدفوع عند التوقيع أكبر من رسوم الاتفاقية.';
+  if (draft.startDate && draft.endDate && draft.startDate > draft.endDate) return 'تاريخ انتهاء الاتفاق يسبق بدايته.';
+  if (draft.maintenancePlan === BY_VISITS_PLAN && !(Number(draft.visitsCount) > 0 && draft.startDate && draft.endDate)) {
+    return 'خطة «حسب عدد الزيارات» تحتاج عدد الزيارات وبداية السريان ونهايته.';
+  }
+  return '';
+}
 
 type Props = {
   value: ServiceAgreementDraft;
@@ -120,6 +123,9 @@ export default function ServiceAgreementForm({ value, onChange, disabled = false
           onChange={(event) => set({ visitsCount: event.target.value })}
           className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-60"
         />
+        <span className="block text-[11px] text-slate-400">
+          {value.maintenancePlan === BY_VISITS_PLAN ? 'تُوزَّع الزيارات بالتساوي على مدة الاتفاق.' : 'للتوثيق فقط؛ مواعيد الدورية تتبع خطة الصيانة.'}
+        </span>
       </label>
 
       <label className="space-y-1.5">
