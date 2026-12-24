@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { readErrorMessage } from '../../lib/uiErrors';
 import { teamDisplayName } from '../../lib/planningLabels';
 import { OPEN_TASK_FAMILY_LABELS, getOutcomeMeta, labelOf, taskStatusLabel } from '@golden-crm/shared';
@@ -19,7 +19,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
-  ExternalLink,
   Filter,
   Info,
   ListChecks,
@@ -1921,46 +1920,34 @@ export default function PlanningContactTargets() {
                         </DataTable.Td>
                         <DataTable.Td>
                           <div className="flex min-w-[220px] items-start gap-3">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-xs font-black text-slate-600">
+                            <div className="flex h-9 min-w-9 shrink-0 items-center justify-center whitespace-nowrap rounded-xl bg-slate-100 px-2 text-xs font-black text-slate-600">
                               #{row.clientId}
                             </div>
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate font-black text-slate-800">{row.clientName}</span>
+                                <Link
+                                  to={`/clients/${row.clientId}`}
+                                  className="truncate font-black text-slate-800 hover:text-sky-600 hover:underline"
+                                  title="فتح ملف الزبون"
+                                >
+                                  {row.clientName}
+                                </Link>
                                 <span className="rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">
                                   {classificationLabel(row.classification)}
                                 </span>
-                                {row.contactTarget && (
-                                  <span className="rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
-                                    {teamLabel}
-                                  </span>
-                                )}
                                 <span
                                   className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700"
                                   title="عدد المهام المرتبطة بجهة الاتصال في موقع العمل هذا"
                                 >
                                   <ListChecks className="h-3 w-3" />
-                                  {taskCountLabel(row.counts.totalTasks)}
+                                  {row.counts.totalTasks}
                                 </span>
                               </div>
                               {row.contactTarget && (
-                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                                  <span>{teamLabel}</span>
+                                <div className="mt-1">
                                   <StatusBadge status={row.lifecycleStatus} />
                                 </div>
                               )}
-                              <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
-                                <Phone className="h-3.5 w-3.5" />
-                                <span dir="ltr" className="font-mono">{row.primaryPhone || 'بلا رقم'}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => navigate(`/clients/${row.clientId}`)}
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-sky-600"
-                                  aria-label="فتح ملف الزبون"
-                                >
-                                  <ExternalLink className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
                             </div>
                           </div>
                         </DataTable.Td>
@@ -2032,11 +2019,9 @@ export default function PlanningContactTargets() {
                             <p className="mt-1.5 text-[11px] font-bold text-slate-500">
                               {contactAttemptLabel(row.contactTarget?.attemptCount ?? 0)}
                             </p>
-                            <p className="mt-0.5 text-[10px] text-slate-400">
-                              {row.listState.generated
-                                ? `${row.listState.itemCount} بند في القائمة`
-                                : 'لم تدخل قائمة الاتصال'}
-                            </p>
+                            {!row.listState.generated && (
+                              <p className="mt-0.5 text-[10px] text-slate-400">لم تدخل قائمة الاتصال</p>
+                            )}
                           </div>
                         </DataTable.Td>
                         <DataTable.Td>
