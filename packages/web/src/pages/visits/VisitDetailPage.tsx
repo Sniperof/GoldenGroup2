@@ -23,6 +23,7 @@ import VisitTaskResultModalHost, {
 import ContextClientCard from '../../components/ContextClientCard';
 import type { ClientSnapshotData } from '../../components/ClientSnapshot';
 import MaintenanceFinanceBlock from '../../components/fieldVisits/MaintenanceFinanceBlock';
+import ReceiptDocumentsModal from '../../components/tasks/ReceiptDocumentsModal';
 import CorrectResultButton from '../../components/tasks/CorrectResultButton';
 import ResultReasonModal from '../../components/tasks/ResultReasonModal';
 import type { ResultReasonInput } from '../../lib/api';
@@ -170,6 +171,7 @@ export default function VisitDetailPage() {
     const [pullOpen, setPullOpen] = useState(false);
     const [removingTaskId, setRemovingTaskId] = useState<number | null>(null);
     const [resultTask, setResultTask] = useState<any | null>(null);
+    const [receiptsTaskId, setReceiptsTaskId] = useState<number | null>(null);
     const [reopening, setReopening] = useState(false);
     const [gpsReasonAction, setGpsReasonAction] = useState<'start' | 'end' | null>(null);
     const [cancelOpen, setCancelOpen] = useState(false);
@@ -182,6 +184,8 @@ export default function VisitDetailPage() {
         && (hasPermission('clients.visits.view') || hasPermission('field_visits.view'));
     const canReopen = hasPermission('field_visits.reopen_closed');
     const canRecordResults = hasPermission('tasks.results.record');
+    // The receipts endpoint needs this key.
+    const canViewReceipts = hasPermission('open_tasks.view');
 
     const visitId = Number(id);
 
@@ -589,7 +593,8 @@ export default function VisitDetailPage() {
                 : <Tag>{TASK_STATUS_LABELS[task.status] ?? 'حالة غير محددة'}</Tag>;
 
         const canCreateContract = contractDemoTaskIds.includes(Number(task.id));
-        const hasActions = canCreateContract || canEditResult || canRevert || canUnpull;
+        const hasReceipts = canViewReceipts && task.hasIssuedReceipts && task.source_open_task_id != null;
+        const hasActions = hasReceipts || canCreateContract || canEditResult || canRevert || canUnpull;
 
         return (
             <TaskCard key={task.id} icon={taskIcon(task.task_type)} title={taskTitle(task)} meta={meta} side={side}
@@ -625,6 +630,10 @@ export default function VisitDetailPage() {
                         {canCreateContract && (
                             <Button size="sm" icon={FileText}
                                 onClick={() => navigate(`/contracts/new?visitId=${visit.id}&visitTaskId=${task.id}`)}>إنشاء عقد للزبون</Button>
+                        )}
+                        {hasReceipts && (
+                            <Button size="sm" variant="secondary" icon={FileText}
+                                onClick={() => setReceiptsTaskId(Number(task.source_open_task_id))}>الوصولات</Button>
                         )}
                         {canEditResult && (
                             <Button size="sm" variant="secondary" icon={PencilLine} onClick={() => setEditReasonTask(task)}>تعديل النتيجة</Button>
@@ -836,6 +845,9 @@ export default function VisitDetailPage() {
                 confirmLabel="متابعة إلى النتيجة"
                 onCancel={() => setEditReasonTask(null)}
                 onConfirm={reason => { setResultEditReason(reason); setResultTask(editReasonTask); setEditReasonTask(null); }} />
+            {receiptsTaskId != null && (
+                <ReceiptDocumentsModal source="task" id={receiptsTaskId} onClose={() => setReceiptsTaskId(null)} />
+            )}
             {resultTask && (
                 <VisitTaskResultModalHost
                     visit={visit}

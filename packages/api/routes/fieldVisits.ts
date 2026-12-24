@@ -1907,7 +1907,11 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
                 idev.installation_address_text AS current_device_address,
                 idev.installation_geo_unit_id AS current_device_geo_unit_id,
                 ct.contract_number, ct.device_model_name,
-                COALESCE(task_dev.serial_number, task_dev.external_device_serial) AS device_serial_number
+                COALESCE(task_dev.serial_number, task_dev.external_device_serial) AS device_serial_number,
+                -- Only a flag: GET /open-tasks/:id/receipts decides what the user may read.
+                EXISTS (SELECT 1 FROM result_receipts rr
+                          JOIN visit_task_results receipt_result ON receipt_result.id = rr.visit_task_result_id
+                         WHERE receipt_result.visit_task_id = vt.id) AS "hasIssuedReceipts"
          FROM visit_tasks vt
          LEFT JOIN task_type_config ttc ON ttc.task_type = vt.task_type
          LEFT JOIN visit_task_results vtr ON vtr.visit_task_id = vt.id AND vtr.reverted_at IS NULL
