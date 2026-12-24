@@ -8,6 +8,7 @@ import Badge from '../../../components/ui/Badge';
 import Tabs from '../../../components/ui/Tabs';
 import { Wrench } from '../../../components/ui/icons';
 import { currentDeviceParts, partEventDate, sortPartEvents, type DevicePartEvent } from '../../../lib/deviceParts';
+import { getOpenTaskDetailPath } from '../../../lib/taskRoutes';
 import { SectionShell } from './SectionShell';
 
 const EVENT_LABELS: Record<string, string> = { installed: 'تركيب', replaced: 'تبديل', removed: 'إزالة' };
@@ -33,8 +34,10 @@ function TypeBadge({ event }: { event: DevicePartEvent }) {
 
 function TaskLink({ event }: { event: DevicePartEvent }) {
   if (!event.openTaskId) return null;
+  const path = getOpenTaskDetailPath(event.taskType, event.openTaskId);
+  if (!path) return <span className="shrink-0 text-xs text-slate-500">المهمة #{event.openTaskId}</span>;
   return (
-    <Link to={`/tasks/${event.openTaskId}`} className="shrink-0 text-xs font-bold text-sky-600 hover:underline">
+    <Link to={path} className="shrink-0 text-xs font-bold text-sky-600 hover:underline">
       المهمة #{event.openTaskId}
     </Link>
   );

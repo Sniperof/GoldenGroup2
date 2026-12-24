@@ -27,6 +27,7 @@ import DateField from '../../../components/ui/DateField';
 import { usePermissions } from '../../../hooks/usePermissions';
 import GeoSmartSearch, { type GeoSelection, deepestGeoId } from '../../../components/GeoSmartSearch';
 import ClientSearchPicker, { type PickedClient } from '../../../components/ClientSearchPicker';
+import { getOpenTaskDetailPath } from '../../../lib/taskRoutes';
 import { labelOf, evaluateDeviceTaskEligibility, taskCreatePermissionKey, taskFamilyLabel, taskTypeLabel } from '@golden-crm/shared';
 import { deviceStatusLabel } from '../../../components/devices/DeviceStatusBadge';
 
@@ -781,7 +782,12 @@ export function TasksSection({ tasks, loadError, deviceId, contractId, device, o
   const columns: ColumnDef<any>[] = [
     {
       key: 'id', label: '#',
-      render: t => <Link to={`/tasks/${t.id}`} className="font-mono text-sm text-slate-500 hover:text-sky-600 hover:underline">#{t.id}</Link>,
+      render: t => {
+        const path = getOpenTaskDetailPath(t.taskType, t.id);
+        return path
+          ? <Link to={path} className="font-mono text-sm text-slate-500 hover:text-sky-600 hover:underline">#{t.id}</Link>
+          : <span className="font-mono text-sm text-slate-500">#{t.id}</span>;
+      },
     },
     { key: 'taskType', label: 'النوع', render: t => <span className="text-sm text-slate-700">{taskTypeLabel(t.taskType)}</span> },
     { key: 'taskFamily', label: 'العائلة', render: t => <span className="text-sm text-slate-500">{taskFamilyLabel(t.taskFamily)}</span> },

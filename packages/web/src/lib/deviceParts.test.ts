@@ -3,7 +3,7 @@ import test from 'node:test';
 import { currentDeviceParts, sortPartEvents, type DevicePartEvent } from './deviceParts';
 
 const event = (id: number, extra: Partial<DevicePartEvent>): DevicePartEvent => ({
-  id, openTaskId: null, sparePartId: null, partNameSnapshot: null, partCodeSnapshot: null, maintenanceType: null,
+  id, openTaskId: null, taskType: null, sparePartId: null, partNameSnapshot: null, partCodeSnapshot: null, maintenanceType: null,
   quantity: 1, lineTotal: 0, eventType: 'replaced', eventDate: null, notes: null, createdAt: null, ...extra,
 });
 

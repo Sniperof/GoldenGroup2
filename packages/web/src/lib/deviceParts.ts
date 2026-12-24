@@ -3,6 +3,7 @@
 export interface DevicePartEvent {
   id: number;
   openTaskId: number | null;
+  taskType: string | null;
   sparePartId: number | null;
   partNameSnapshot: string | null;
   partCodeSnapshot: string | null;
