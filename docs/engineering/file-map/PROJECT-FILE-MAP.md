@@ -1,10 +1,10 @@
 # خريطة ملفات المشروع حسب الأقسام
 
-> مولَّدة آلياً بتاريخ 2026-12-22 من `scripts/generate-file-map.mjs`. لا تعدّل هذا الملف يدوياً؛ أعد توليده بالأمر `node scripts/generate-file-map.mjs`.
+> مولَّدة آلياً بتاريخ 2026-12-24 من `scripts/generate-file-map.mjs`. لا تعدّل هذا الملف يدوياً؛ أعد توليده بالأمر `node scripts/generate-file-map.mjs`.
 
 هذه الوثيقة تحدد لكل قسم من أقسام النظام (كما تظهر في القائمة الجانبية) ملفات الواجهة (Frontend) وملفات الخادم (Backend) التي تخصه. الملفات التي يستخدمها أكثر من قسم مذكورة في قسم «مشترك بين عدة أقسام»، والبنية التي يعتمد عليها الجميع في «البنية الأساسية المشتركة».
 
-النطاق: 1153 ملفاً في `packages/web` و`packages/api` و`packages/shared` (منها 340 ملف اختبار). ملفات الـ migrations في `migrations/` خارج هذا التصنيف.
+النطاق: 1200 ملفاً في `packages/web` و`packages/api` و`packages/shared` (منها 357 ملف اختبار). ملفات الـ migrations في `migrations/` خارج هذا التصنيف.
 
 ## طريقة التصنيف
 
@@ -14,7 +14,7 @@
 | تتبّع الاستيراد | الملف الذي لا تنطبق عليه قاعدة يُنسب للأقسام التي تستورده فعلاً: قسم واحد فهو له، من 2 إلى 5 أقسام فهو مشترك، 6 فأكثر فهو من البنية الأساسية |
 | الاختبارات | كل ملف اختبار يتبع قسم الملف الذي يختبره |
 
-النتيجة: 985 ملفاً صُنّف بقاعدة صريحة، و168 بتتبّع الاستيراد.
+النتيجة: 1003 ملفاً صُنّف بقاعدة صريحة، و197 بتتبّع الاستيراد.
 
 ## الملخص
 
@@ -22,23 +22,23 @@
 |---|---|---|---|---|---|
 | الرئيسية | لوحة المتابعة | 12 | 2 | 0 | 3 |
 | الرئيسية | تنبيهات المتابعة | 2 | 2 | 0 | 1 |
-| المبيعات والزبائن | الزبائن | 27 | 16 | 0 | 27 |
+| المبيعات والزبائن | الزبائن | 27 | 16 | 0 | 28 |
 | المبيعات والزبائن | الأسماء المقترحة وجلسات الترشيح | 9 | 8 | 0 | 15 |
 | المبيعات والزبائن | الاتصالات والمواعيد | 13 | 8 | 1 | 17 |
 | المبيعات والزبائن | عروض الأجهزة | 4 | 0 | 0 | 0 |
-| المبيعات والزبائن | العقود | 7 | 23 | 0 | 16 |
+| المبيعات والزبائن | العقود | 7 | 28 | 0 | 18 |
 | المبيعات والزبائن | تحصيل الذمم | 5 | 2 | 0 | 0 |
 | المبيعات والزبائن | الشكاوى | 4 | 3 | 1 | 8 |
 | المبيعات والزبائن | طلبات ترشيح الأسماء وترخيص الوكلاء | 4 | 5 | 0 | 6 |
 | الخدمة الميدانية | طلبات الخدمة (عامة، فحص المياه، الأجهزة، الصيانة الدورية، الكفالة الذهبية) | 24 | 31 | 0 | 27 |
 | الخدمة الميدانية | التخطيط والجدولة | 21 | 17 | 1 | 21 |
-| الخدمة الميدانية | الزيارات الميدانية وزياراتي | 13 | 13 | 0 | 18 |
+| الخدمة الميدانية | الزيارات الميدانية وزياراتي | 14 | 13 | 0 | 18 |
 | الخدمة الميدانية | تسليم وتركيب وتشغيل وفك الأجهزة | 10 | 3 | 1 | 4 |
-| الخدمة الميدانية | الصيانة والأعطال | 11 | 3 | 1 | 2 |
+| الخدمة الميدانية | الصيانة والأعطال | 13 | 3 | 1 | 2 |
 | الخدمة الميدانية | خدمات الكفالة | 7 | 2 | 0 | 1 |
-| الخدمة الميدانية | محرك المهام المشترك ومهامي | 26 | 11 | 1 | 9 |
+| الخدمة الميدانية | محرك المهام المشترك ومهامي | 29 | 11 | 1 | 10 |
 | الهدايا | الهدايا | 12 | 6 | 0 | 12 |
-| الأجهزة والمخزون | الأجهزة وقطع الغيار والأجهزة المركّبة | 31 | 15 | 0 | 10 |
+| الأجهزة والمخزون | الأجهزة وقطع الغيار والأجهزة المركّبة | 37 | 16 | 0 | 13 |
 | الموارد البشرية | الموظفون والأقسام | 7 | 11 | 0 | 11 |
 | الموارد البشرية | التوظيف (الشواغر، الطلبات، المقابلات، الدورات) | 16 | 19 | 0 | 5 |
 | التقارير | التقارير | 3 | 38 | 0 | 34 |
@@ -48,10 +48,10 @@
 | الإدارة والإعدادات | طلبات إنشاء الحساب | 5 | 5 | 1 | 2 |
 | الإدارة والإعدادات | القوائم المرجعية وأنواع المهام وإعدادات النظام | 7 | 7 | 0 | 4 |
 | الإدارة والإعدادات | إدارة تطبيق الزبائن (البانرات، الإشعارات، الروابط) | 4 | 7 | 0 | 6 |
-| خارج القائمة | واجهة تطبيق الزبائن (موبايل) — خادم فقط | 0 | 53 | 0 | 24 |
+| خارج القائمة | واجهة تطبيق الزبائن (موبايل) — خادم فقط | 0 | 54 | 0 | 25 |
 | خارج القائمة | تسجيل الدخول والجلسة | 2 | 5 | 0 | 0 |
-| خارج القائمة | البنية الأساسية المشتركة | 66 | 45 | 12 | 38 |
-| — | مشترك بين عدة أقسام | 14 | 27 | 0 | 13 |
+| خارج القائمة | البنية الأساسية المشتركة | 69 | 48 | 13 | 47 |
+| — | مشترك بين عدة أقسام | 17 | 28 | 0 | 13 |
 
 ## الرئيسية
 
@@ -135,7 +135,7 @@
 |---|---|
 | مسارات الصفحات | `/clients`، `/clients/:id` |
 | مسارات الـ API | `/api/clients`، `/api/customers` |
-| عدد الملفات | واجهة 27، خادم 16، اختبارات 27 |
+| عدد الملفات | واجهة 27، خادم 16، اختبارات 28 |
 
 #### الواجهة (Frontend)
 
@@ -190,7 +190,7 @@
 | بنية/مساعد | [api/lib/clientSnapshot.ts](../../../packages/api/lib/clientSnapshot.ts) |
 | بنية/مساعد | [api/lib/outgoingNetwork.ts](../../../packages/api/lib/outgoingNetwork.ts) |
 
-<details><summary>الاختبارات (27)</summary>
+<details><summary>الاختبارات (28)</summary>
 
 | النوع | الملف |
 |---|---|
@@ -211,6 +211,7 @@
 | اختبار | [api/services/clientOfferPresented.contract.test.ts](../../../packages/api/services/clientOfferPresented.contract.test.ts) |
 | اختبار | [api/services/customerIdentity/identitySnapshot.test.ts](../../../packages/api/services/customerIdentity/identitySnapshot.test.ts) |
 | اختبار | [api/services/financialMovementsHistoricalBackfill.test.ts](../../../packages/api/services/financialMovementsHistoricalBackfill.test.ts) |
+| اختبار | [api/services/resultReceipts.full.integration.test.ts](../../../packages/api/services/resultReceipts.full.integration.test.ts) |
 | اختبار | [api/services/statementFx.test.ts](../../../packages/api/services/statementFx.test.ts) |
 | اختبار | [web/src/components/ClientModal.assignmentNetwork.contract.test.ts](../../../packages/web/src/components/ClientModal.assignmentNetwork.contract.test.ts) |
 | اختبار | [web/src/components/ClientModal.candidateAddress.contract.test.ts](../../../packages/web/src/components/ClientModal.candidateAddress.contract.test.ts) |
@@ -373,7 +374,7 @@
 |---|---|
 | مسارات الصفحات | `/contracts`، `/contracts/new`، `/contracts/:id` |
 | مسارات الـ API | `/api/contracts`، `/api/service-agreements` |
-| عدد الملفات | واجهة 7، خادم 23، اختبارات 16 |
+| عدد الملفات | واجهة 7، خادم 28، اختبارات 18 |
 
 #### الواجهة (Frontend)
 
@@ -403,19 +404,24 @@
 | خدمة/منطق عمل | [api/services/contractCreationContextService.ts](../../../packages/api/services/contractCreationContextService.ts) |
 | خدمة/منطق عمل | [api/services/contractCustomerLookupService.ts](../../../packages/api/services/contractCustomerLookupService.ts) |
 | خدمة/منطق عمل | [api/services/contractLifecycle.ts](../../../packages/api/services/contractLifecycle.ts) |
+| خدمة/منطق عمل | [api/services/contractOfferLock.ts](../../../packages/api/services/contractOfferLock.ts) |
 | خدمة/منطق عمل | [api/services/contractRenderer.ts](../../../packages/api/services/contractRenderer.ts) |
 | خدمة/منطق عمل | [api/services/contractTradein.ts](../../../packages/api/services/contractTradein.ts) |
 | قالب | [api/templates/contracts/sale_definitive.v1.html](../../../packages/api/templates/contracts/sale_definitive.v1.html) |
 | قالب | [api/templates/contracts/sale_definitive.v2.html](../../../packages/api/templates/contracts/sale_definitive.v2.html) |
 | قالب | [api/templates/contracts/sale_definitive.v3.html](../../../packages/api/templates/contracts/sale_definitive.v3.html) |
+| قالب | [api/templates/contracts/sale_definitive.v4.html](../../../packages/api/templates/contracts/sale_definitive.v4.html) |
 | قالب | [api/templates/contracts/sale_free.v1.html](../../../packages/api/templates/contracts/sale_free.v1.html) |
 | قالب | [api/templates/contracts/sale_free.v3.html](../../../packages/api/templates/contracts/sale_free.v3.html) |
+| قالب | [api/templates/contracts/sale_free.v4.html](../../../packages/api/templates/contracts/sale_free.v4.html) |
 | قالب | [api/templates/contracts/sale_settlement_amendment.v1.html](../../../packages/api/templates/contracts/sale_settlement_amendment.v1.html) |
+| قالب | [api/templates/contracts/sale_settlement_amendment.v2.html](../../../packages/api/templates/contracts/sale_settlement_amendment.v2.html) |
 | قالب | [api/templates/contracts/sale_temporary.v1.html](../../../packages/api/templates/contracts/sale_temporary.v1.html) |
 | قالب | [api/templates/contracts/sale_temporary.v3.html](../../../packages/api/templates/contracts/sale_temporary.v3.html) |
+| قالب | [api/templates/contracts/sale_temporary.v4.html](../../../packages/api/templates/contracts/sale_temporary.v4.html) |
 | بنية/مساعد | [api/lib/contractWarrantyPolicy.ts](../../../packages/api/lib/contractWarrantyPolicy.ts) |
 
-<details><summary>الاختبارات (16)</summary>
+<details><summary>الاختبارات (18)</summary>
 
 | النوع | الملف |
 |---|---|
@@ -430,6 +436,8 @@
 | اختبار | [api/services/contractCreationContextService.test.ts](../../../packages/api/services/contractCreationContextService.test.ts) |
 | اختبار | [api/services/contractCustomerLookupService.test.ts](../../../packages/api/services/contractCustomerLookupService.test.ts) |
 | اختبار | [api/services/contractLifecycle.test.ts](../../../packages/api/services/contractLifecycle.test.ts) |
+| اختبار | [api/services/contractOfferLock.test.ts](../../../packages/api/services/contractOfferLock.test.ts) |
+| اختبار | [api/services/contractRenderer.test.ts](../../../packages/api/services/contractRenderer.test.ts) |
 | اختبار | [api/services/contractTradein.test.ts](../../../packages/api/services/contractTradein.test.ts) |
 | اختبار | [api/services/multiDemoContractContext.test.ts](../../../packages/api/services/multiDemoContractContext.test.ts) |
 | اختبار | [web/src/pages/contracts/contractDetailFinance.test.ts](../../../packages/web/src/pages/contracts/contractDetailFinance.test.ts) |
@@ -754,7 +762,7 @@
 |---|---|
 | مسارات الصفحات | `/field-visits`، `/field-visits/:id`، `/my-visits` |
 | مسارات الـ API | `/api/field-visits` |
-| عدد الملفات | واجهة 13، خادم 13، اختبارات 18 |
+| عدد الملفات | واجهة 14، خادم 13، اختبارات 18 |
 
 #### الواجهة (Frontend)
 
@@ -762,6 +770,7 @@
 |---|---|
 | صفحة | [web/src/pages/visits/MyVisitsPage.tsx](../../../packages/web/src/pages/visits/MyVisitsPage.tsx) |
 | صفحة | [web/src/pages/visits/VisitDetailPage.tsx](../../../packages/web/src/pages/visits/VisitDetailPage.tsx) |
+| صفحة | [web/src/pages/visits/visitDetailParts.tsx](../../../packages/web/src/pages/visits/visitDetailParts.tsx) |
 | صفحة | [web/src/pages/visits/VisitsListPage.tsx](../../../packages/web/src/pages/visits/VisitsListPage.tsx) |
 | مكوّن واجهة | [web/src/components/fieldVisits/InstantVisitModal.tsx](../../../packages/web/src/components/fieldVisits/InstantVisitModal.tsx) |
 | مكوّن واجهة | [web/src/components/fieldVisits/MaintenanceFinanceBlock.tsx](../../../packages/web/src/components/fieldVisits/MaintenanceFinanceBlock.tsx) |
@@ -871,7 +880,7 @@
 |---|---|
 | مسارات الصفحات | `/tasks/group/maintenance` |
 | مسارات الـ API | `/api/emergency-result`، `/api/emergency-tickets` |
-| عدد الملفات | واجهة 11، خادم 3، مشتركة 1، اختبارات 2 |
+| عدد الملفات | واجهة 13، خادم 3، مشتركة 1، اختبارات 2 |
 
 #### الواجهة (Frontend)
 
@@ -884,10 +893,12 @@
 | مكوّن واجهة | [web/src/components/emergency/MaintenanceReceiptModal.tsx](../../../packages/web/src/components/emergency/MaintenanceReceiptModal.tsx) |
 | مكوّن واجهة | [web/src/components/emergency/PaymentEntriesList.tsx](../../../packages/web/src/components/emergency/PaymentEntriesList.tsx) |
 | مكوّن واجهة | [web/src/components/emergency/result-phases/CostsForm.tsx](../../../packages/web/src/components/emergency/result-phases/CostsForm.tsx) |
+| مكوّن واجهة | [web/src/components/emergency/result-phases/CustomerStockPicker.tsx](../../../packages/web/src/components/emergency/result-phases/CustomerStockPicker.tsx) |
 | مكوّن واجهة | [web/src/components/emergency/result-phases/MaintenanceActionsForm.tsx](../../../packages/web/src/components/emergency/result-phases/MaintenanceActionsForm.tsx) |
 | مكوّن واجهة | [web/src/components/emergency/result-phases/TechStateForm.tsx](../../../packages/web/src/components/emergency/result-phases/TechStateForm.tsx) |
 | تعريف نوع مهمة | [web/src/taskTypes/emergency_maintenance/EmergencyDetailsTab.tsx](../../../packages/web/src/taskTypes/emergency_maintenance/EmergencyDetailsTab.tsx) |
 | تعريف نوع مهمة | [web/src/taskTypes/emergency_maintenance/EmergencyResultModal.tsx](../../../packages/web/src/taskTypes/emergency_maintenance/EmergencyResultModal.tsx) |
+| تعريف نوع مهمة | [web/src/taskTypes/emergency_maintenance/TaskFaultsSection.tsx](../../../packages/web/src/taskTypes/emergency_maintenance/TaskFaultsSection.tsx) |
 
 #### الخادم (Backend)
 
@@ -953,7 +964,7 @@
 |---|---|
 | مسارات الصفحات | `/tasks/group/my-customers`، `/tasks/open`، `/tasks/group/:group` |
 | مسارات الـ API | `/api/open-tasks` |
-| عدد الملفات | واجهة 26، خادم 11، مشتركة 1، اختبارات 9 |
+| عدد الملفات | واجهة 29، خادم 11، مشتركة 1، اختبارات 10 |
 
 #### الواجهة (Frontend)
 
@@ -962,6 +973,7 @@
 | صفحة | [web/src/pages/OpenTasks.tsx](../../../packages/web/src/pages/OpenTasks.tsx) |
 | صفحة | [web/src/pages/tasks/TaskEvaluationLab.tsx](../../../packages/web/src/pages/tasks/TaskEvaluationLab.tsx) |
 | صفحة | [web/src/pages/tasks/TaskGroupPage.tsx](../../../packages/web/src/pages/tasks/TaskGroupPage.tsx) |
+| مكوّن واجهة | [web/src/components/tasks/BlockingRecordLinks.tsx](../../../packages/web/src/components/tasks/BlockingRecordLinks.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/CancelOpenTaskModal.tsx](../../../packages/web/src/components/tasks/CancelOpenTaskModal.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/CorrectResultButton.tsx](../../../packages/web/src/components/tasks/CorrectResultButton.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/OfficeCollectionButton.tsx](../../../packages/web/src/components/tasks/OfficeCollectionButton.tsx) |
@@ -970,6 +982,7 @@
 | مكوّن واجهة | [web/src/components/tasks/page/primitives.tsx](../../../packages/web/src/components/tasks/page/primitives.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/page/TaskHeaderCard.tsx](../../../packages/web/src/components/tasks/page/TaskHeaderCard.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/page/TaskOpsStrip.tsx](../../../packages/web/src/components/tasks/page/TaskOpsStrip.tsx) |
+| مكوّن واجهة | [web/src/components/tasks/ReceiptDocumentsModal.tsx](../../../packages/web/src/components/tasks/ReceiptDocumentsModal.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/ResultCorrectionMode.tsx](../../../packages/web/src/components/tasks/ResultCorrectionMode.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/ResultReasonModal.tsx](../../../packages/web/src/components/tasks/ResultReasonModal.tsx) |
 | مكوّن واجهة | [web/src/components/tasks/shared.tsx](../../../packages/web/src/components/tasks/shared.tsx) |
@@ -982,6 +995,7 @@
 | مكوّن واجهة | [web/src/components/tasks/types.ts](../../../packages/web/src/components/tasks/types.ts) |
 | تعريف نوع مهمة | [web/src/taskTypes/device_activation/CustomerSelfActivationModal.tsx](../../../packages/web/src/taskTypes/device_activation/CustomerSelfActivationModal.tsx) |
 | حالة (store/hook) | [web/src/hooks/useOpenTaskStore.ts](../../../packages/web/src/hooks/useOpenTaskStore.ts) |
+| مساعد/إعداد | [web/src/lib/receiptHtml.ts](../../../packages/web/src/lib/receiptHtml.ts) |
 | مساعد/إعداد | [web/src/lib/taskDateStatus.ts](../../../packages/web/src/lib/taskDateStatus.ts) |
 | مساعد/إعداد | [web/src/lib/taskDecisionLabels.ts](../../../packages/web/src/lib/taskDecisionLabels.ts) |
 | مساعد/إعداد | [web/src/lib/taskRoutes.ts](../../../packages/web/src/lib/taskRoutes.ts) |
@@ -1008,7 +1022,7 @@
 |---|---|
 | نوع/قاعدة مشتركة | [shared/taskResultPolicy.ts](../../../packages/shared/taskResultPolicy.ts) |
 
-<details><summary>الاختبارات (9)</summary>
+<details><summary>الاختبارات (10)</summary>
 
 | النوع | الملف |
 |---|---|
@@ -1020,6 +1034,7 @@
 | اختبار | [api/services/taskResultEntryPolicy.test.ts](../../../packages/api/services/taskResultEntryPolicy.test.ts) |
 | اختبار | [shared/taskResultPolicy.test.ts](../../../packages/shared/taskResultPolicy.test.ts) |
 | اختبار | [web/src/components/tasks/TaskResultEntryPolicy.test.ts](../../../packages/web/src/components/tasks/TaskResultEntryPolicy.test.ts) |
+| اختبار | [web/src/lib/receiptHtml.test.ts](../../../packages/web/src/lib/receiptHtml.test.ts) |
 | اختبار | [web/src/lib/taskDecisionLabels.test.ts](../../../packages/web/src/lib/taskDecisionLabels.test.ts) |
 
 </details>
@@ -1089,7 +1104,7 @@
 |---|---|
 | مسارات الصفحات | `/devices`، `/devices/:id`، `/installed-devices`، `/installed-devices/:id` |
 | مسارات الـ API | `/api/device-models`، `/api/device-parts`، `/api/devices`، `/api/installed-devices`، `/api/spare-parts` |
-| عدد الملفات | واجهة 31، خادم 15، اختبارات 10 |
+| عدد الملفات | واجهة 37، خادم 16، اختبارات 13 |
 
 #### الواجهة (Frontend)
 
@@ -1104,6 +1119,7 @@
 | صفحة | [web/src/pages/devices/sections/DeviceActivitySection.tsx](../../../packages/web/src/pages/devices/sections/DeviceActivitySection.tsx) |
 | صفحة | [web/src/pages/devices/sections/DeviceLifecycleSection.tsx](../../../packages/web/src/pages/devices/sections/DeviceLifecycleSection.tsx) |
 | صفحة | [web/src/pages/devices/sections/DeviceOverviewStrip.tsx](../../../packages/web/src/pages/devices/sections/DeviceOverviewStrip.tsx) |
+| صفحة | [web/src/pages/devices/sections/DeviceTaskActions.tsx](../../../packages/web/src/pages/devices/sections/DeviceTaskActions.tsx) |
 | صفحة | [web/src/pages/devices/sections/FinancialSection.tsx](../../../packages/web/src/pages/devices/sections/FinancialSection.tsx) |
 | صفحة | [web/src/pages/devices/sections/IdentitySection.tsx](../../../packages/web/src/pages/devices/sections/IdentitySection.tsx) |
 | صفحة | [web/src/pages/devices/sections/InstalledPartsSection.tsx](../../../packages/web/src/pages/devices/sections/InstalledPartsSection.tsx) |
@@ -1117,15 +1133,20 @@
 | صفحة | [web/src/pages/devices/sections/TechnicalHealthSection.tsx](../../../packages/web/src/pages/devices/sections/TechnicalHealthSection.tsx) |
 | صفحة | [web/src/pages/devices/sections/WarrantiesSection.tsx](../../../packages/web/src/pages/devices/sections/WarrantiesSection.tsx) |
 | مكوّن واجهة | [web/src/components/CustomerLookupField.tsx](../../../packages/web/src/components/CustomerLookupField.tsx) |
+| مكوّن واجهة | [web/src/components/devices/DeviceLocationEditModal.tsx](../../../packages/web/src/components/devices/DeviceLocationEditModal.tsx) |
+| مكوّن واجهة | [web/src/components/devices/DeviceLocationFields.tsx](../../../packages/web/src/components/devices/DeviceLocationFields.tsx) |
 | مكوّن واجهة | [web/src/components/devices/DevicePossessionTimeline.tsx](../../../packages/web/src/components/devices/DevicePossessionTimeline.tsx) |
 | مكوّن واجهة | [web/src/components/devices/DeviceStatusBadge.tsx](../../../packages/web/src/components/devices/DeviceStatusBadge.tsx) |
+| مكوّن واجهة | [web/src/components/devices/DeviceTaskCreateModal.tsx](../../../packages/web/src/components/devices/DeviceTaskCreateModal.tsx) |
 | مكوّن واجهة | [web/src/components/devices/ExternalDeviceRegistration.tsx](../../../packages/web/src/components/devices/ExternalDeviceRegistration.tsx) |
-| مكوّن واجهة | [web/src/components/devices/PartCard.tsx](../../../packages/web/src/components/devices/PartCard.tsx) |
 | مكوّن واجهة | [web/src/components/devices/PeriodicCommitmentBadge.tsx](../../../packages/web/src/components/devices/PeriodicCommitmentBadge.tsx) |
 | مكوّن واجهة | [web/src/components/devices/PossessionHolderChip.tsx](../../../packages/web/src/components/devices/PossessionHolderChip.tsx) |
 | مكوّن واجهة | [web/src/components/devices/PossessionTransferModal.tsx](../../../packages/web/src/components/devices/PossessionTransferModal.tsx) |
 | مكوّن واجهة | [web/src/components/devices/ServiceAgreementPaymentsModal.tsx](../../../packages/web/src/components/devices/ServiceAgreementPaymentsModal.tsx) |
 | مكوّن واجهة | [web/src/components/devices/TechnicalStateFields.tsx](../../../packages/web/src/components/devices/TechnicalStateFields.tsx) |
+| مساعد/إعداد | [web/src/lib/deviceParts.ts](../../../packages/web/src/lib/deviceParts.ts) |
+| مساعد/إعداد | [web/src/lib/deviceTaskCreation.ts](../../../packages/web/src/lib/deviceTaskCreation.ts) |
+| مساعد/إعداد | [web/src/lib/previewRows.ts](../../../packages/web/src/lib/previewRows.ts) |
 
 #### الخادم (Backend)
 
@@ -1138,6 +1159,7 @@
 | مسار API | [api/routes/spareParts.ts](../../../packages/api/routes/spareParts.ts) |
 | سياسة صلاحيات | [api/policies/devicePossessionPolicy.ts](../../../packages/api/policies/devicePossessionPolicy.ts) |
 | خدمة/منطق عمل | [api/services/catalogActiveStateService.ts](../../../packages/api/services/catalogActiveStateService.ts) |
+| خدمة/منطق عمل | [api/services/deviceLocationEdit.ts](../../../packages/api/services/deviceLocationEdit.ts) |
 | خدمة/منطق عمل | [api/services/deviceModelSalesBranchesService.ts](../../../packages/api/services/deviceModelSalesBranchesService.ts) |
 | خدمة/منطق عمل | [api/services/deviceOverview.ts](../../../packages/api/services/deviceOverview.ts) |
 | خدمة/منطق عمل | [api/services/devicePossessionProjection.ts](../../../packages/api/services/devicePossessionProjection.ts) |
@@ -1147,7 +1169,7 @@
 | خدمة/منطق عمل | [api/services/externalDeviceRegistration.ts](../../../packages/api/services/externalDeviceRegistration.ts) |
 | بنية/مساعد | [api/lib/installationGeoLevel.ts](../../../packages/api/lib/installationGeoLevel.ts) |
 
-<details><summary>الاختبارات (10)</summary>
+<details><summary>الاختبارات (13)</summary>
 
 | النوع | الملف |
 |---|---|
@@ -1160,6 +1182,9 @@
 | اختبار | [api/services/deviceTransferProjection.test.ts](../../../packages/api/services/deviceTransferProjection.test.ts) |
 | اختبار | [api/services/externalDeviceRegistration.test.ts](../../../packages/api/services/externalDeviceRegistration.test.ts) |
 | اختبار | [web/src/components/devices/PossessionHolderChip.test.ts](../../../packages/web/src/components/devices/PossessionHolderChip.test.ts) |
+| اختبار | [web/src/lib/deviceParts.test.ts](../../../packages/web/src/lib/deviceParts.test.ts) |
+| اختبار | [web/src/lib/deviceTaskCreation.test.ts](../../../packages/web/src/lib/deviceTaskCreation.test.ts) |
+| اختبار | [web/src/lib/previewRows.test.ts](../../../packages/web/src/lib/previewRows.test.ts) |
 | اختبار | [web/src/pages/deviceMediaEditing.contract.test.ts](../../../packages/web/src/pages/deviceMediaEditing.contract.test.ts) |
 
 </details>
@@ -1652,7 +1677,7 @@
 |---|---|
 | مسارات الصفحات | لا توجد صفحات (خادم فقط) |
 | مسارات الـ API | `/account-deletion`، `/api/app`، `/api/app/catalog/branches`، `/api/app/catalog/device-request-purposes`، `/api/app/catalog/devices`، `/api/app/notifications`، `/api/app/otp`، `/api/app/service-requests` |
-| عدد الملفات | واجهة 0، خادم 53، اختبارات 24 |
+| عدد الملفات | واجهة 0، خادم 54، اختبارات 25 |
 
 #### الخادم (Backend)
 
@@ -1679,6 +1704,7 @@
 | خدمة/منطق عمل | [api/services/appAccounts/appProfileService.ts](../../../packages/api/services/appAccounts/appProfileService.ts) |
 | خدمة/منطق عمل | [api/services/appBranchCatalogService.ts](../../../packages/api/services/appBranchCatalogService.ts) |
 | خدمة/منطق عمل | [api/services/appDeviceCatalogService.ts](../../../packages/api/services/appDeviceCatalogService.ts) |
+| خدمة/منطق عمل | [api/services/appNotifications/deviceRegistration.ts](../../../packages/api/services/appNotifications/deviceRegistration.ts) |
 | خدمة/منطق عمل | [api/services/appNotifications/fcmPushSender.ts](../../../packages/api/services/appNotifications/fcmPushSender.ts) |
 | خدمة/منطق عمل | [api/services/appNotifications/notificationCatalog.ts](../../../packages/api/services/appNotifications/notificationCatalog.ts) |
 | خدمة/منطق عمل | [api/services/appNotifications/notificationService.ts](../../../packages/api/services/appNotifications/notificationService.ts) |
@@ -1712,7 +1738,7 @@
 | بنية/مساعد | [api/middleware/appAuth.ts](../../../packages/api/middleware/appAuth.ts) |
 | بنية/مساعد | [api/middleware/rateLimit.ts](../../../packages/api/middleware/rateLimit.ts) |
 
-<details><summary>الاختبارات (24)</summary>
+<details><summary>الاختبارات (25)</summary>
 
 | النوع | الملف |
 |---|---|
@@ -1726,6 +1752,7 @@
 | اختبار | [api/services/appAccounts/appProfileService.test.ts](../../../packages/api/services/appAccounts/appProfileService.test.ts) |
 | اختبار | [api/services/appBranchCatalogService.test.ts](../../../packages/api/services/appBranchCatalogService.test.ts) |
 | اختبار | [api/services/appDeviceCatalogService.test.ts](../../../packages/api/services/appDeviceCatalogService.test.ts) |
+| اختبار | [api/services/appNotifications/deviceRegistration.integration.test.ts](../../../packages/api/services/appNotifications/deviceRegistration.integration.test.ts) |
 | اختبار | [api/services/appNotifications/notificationService.test.ts](../../../packages/api/services/appNotifications/notificationService.test.ts) |
 | اختبار | [api/services/appNotifications/notify.test.ts](../../../packages/api/services/appNotifications/notify.test.ts) |
 | اختبار | [api/services/appNotifications/outboxConsumer.test.ts](../../../packages/api/services/appNotifications/outboxConsumer.test.ts) |
@@ -1786,46 +1813,50 @@
 | مساعد/إعداد | [web/src/lib/deviceModelLabel.ts](../../../packages/web/src/lib/deviceModelLabel.ts) | الموظفون والأقسام، العقود، الأجهزة وقطع الغيار والأجهزة المركّبة، التوظيف (الشواغر، الطلبات، المقابلات، الدورات) |
 | مساعد/إعداد | [web/src/lib/geoPath.ts](../../../packages/web/src/lib/geoPath.ts) | المناطق الإدارية وخطوط السير، الزبائن |
 | مساعد/إعداد | [web/src/lib/geoUnitsCache.ts](../../../packages/web/src/lib/geoUnitsCache.ts) | المناطق الإدارية وخطوط السير، الزبائن، محرك المهام المشترك ومهامي |
+| مساعد/إعداد | [web/src/lib/historicalRoleLabels.ts](../../../packages/web/src/lib/historicalRoleLabels.ts) | الموظفون والأقسام، محرك المهام المشترك ومهامي |
+| مساعد/إعداد | [web/src/lib/paymentLabels.ts](../../../packages/web/src/lib/paymentLabels.ts) | العقود، الأجهزة وقطع الغيار والأجهزة المركّبة |
+| مساعد/إعداد | [web/src/lib/planningLabels.ts](../../../packages/web/src/lib/planningLabels.ts) | محرك المهام المشترك ومهامي، الاتصالات والمواعيد، التخطيط والجدولة |
 | مساعد/إعداد | [web/src/lib/worksInBranch.ts](../../../packages/web/src/lib/worksInBranch.ts) | الزبائن، الأسماء المقترحة وجلسات الترشيح |
-| مساعد/إعداد | [web/src/utils/addressUtils.ts](../../../packages/web/src/utils/addressUtils.ts) | الزبائن، طلبات الخدمة (عامة، فحص المياه، الأجهزة، الصيانة الدورية، الكفالة الذهبية)، محرك المهام المشترك ومهامي، الاتصالات والمواعيد |
+| مساعد/إعداد | [web/src/utils/addressUtils.ts](../../../packages/web/src/utils/addressUtils.ts) | الزبائن، طلبات الخدمة (عامة، فحص المياه، الأجهزة، الصيانة الدورية، الكفالة الذهبية)، محرك المهام المشترك ومهامي، الاتصالات والمواعيد، الزيارات الميدانية وزياراتي |
 | سياسة صلاحيات | [api/policies/maintenanceResultPolicy.ts](../../../packages/api/policies/maintenanceResultPolicy.ts) | الصيانة والأعطال، الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | خدمة/منطق عمل | [api/services/activeSameTypeTask.ts](../../../packages/api/services/activeSameTypeTask.ts) | محرك المهام المشترك ومهامي، الاتصالات والمواعيد، طلبات الخدمة (عامة، فحص المياه، الأجهزة، الصيانة الدورية، الكفالة الذهبية) |
 | خدمة/منطق عمل | [api/services/collectionReversal.ts](../../../packages/api/services/collectionReversal.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/contactTabScope.ts](../../../packages/api/services/contactTabScope.ts) | الزبائن، الهدايا، الأجهزة وقطع الغيار والأجهزة المركّبة، الاتصالات والمواعيد |
 | خدمة/منطق عمل | [api/services/currentTaskLocation.ts](../../../packages/api/services/currentTaskLocation.ts) | الزيارات الميدانية وزياراتي، الاتصالات والمواعيد |
-| خدمة/منطق عمل | [api/services/daySchedule.ts](../../../packages/api/services/daySchedule.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي، الاتصالات والمواعيد، الموظفون والأقسام، محرك المهام المشترك ومهامي |
+| خدمة/منطق عمل | [api/services/customerPartsStock.ts](../../../packages/api/services/customerPartsStock.ts) | الزبائن، الصيانة والأعطال، محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/deliveryReversal.ts](../../../packages/api/services/deliveryReversal.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/deviceActivityContext.ts](../../../packages/api/services/deviceActivityContext.ts) | العقود، الأجهزة وقطع الغيار والأجهزة المركّبة، محرك المهام المشترك ومهامي، تسليم وتركيب وتشغيل وفك الأجهزة |
 | خدمة/منطق عمل | [api/services/deviceDemoReversal.ts](../../../packages/api/services/deviceDemoReversal.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/deviceLifecycleTimeline.ts](../../../packages/api/services/deviceLifecycleTimeline.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، تسليم وتركيب وتشغيل وفك الأجهزة |
+| خدمة/منطق عمل | [api/services/deviceOfferPricing.ts](../../../packages/api/services/deviceOfferPricing.ts) | العقود، الزبائن، محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/fxRates.ts](../../../packages/api/services/fxRates.ts) | العقود، تحصيل الذمم، الصيانة والأعطال، الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | خدمة/منطق عمل | [api/services/goldenCardDeliveryReversal.ts](../../../packages/api/services/goldenCardDeliveryReversal.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/goldenOfferReversal.ts](../../../packages/api/services/goldenOfferReversal.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/installationActivationReversal.ts](../../../packages/api/services/installationActivationReversal.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
-| خدمة/منطق عمل | [api/services/maintenanceApproval.ts](../../../packages/api/services/maintenanceApproval.ts) | الصيانة والأعطال، محرك المهام المشترك ومهامي |
+| خدمة/منطق عمل | [api/services/maintenanceApproval.ts](../../../packages/api/services/maintenanceApproval.ts) | الصيانة والأعطال، الزبائن، محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/maintenanceAttemptJournal.ts](../../../packages/api/services/maintenanceAttemptJournal.ts) | الصيانة والأعطال، الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | خدمة/منطق عمل | [api/services/maintenanceDevice.ts](../../../packages/api/services/maintenanceDevice.ts) | الصيانة والأعطال، محرك المهام المشترك ومهامي |
 | خدمة/منطق عمل | [api/services/maintenanceReversal.ts](../../../packages/api/services/maintenanceReversal.ts) | الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | خدمة/منطق عمل | [api/services/periodicCommitmentLabels.ts](../../../packages/api/services/periodicCommitmentLabels.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، الاتصالات والمواعيد، تسليم وتركيب وتشغيل وفك الأجهزة، التخطيط والجدولة |
 | خدمة/منطق عمل | [api/services/referralCredit.ts](../../../packages/api/services/referralCredit.ts) | الهدايا، التقارير |
+| خدمة/منطق عمل | [api/services/referralSheetCapacity.ts](../../../packages/api/services/referralSheetCapacity.ts) | الأسماء المقترحة وجلسات الترشيح، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/resultReason.ts](../../../packages/api/services/resultReason.ts) | الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
+| خدمة/منطق عمل | [api/services/resultReceipts.ts](../../../packages/api/services/resultReceipts.ts) | خدمات الكفالة، الصيانة والأعطال، الأجهزة وقطع الغيار والأجهزة المركّبة، العقود، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/resultRevertChannel.ts](../../../packages/api/services/resultRevertChannel.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي، الهدايا |
 | خدمة/منطق عمل | [api/services/serviceAgreementPayments.ts](../../../packages/api/services/serviceAgreementPayments.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، العقود |
 | خدمة/منطق عمل | [api/services/taskListItemSync.ts](../../../packages/api/services/taskListItemSync.ts) | الاتصالات والمواعيد، الزيارات الميدانية وزياراتي |
-| خدمة/منطق عمل | [api/services/teamDisplay.ts](../../../packages/api/services/teamDisplay.ts) | الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | خدمة/منطق عمل | [api/services/teamMove.ts](../../../packages/api/services/teamMove.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي |
-| خدمة/منطق عمل | [api/services/teamTypes.ts](../../../packages/api/services/teamTypes.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي، الاتصالات والمواعيد، الموظفون والأقسام، محرك المهام المشترك ومهامي |
 | اختبار | [api/policies/maintenanceResultPolicy.test.ts](../../../packages/api/policies/maintenanceResultPolicy.test.ts) | الصيانة والأعطال، الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | اختبار | [api/services/collectionReversal.test.ts](../../../packages/api/services/collectionReversal.test.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
-| اختبار | [api/services/daySchedule.test.ts](../../../packages/api/services/daySchedule.test.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي، الاتصالات والمواعيد، الموظفون والأقسام، محرك المهام المشترك ومهامي |
 | اختبار | [api/services/deliveryReversal.test.ts](../../../packages/api/services/deliveryReversal.test.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
+| اختبار | [api/services/deviceOfferPricing.test.ts](../../../packages/api/services/deviceOfferPricing.test.ts) | العقود، الزبائن، محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | اختبار | [api/services/fxRates.test.ts](../../../packages/api/services/fxRates.test.ts) | العقود، تحصيل الذمم، الصيانة والأعطال، الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | اختبار | [api/services/goldenCardDeliveryReversal.test.ts](../../../packages/api/services/goldenCardDeliveryReversal.test.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
-| اختبار | [api/services/maintenanceApproval.test.ts](../../../packages/api/services/maintenanceApproval.test.ts) | الصيانة والأعطال، محرك المهام المشترك ومهامي |
+| اختبار | [api/services/maintenanceApproval.test.ts](../../../packages/api/services/maintenanceApproval.test.ts) | الصيانة والأعطال، الزبائن، محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي |
 | اختبار | [api/services/referralCredit.contract.test.ts](../../../packages/api/services/referralCredit.contract.test.ts) | الهدايا، التقارير |
-| اختبار | [api/services/teamDisplay.test.ts](../../../packages/api/services/teamDisplay.test.ts) | الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
+| اختبار | [api/services/referralSheetCapacity.test.ts](../../../packages/api/services/referralSheetCapacity.test.ts) | الأسماء المقترحة وجلسات الترشيح، الزيارات الميدانية وزياراتي |
+| اختبار | [api/services/resultReceipts.test.ts](../../../packages/api/services/resultReceipts.test.ts) | خدمات الكفالة، الصيانة والأعطال، الأجهزة وقطع الغيار والأجهزة المركّبة، العقود، الزيارات الميدانية وزياراتي |
 | اختبار | [api/services/teamMove.test.ts](../../../packages/api/services/teamMove.test.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي |
-| اختبار | [api/services/teamTypes.test.ts](../../../packages/api/services/teamTypes.test.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي، الاتصالات والمواعيد، الموظفون والأقسام، محرك المهام المشترك ومهامي |
 | اختبار | [web/src/lib/callDateTime.test.ts](../../../packages/web/src/lib/callDateTime.test.ts) | الزبائن، الاتصالات والمواعيد |
 | اختبار | [web/src/lib/worksInBranch.test.ts](../../../packages/web/src/lib/worksInBranch.test.ts) | الزبائن، الأسماء المقترحة وجلسات الترشيح |
 
@@ -1869,6 +1900,7 @@
 | مكوّن واجهة | [web/src/components/ui/ProfileBreadcrumbBar.tsx](../../../packages/web/src/components/ui/ProfileBreadcrumbBar.tsx) | الكل |
 | مكوّن واجهة | [web/src/components/ui/ProfileTabsBar.tsx](../../../packages/web/src/components/ui/ProfileTabsBar.tsx) | الكل |
 | مكوّن واجهة | [web/src/components/ui/Select.tsx](../../../packages/web/src/components/ui/Select.tsx) | الكل |
+| مكوّن واجهة | [web/src/components/ui/ShowAllButton.tsx](../../../packages/web/src/components/ui/ShowAllButton.tsx) | الكل |
 | مكوّن واجهة | [web/src/components/ui/Tabs.tsx](../../../packages/web/src/components/ui/Tabs.tsx) | الكل |
 | مكوّن واجهة | [web/src/components/ui/Toggle.tsx](../../../packages/web/src/components/ui/Toggle.tsx) | الكل |
 | حالة (store/hook) | [web/src/hooks/useBranchContextStore.ts](../../../packages/web/src/hooks/useBranchContextStore.ts) | الكل |
@@ -1882,6 +1914,7 @@
 | مساعد/إعداد | [web/src/index.css](../../../packages/web/src/index.css) | الكل |
 | مساعد/إعداد | [web/src/layout/MainLayout.tsx](../../../packages/web/src/layout/MainLayout.tsx) | الكل |
 | مساعد/إعداد | [web/src/lib/api.ts](../../../packages/web/src/lib/api.ts) | الكل |
+| مساعد/إعداد | [web/src/lib/apiFailure.ts](../../../packages/web/src/lib/apiFailure.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/authFetch.ts](../../../packages/web/src/lib/authFetch.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/branchContext.ts](../../../packages/web/src/lib/branchContext.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/branchScope.ts](../../../packages/web/src/lib/branchScope.ts) | الكل |
@@ -1891,12 +1924,13 @@
 | مساعد/إعداد | [web/src/lib/dialogs.ts](../../../packages/web/src/lib/dialogs.ts) | 20 أقسام |
 | مساعد/إعداد | [web/src/lib/googleMaps.ts](../../../packages/web/src/lib/googleMaps.ts) | 7 أقسام |
 | مساعد/إعداد | [web/src/lib/hiddenFeatures.ts](../../../packages/web/src/lib/hiddenFeatures.ts) | الكل |
-| مساعد/إعداد | [web/src/lib/requestReference.ts](../../../packages/web/src/lib/requestReference.ts) | الكل |
+| مساعد/إعداد | [web/src/lib/requestReference.ts](../../../packages/web/src/lib/requestReference.ts) | 11 أقسام |
 | مساعد/إعداد | [web/src/lib/sectionBranchReach.ts](../../../packages/web/src/lib/sectionBranchReach.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/serverErrorCode.ts](../../../packages/web/src/lib/serverErrorCode.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/trpc-contract.ts](../../../packages/web/src/lib/trpc-contract.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/trpc.ts](../../../packages/web/src/lib/trpc.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/types.ts](../../../packages/web/src/lib/types.ts) | الكل |
+| مساعد/إعداد | [web/src/lib/uiErrors.ts](../../../packages/web/src/lib/uiErrors.ts) | 11 أقسام |
 | مساعد/إعداد | [web/src/lib/uiId.ts](../../../packages/web/src/lib/uiId.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/uploadFile.ts](../../../packages/web/src/lib/uploadFile.ts) | الكل |
 | مساعد/إعداد | [web/src/lib/uploadMedia.ts](../../../packages/web/src/lib/uploadMedia.ts) | الكل |
@@ -1921,12 +1955,15 @@
 | tRPC | [api/trpc/router.ts](../../../packages/api/trpc/router.ts) | الكل |
 | خدمة/منطق عمل | [api/services/authorizationService.ts](../../../packages/api/services/authorizationService.ts) | الكل |
 | خدمة/منطق عمل | [api/services/branchViewService.ts](../../../packages/api/services/branchViewService.ts) | 10 أقسام |
+| خدمة/منطق عمل | [api/services/daySchedule.ts](../../../packages/api/services/daySchedule.ts) | 9 أقسام |
 | خدمة/منطق عمل | [api/services/deviceClass.ts](../../../packages/api/services/deviceClass.ts) | الكل |
 | خدمة/منطق عمل | [api/services/media/mediaAttachments.ts](../../../packages/api/services/media/mediaAttachments.ts) | الكل |
 | خدمة/منطق عمل | [api/services/media/mediaInspect.ts](../../../packages/api/services/media/mediaInspect.ts) | الكل |
 | خدمة/منطق عمل | [api/services/media/mediaOwnership.ts](../../../packages/api/services/media/mediaOwnership.ts) | الكل |
 | خدمة/منطق عمل | [api/services/media/mediaService.ts](../../../packages/api/services/media/mediaService.ts) | الكل |
 | خدمة/منطق عمل | [api/services/media/mediaStorage.ts](../../../packages/api/services/media/mediaStorage.ts) | الكل |
+| خدمة/منطق عمل | [api/services/teamDisplay.ts](../../../packages/api/services/teamDisplay.ts) | 6 أقسام |
+| خدمة/منطق عمل | [api/services/teamTypes.ts](../../../packages/api/services/teamTypes.ts) | 9 أقسام |
 | خدمة/منطق عمل | [api/services/uncoveredReceivables.ts](../../../packages/api/services/uncoveredReceivables.ts) | الكل |
 | خدمة/منطق عمل | [api/services/webDeviceAccessPolicy.ts](../../../packages/api/services/webDeviceAccessPolicy.ts) | الكل |
 | خدمة/منطق عمل | [api/services/zoneMapStudy.ts](../../../packages/api/services/zoneMapStudy.ts) | الكل |
@@ -1959,6 +1996,7 @@
 | النوع | الملف | يستخدمه |
 |---|---|---|
 | نوع/قاعدة مشتركة | [shared/branchReach.ts](../../../packages/shared/branchReach.ts) | الكل |
+| نوع/قاعدة مشتركة | [shared/deviceDiscountPrice.ts](../../../packages/shared/deviceDiscountPrice.ts) | الكل |
 | نوع/قاعدة مشتركة | [shared/displayLabels.ts](../../../packages/shared/displayLabels.ts) | الكل |
 | نوع/قاعدة مشتركة | [shared/fx.ts](../../../packages/shared/fx.ts) | الكل |
 | نوع/قاعدة مشتركة | [shared/index.ts](../../../packages/shared/index.ts) | الكل |
@@ -1971,7 +2009,7 @@
 | نوع/قاعدة مشتركة | [shared/types/authorization.ts](../../../packages/shared/types/authorization.ts) | الكل |
 | نوع/قاعدة مشتركة | [shared/zoneMapWire.ts](../../../packages/shared/zoneMapWire.ts) | الكل |
 
-<details><summary>الاختبارات (38)</summary>
+<details><summary>الاختبارات (47)</summary>
 
 | النوع | الملف |
 |---|---|
@@ -1992,16 +2030,23 @@
 | اختبار | [api/services/authorizationScopeCatalog.test.ts](../../../packages/api/services/authorizationScopeCatalog.test.ts) |
 | اختبار | [api/services/branchReachAuthorization.test.ts](../../../packages/api/services/branchReachAuthorization.test.ts) |
 | اختبار | [api/services/branchViewService.test.ts](../../../packages/api/services/branchViewService.test.ts) |
+| اختبار | [api/services/customerPartsStock.integration.test.ts](../../../packages/api/services/customerPartsStock.integration.test.ts) |
+| اختبار | [api/services/daySchedule.test.ts](../../../packages/api/services/daySchedule.test.ts) |
 | اختبار | [api/services/deviceActivityLog.integration.test.ts](../../../packages/api/services/deviceActivityLog.integration.test.ts) |
 | اختبار | [api/services/deviceClass.test.ts](../../../packages/api/services/deviceClass.test.ts) |
+| اختبار | [api/services/deviceLocationEdit.integration.test.ts](../../../packages/api/services/deviceLocationEdit.integration.test.ts) |
+| اختبار | [api/services/deviceOfferPricing.integration.test.ts](../../../packages/api/services/deviceOfferPricing.integration.test.ts) |
 | اختبار | [api/services/media/mediaAttachments.test.ts](../../../packages/api/services/media/mediaAttachments.test.ts) |
 | اختبار | [api/services/media/mediaStorage.test.ts](../../../packages/api/services/media/mediaStorage.test.ts) |
 | اختبار | [api/services/mediatorNameSync.contract.test.ts](../../../packages/api/services/mediatorNameSync.contract.test.ts) |
 | اختبار | [api/services/periodicNextFromExecutionDate.contract.test.ts](../../../packages/api/services/periodicNextFromExecutionDate.contract.test.ts) |
 | اختبار | [api/services/taskActivityAudit.integration.test.ts](../../../packages/api/services/taskActivityAudit.integration.test.ts) |
 | اختبار | [api/services/taskPathStuckStates.contract.test.ts](../../../packages/api/services/taskPathStuckStates.contract.test.ts) |
+| اختبار | [api/services/teamDisplay.test.ts](../../../packages/api/services/teamDisplay.test.ts) |
+| اختبار | [api/services/teamTypes.test.ts](../../../packages/api/services/teamTypes.test.ts) |
 | اختبار | [api/services/webDeviceAccessPolicy.test.ts](../../../packages/api/services/webDeviceAccessPolicy.test.ts) |
 | اختبار | [api/utils/appErrors.test.ts](../../../packages/api/utils/appErrors.test.ts) |
+| اختبار | [shared/maintenanceProblemOutcome.test.ts](../../../packages/shared/maintenanceProblemOutcome.test.ts) |
 | اختبار | [shared/permissionScopeSupport.test.ts](../../../packages/shared/permissionScopeSupport.test.ts) |
 | اختبار | [shared/stationOrder.test.ts](../../../packages/shared/stationOrder.test.ts) |
 | اختبار | [shared/zoneMapWire.test.ts](../../../packages/shared/zoneMapWire.test.ts) |
@@ -2009,9 +2054,11 @@
 | اختبار | [web/src/components/SmartTable.layout.test.ts](../../../packages/web/src/components/SmartTable.layout.test.ts) |
 | اختبار | [web/src/components/tableExport.test.ts](../../../packages/web/src/components/tableExport.test.ts) |
 | اختبار | [web/src/layout/MainLayout.navigation.contract.test.ts](../../../packages/web/src/layout/MainLayout.navigation.contract.test.ts) |
+| اختبار | [web/src/lib/apiFailure.test.ts](../../../packages/web/src/lib/apiFailure.test.ts) |
 | اختبار | [web/src/lib/requestReference.test.ts](../../../packages/web/src/lib/requestReference.test.ts) |
 | اختبار | [web/src/lib/sectionBranchReach.test.ts](../../../packages/web/src/lib/sectionBranchReach.test.ts) |
 | اختبار | [web/src/lib/serverErrorCode.test.ts](../../../packages/web/src/lib/serverErrorCode.test.ts) |
+| اختبار | [web/src/lib/uiErrors.test.ts](../../../packages/web/src/lib/uiErrors.test.ts) |
 | اختبار | [web/src/lib/uiId.test.ts](../../../packages/web/src/lib/uiId.test.ts) |
 
 </details>
