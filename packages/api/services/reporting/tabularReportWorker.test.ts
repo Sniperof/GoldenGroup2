@@ -46,7 +46,7 @@ test('streaming export uses a cursor, temporary file, and guaranteed cleanup', (
   assert.match(service, /FETCH FORWARD 1000/);
   assert.doesNotMatch(service, /buildTabularReportExcel\(definition, rows\.map/);
   assert.match(exporter, /WorkbookWriter/);
-  assert.match(exporter, /maxDataRowsPerSheet = 1_048_572/);
+  assert.match(exporter, /maxDataRowsPerSheet = 1_048_571/);
   assert.match(route, /res\.download\(output\.filePath/);
   assert.match(route, /output\.cleanup\(\)/);
 });
