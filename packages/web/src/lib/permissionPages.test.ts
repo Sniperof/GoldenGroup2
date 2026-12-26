@@ -84,6 +84,21 @@ test('shared task keys survive closing or emptying one task page', () => {
   assert.equal(applyPreset(catalog, g, page('demo'), 'view', 'BRANCH')['tasks.results.record'], 'ASSIGNED');
 });
 
+test('the field team keeps carrying out its visits when the branch visits page is closed', () => {
+  const before: Grants = {
+    'field_visits.view': 'BRANCH', 'field_visits.edit': 'BRANCH', 'marketing_visits.update_result': 'ASSIGNED',
+    'field_visits.reassign_team': 'BRANCH', 'field_visits.my_visits.view': 'ASSIGNED',
+  };
+  const after = closePage(catalog, before, page('field_visits'));
+  assert.deepEqual(after, {
+    'field_visits.edit': 'BRANCH', 'marketing_visits.update_result': 'ASSIGNED', 'field_visits.my_visits.view': 'ASSIGNED',
+  });
+  const mine = page('my_visits').entries.map(e => e.key);
+  for (const key of ['field_visits.edit', 'marketing_visits.update_result', 'tasks.results.record']) assert.ok(mine.includes(key), key);
+  const edit = page('my_visits').entries.find(e => e.key === 'field_visits.edit')!;
+  assert.equal(grantKey(catalog, { 'field_visits.my_visits.view': 'ASSIGNED' }, edit, 'ASSIGNED')['field_visits.view'], undefined);
+});
+
 test('changing the page scope moves its keys but keeps deliberate exceptions', () => {
   const g: Grants = { 'clients.view_list': 'ASSIGNED', 'clients.edit': 'ASSIGNED', 'clients.create': 'BRANCH', 'clients.devices.view': 'BRANCH' };
   const wide = changePageScope(catalog, g, page('clients'), 'ASSIGNED', 'GLOBAL');

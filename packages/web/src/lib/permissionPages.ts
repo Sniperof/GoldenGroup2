@@ -76,6 +76,13 @@ export interface Page extends PageDef {
 export interface Section { id: string; label: string; pages: Page[] }
 
 const ALL_TASKS = 'مشترك: ينطبق على كل صفحات المهام';
+/** The field team carries out its visits from «زياراتي», without opening the branch's visits page. */
+const VISIT_WORK = 'مشترك بين «زياراتي» و«الزيارات الميدانية»، ويبقى إذا أُغلقت إحداهما';
+const visitDaily: EntryDef[] = [
+  ['field_visits.edit', 'ينفّذ الزيارة ويعدّلها', { shared: VISIT_WORK }],
+  // The maintenance result is still saved under this older key.
+  ['marketing_visits.update_result', 'يسجّل نتيجة الصيانة داخل الزيارة', { shared: VISIT_WORK }],
+];
 const taskDaily: EntryDef[] = [
   ['open_tasks.view', 'يفتح تفاصيل المهمة', { shared: ALL_TASKS }],
   ['open_tasks.edit', 'يعدّل المهمة ويسندها لفريق', { shared: ALL_TASKS }],
@@ -113,7 +120,10 @@ export const SECTION_DEFS: SectionDef[] = [
   { id: 'home', label: 'الرئيسية', pages: [
     { id: 'my_tasks', label: 'مهامي', noun: 'المهام', gate: ['tasks.my_customers.view'] },
     { id: 'my_visits', label: 'زياراتي', noun: 'الزيارات', gate: ['field_visits.my_visits.view'],
-      daily: [['field_visits.create_instant', 'ينشئ زيارة فورية']] },
+      daily: [
+        ['field_visits.create_instant', 'ينشئ زيارة فورية'], ...visitDaily,
+        ['tasks.results.record', 'يسجّل نتيجة المهمة', { shared: ALL_TASKS }],
+      ] },
     { id: 'alerts', label: 'تنبيهات المتابعة', noun: 'التنبيهات', gate: ['tasks.supervisor_alerts.view'] },
   ] },
   { id: 'sales', label: 'المبيعات والزبائن', pages: [
@@ -201,7 +211,7 @@ export const SECTION_DEFS: SectionDef[] = [
       props: [['planning.schedule.appear', 'يظهر في جدولة الفرق']] },
     { id: 'field_visits', label: 'الزيارات الميدانية', noun: 'الزيارات', gate: ['field_visits.view'], insideTitle: 'ماذا يرى أيضاً؟',
       tabs: [['marketing_visits.view', 'زيارات التسويق']],
-      daily: [['field_visits.edit', 'يعدّل الزيارة'], ['marketing_visits.update_result', 'يسجّل نتيجة زيارة التسويق']],
+      daily: visitDaily,
       sensitive: [['field_visits.reassign_team', 'يغيّر فريق الزيارة'], ['field_visits.edit_results', 'يتراجع عن نتائج الزيارة ويعيد إدخالها'], ['field_visits.reopen_closed', 'يفتح زيارة مُقفلة']] },
     taskPage('delivery', 'تسليم الأجهزة', 'المهام', 'tasks.delivery.view', [['tasks.create.device_delivery', 'ينشئ مهمة تسليم']]),
     taskPage('installation', 'تركيب الأجهزة', 'المهام', 'tasks.installation.view', [['tasks.create.device_installation', 'ينشئ مهمة تركيب']]),
