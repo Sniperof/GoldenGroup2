@@ -90,6 +90,7 @@ export async function loadContractCreationContext(
             fv.reassigned_supervisor_id,
             fv.reassigned_technician_id,
             fv.reassigned_trainee_id,
+            fv.reassigned_team_snapshot,
             c.name AS client_name,
             c.mobile AS client_mobile,
             c.contacts AS client_contacts,

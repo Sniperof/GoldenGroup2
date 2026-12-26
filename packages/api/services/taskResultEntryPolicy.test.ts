@@ -9,7 +9,7 @@ test('emergency result mutations require the exact visit result context', () => 
   );
   const guardedMutations = route.match(
     // Only the atomic approval may write. All wizard phases are a client draft.
-    /router\.(?:put|post)\('[^']+', requirePermission\('[^']+'(?:, '[^']+')*\), requireVisitResultContext/g,
+    /router\.(?:put|post)\('[^']+', requirePermission\([^)]+\), requireVisitResultContext/g,
   ) ?? [];
 
   assert.equal(guardedMutations.length, 1);

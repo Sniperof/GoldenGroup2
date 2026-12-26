@@ -1,7 +1,6 @@
 import { issueTaskResultReceipt } from '../services/resultReceipts.js';
 import { maintenanceClosers } from '../services/contractClosers.js';
 import { confirmRestoredOperation } from '../services/maintenanceDevice.js';
-import {getVisitTeamEmployeeIds} from '../policies/fieldVisitPolicy.js';
 /** DEF-045: one atomic approval per active visit attempt. */
 
 import { MaintenanceInputError, validateAttempt, validateReading } from '../services/maintenanceApproval.js';
@@ -15,6 +14,8 @@ import { requireAuth } from '../middleware/auth.js';
 import { getOrBuildAuthContext, requirePermission } from '../middleware/permission.js';
 import {
   canReadMaintenanceResult,
+  canRecordMaintenanceResult,
+  MAINTENANCE_RECORD_KEYS,
   MAINTENANCE_RESULT_READ_KEYS,
   type MaintenanceResultSubject,
 } from '../policies/maintenanceResultPolicy.js';
@@ -44,7 +45,6 @@ import {
 } from '../services/emergencyDirectWorkshopRetrieval.js';
 import { ResultValidationError, TECH_STATE_COLUMN_MAP } from '../services/visitTaskResultReflection.js';
 
-import { authorize } from '../services/authorizationService.js';
 
 import { assertVisitEditable, loadVisitEditState } from '../services/visitResultRevert.js';
 import { ensureMaintenanceSnapshot, writeMaintenanceJournal } from '../services/maintenanceAttemptJournal.js';
@@ -315,21 +315,19 @@ async function requireVisitResultContext(req: any, res: any, next: any) {
       });
     }
     const authContext = await getOrBuildAuthContext(req);
-    const permission=context.visitStatus==='completed'?'field_visits.edit_results':'marketing_visits.update_result';
-    if(!authContext.isSuperAdmin && authContext.grants.find(g=>g.permission===permission)?.scope==='ASSIGNED'){
-      const employee=await actorEmployeeId(authContext.userId);
-      if(!employee||!getVisitTeamEmployeeIds(context).includes(employee))return res.status(403).json({error:'المهمة غير مسندة إليك'});
+    const completed = context.visitStatus === 'completed';
+    const access = canRecordMaintenanceResult(authContext, context, completed, await actorEmployeeId(authContext.userId));
+    if (!access.allowed) {
+      return res.status(403).json({
+        error: access.reason === 'ASSIGNMENT_FORBIDDEN' ? 'المهمة غير مسندة إليك'
+          : completed ? 'تعديل نتيجة الصيانة بعد اكتمال الزيارة يحتاج صلاحية تعديل نتائج الزيارة'
+            : 'ليس لديك صلاحية تسجيل نتيجة الصيانة',
+      });
     }
-    if (context.visitStatus !== 'completed') {
+    if (!completed) {
       // Documenting the attempt while the visit is open (DEC-004 D9).
-      if (!authorize(authContext, { permission: 'marketing_visits.update_result', branchId: Number(context.branchId) }).allowed) {
-        return res.status(403).json({ error: 'ليس لديك صلاحية تسجيل نتيجة الصيانة' });
-      }
       req.visitTaskResultContext = context;
       return next();
-    }
-    if (!authorize(authContext, { permission: 'field_visits.edit_results', branchId: Number(context.branchId) }).allowed) {
-      return res.status(403).json({ error: 'تعديل نتيجة الصيانة بعد اكتمال الزيارة يحتاج صلاحية تعديل نتائج الزيارة' });
     }
     try {
       assertVisitEditable(await loadVisitEditState(pool, Number(context.visitId)), { completingSession: true });
@@ -359,7 +357,7 @@ function attemptOf(req: any) {
 // grant reads only a task on a visit whose team includes the actor.
 
 const VISIT_TEAM_COLUMNS = `fv.branch_id, fv.team_snapshot, fv.reassigned_supervisor_id,
-       fv.reassigned_technician_id, fv.reassigned_trainee_id`;
+       fv.reassigned_technician_id, fv.reassigned_trainee_id, fv.reassigned_team_snapshot`;
 
 async function actorEmployeeId(userId: number): Promise<number | null> {
   const { rows } = await pool.query(
@@ -825,7 +823,7 @@ async function applyReading(db:PoolClient, taskId:number, meta:any, phase:'pre'|
 
 }
 
-router.post('/:taskId/approve', requirePermission('marketing_visits.update_result', 'field_visits.edit_results'), requireVisitResultContext, async (req,res)=>{
+router.post('/:taskId/approve', requirePermission(...MAINTENANCE_RECORD_KEYS, 'field_visits.edit_results'), requireVisitResultContext, async (req,res)=>{
   const db=await pool.connect();
   const draft=req.body;
   const {visitTaskId,openTaskId:taskId}=attemptOf(req);
@@ -850,11 +848,8 @@ router.post('/:taskId/approve', requirePermission('marketing_visits.update_resul
       if(prior.rows[0]?.revert_operation_id)await db.query("SELECT set_config('app.reference_id',$1,true)",[String(prior.rows[0].revert_operation_id)]);
       if(!prior.rowCount) throw new ResultValidationError('يجب التراجع عن النتيجة أولاً',409);
     }
-    const permission=context.visitStatus==='completed'?'field_visits.edit_results':'marketing_visits.update_result';
-    if(req.authContext?.grants.find(g=>g.permission===permission)?.scope==='ASSIGNED'&&!req.authContext.isSuperAdmin){
-      const actor=await actorEmployeeId(recordedBy);
-      if(!actor||!getVisitTeamEmployeeIds(locked).includes(actor))throw new ResultValidationError('تغيّر إسناد المهمة',403);
-    }
+    if(!canRecordMaintenanceResult(req.authContext!,{...locked,branch_id:Number(context.branchId)},context.visitStatus==='completed',await actorEmployeeId(recordedBy)).allowed)
+      throw new ResultValidationError('تغيّر إسناد المهمة',403);
     await db.query("SELECT set_config('app.visit_task_id',$1,true),set_config('app.change_context',$2,true)",[String(visitTaskId),context.visitStatus==='completed'?'result_redo':'visit_result']);
     const meta=await getTaskMeta(taskId,db);
     const problemRequestId = meta?.problemServiceRequestId ?? meta?.sourceServiceRequestId ?? null;

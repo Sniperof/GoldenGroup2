@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AuthContext, ScopeType } from '@golden-crm/shared';
-import { canReadMaintenanceResult } from './maintenanceResultPolicy.js';
+import { canReadMaintenanceResult, canRecordMaintenanceResult } from './maintenanceResultPolicy.js';
 
 function context(grants: Array<[string, ScopeType]>, options: { allowedBranchIds?: number[]; isSuperAdmin?: boolean } = {}): AuthContext {
   return {
@@ -23,6 +23,23 @@ const visit = (supervisor: number, technician: number) => ({
 });
 const taskInBranch6 = { branchId: 6, visits: [visit(31, 44)] };
 const taskInBranch9 = { branchId: 9, visits: [visit(31, 44)] };
+
+test('either the unified key or the older one records an open maintenance result', () => {
+  for (const key of ['tasks.results.record', 'marketing_visits.update_result']) {
+    const branch = context([[key, 'BRANCH']]);
+    assert.equal(canRecordMaintenanceResult(branch, visit(31, 44), false, 99).allowed, true, key);
+    assert.equal(canRecordMaintenanceResult(branch, { ...visit(31, 44), branch_id: 9 }, false, 99).allowed, false, key);
+    const own = context([[key, 'ASSIGNED']]);
+    assert.equal(canRecordMaintenanceResult(own, visit(31, 44), false, 44).allowed, true, key);
+    assert.equal(canRecordMaintenanceResult(own, visit(31, 44), false, 99).allowed, false, key);
+    // A completed visit is the results editor's, whatever the recording key.
+    assert.equal(canRecordMaintenanceResult(branch, visit(31, 44), true, 44).allowed, false, key);
+  }
+  // A narrow key does not hide a wider one.
+  const both = context([['tasks.results.record', 'ASSIGNED'], ['marketing_visits.update_result', 'BRANCH']]);
+  assert.equal(canRecordMaintenanceResult(both, visit(31, 44), false, 99).allowed, true);
+  assert.equal(canRecordMaintenanceResult(context([['field_visits.edit_results', 'BRANCH']]), visit(31, 44), true, null).allowed, true);
+});
 
 // The reported case: a supervisor holding only the SAVE key could save parts
 // and never read them back (staging role 5, 2026-11-04).

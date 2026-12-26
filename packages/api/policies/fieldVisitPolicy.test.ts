@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { AuthContext, ScopeType } from '@golden-crm/shared';
 import {
   canEditFieldVisit,
+  getVisitTeamEmployeeIds,
   canViewFieldVisit,
   canViewFieldVisitOrOwn,
   getFieldVisitListAccessPlan,
@@ -87,21 +88,40 @@ test('management GLOBAL, BRANCH, and super-admin paths remain explicit', () => {
     canViewFieldVisitOrOwn(branchView, { ...ownVisit, branch_id: 9 }, null).allowed,
     false,
   );
-  assert.equal(canEditFieldVisit(globalEdit, 9, 99).allowed, true);
-  assert.equal(canEditFieldVisit(branchEdit, 6, 99).allowed, true);
-  assert.equal(canEditFieldVisit(branchEdit, 9, 99).allowed, false);
+  assert.equal(canEditFieldVisit(globalEdit, { ...ownVisit, branch_id: 9 }, 99).allowed, true);
+  assert.equal(canEditFieldVisit(branchEdit, ownVisit, 99).allowed, true);
+  assert.equal(canEditFieldVisit(branchEdit, { ...ownVisit, branch_id: 9 }, 99).allowed, false);
   assert.equal(canViewFieldVisitOrOwn(superAdmin, { ...ownVisit, branch_id: 9 }, null).allowed, true);
-  assert.equal(canEditFieldVisit(superAdmin, 9, null).allowed, true);
+  assert.equal(canEditFieldVisit(superAdmin, { ...ownVisit, branch_id: 9 }, null).allowed, true);
 });
 
-test('invalid ASSIGNED management grants fail closed for records and lists', () => {
+test('an ASSIGNED view of the management page fails closed for records and lists', () => {
   const invalidView = context({ permission: 'field_visits.view', scope: 'ASSIGNED' });
-  const invalidEdit = context({ permission: 'field_visits.edit', scope: 'ASSIGNED' });
 
   assert.equal(canViewFieldVisit(invalidView, 6).allowed, false);
   assert.equal(getFieldVisitListAccessPlan(invalidView).scope, 'NONE');
   assert.deepEqual(getFieldVisitListAccessPlan(invalidView).allowedBranchIds, []);
-  assert.equal(canEditFieldVisit(invalidEdit, 6, invalidEdit.userId).allowed, false);
+});
+
+test('an ASSIGNED edit works on the visits of the actor\'s own team only', () => {
+  const own = context({ permission: 'field_visits.edit', scope: 'ASSIGNED' });
+  assert.equal(canEditFieldVisit(own, ownVisit, 31).allowed, true);
+  assert.equal(canEditFieldVisit(own, ownVisit, 99).allowed, false);
+  assert.equal(canEditFieldVisit(own, ownVisit, null).allowed, false);
+  // On the team, but the visit is in a branch the user does not work in.
+  assert.equal(canEditFieldVisit(own, { ...ownVisit, branch_id: 9 }, 31).allowed, false);
+  // The replacement crew works on it, the replaced member no longer does.
+  const replaced = { ...ownVisit, reassigned_supervisor_id: 72 };
+  assert.equal(canEditFieldVisit(own, replaced, 72).allowed, true);
+  assert.equal(canEditFieldVisit(own, replaced, 31).allowed, false);
+});
+
+test('every travelling member of a typed team counts, as in field_visit_member_ids', () => {
+  const typed = { ...ownVisit, team_snapshot: { supervisorEmployeeId: 31, fieldEmployeeIds: [31, 58] } };
+  assert.deepEqual(getVisitTeamEmployeeIds(typed), [31, 58]);
+  assert.deepEqual(getVisitTeamEmployeeIds({
+    ...typed, reassigned_supervisor_id: 72, reassigned_team_snapshot: { supervisorEmployeeId: 72, fieldEmployeeIds: [72, 60] },
+  }), [72, 60]);
 });
 
 test('missing permissions deny both management and personal access', () => {

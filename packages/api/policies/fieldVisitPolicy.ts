@@ -9,32 +9,40 @@ export interface FieldVisitAccessSubject {
   reassigned_supervisor_id?: unknown;
   reassigned_technician_id?: unknown;
   reassigned_trainee_id?: unknown;
+  /** Read it with the ids above: a reassigned typed team keeps its full crew here. */
+  reassigned_team_snapshot?: unknown;
 }
 
 /**
  * Field-visits domain policy (engineering standard §4.3, §6).
  *
- * The management surface supports GLOBAL/BRANCH only. ASSIGNED belongs to the
- * dedicated "my visits" permission and is never interpreted as a narrower form
- * of field_visits.view/edit.
+ * The management page supports GLOBAL/BRANCH only: a personal view belongs to
+ * the dedicated "my visits" permission, never to field_visits.view. Working on a
+ * visit (field_visits.edit) also accepts ASSIGNED: the visits of the actor's own
+ * team, and nothing else (2026-12-26).
  */
 export function canViewFieldVisit(
   context: AuthContext,
   branchId: number | null,
 ): AuthorizationResult {
-  const invalidAssignedGrant = rejectAssignedManagementGrant(context, 'field_visits.view');
-  if (invalidAssignedGrant) return invalidAssignedGrant;
+  const grant = context.grants.find(item => item.permission === 'field_visits.view');
+  if (!context.isSuperAdmin && grant?.scope === 'ASSIGNED') {
+    return { allowed: false, reason: 'ASSIGNMENT_FORBIDDEN', grant };
+  }
   return authorize(context, { permission: 'field_visits.view', branchId });
 }
 
 export function canEditFieldVisit(
   context: AuthContext,
-  branchId: number | null,
-  assignedUserId?: number | null,
+  visit: FieldVisitAccessSubject,
+  actorEmployeeId: number | null,
 ): AuthorizationResult {
-  const invalidAssignedGrant = rejectAssignedManagementGrant(context, 'field_visits.edit');
-  if (invalidAssignedGrant) return invalidAssignedGrant;
-  return authorize(context, { permission: 'field_visits.edit', branchId, assignedUserId });
+  const onTeam = actorEmployeeId != null && getVisitTeamEmployeeIds(visit).includes(actorEmployeeId);
+  return authorize(context, {
+    permission: 'field_visits.edit',
+    branchId: visit.branch_id,
+    assignedUserId: onTeam ? context.userId : null,
+  });
 }
 
 export function canViewOwnFieldVisit(
@@ -83,17 +91,14 @@ export function getFieldVisitListAccessPlan(context: AuthContext): ListAccessPla
   };
 }
 
-function rejectAssignedManagementGrant(
-  context: AuthContext,
-  permission: 'field_visits.view' | 'field_visits.edit',
-): AuthorizationResult | null {
-  if (context.isSuperAdmin) return null;
-  const grant = context.grants.find(item => item.permission === permission);
-  if (grant?.scope !== 'ASSIGNED') return null;
-  return { allowed: false, reason: 'ASSIGNMENT_FORBIDDEN', grant };
-}
-
+/** The crew that goes, read as public.field_visit_member_ids (migration 507) reads it. */
 export function getVisitTeamEmployeeIds(visit: FieldVisitAccessSubject): number[] {
+  const replaced = visit.reassigned_supervisor_id != null
+    || visit.reassigned_technician_id != null
+    || visit.reassigned_trainee_id != null;
+  const crew = readCrew(visit.reassigned_team_snapshot) ?? (replaced ? null : readCrew(visit.team_snapshot));
+  if (crew) return crew;
+
   const ids = [
     toPositiveInteger(visit.reassigned_supervisor_id)
       ?? readTeamEmployeeId(visit.team_snapshot, 'supervisorEmployeeId'),
@@ -104,6 +109,14 @@ export function getVisitTeamEmployeeIds(visit: FieldVisitAccessSubject): number[
   ].filter((id): id is number => id != null);
 
   return [...new Set(ids)];
+}
+
+/** DEC-026 typed teams list every travelling member, whatever the slot. */
+function readCrew(snapshot: unknown): number[] | null {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const ids = (snapshot as Record<string, unknown>).fieldEmployeeIds;
+  if (!Array.isArray(ids)) return null;
+  return [...new Set(ids.map(toPositiveInteger).filter((id): id is number => id != null))];
 }
 
 function readTeamEmployeeId(snapshot: unknown, key: string): number | null {
