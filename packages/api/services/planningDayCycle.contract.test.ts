@@ -57,7 +57,8 @@ test('a scheduling task of the team and day is released even when its target was
   assert.equal(uses.length, 2);
   const preview = service.slice(service.indexOf('async function loadPreview'), service.indexOf('export async function previewPlanningDayCycleClose'));
   assert.match(preview, /OR \$\{IN_SCHEDULING_FOR_TEAM_DAY\}/);
-  const close = service.slice(service.indexOf('export async function closePlanningDayCycle'), service.indexOf('export async function closeExpiredPlanningDayCycles'));
+  const close = service.slice(service.indexOf('async function releasePlanTasks'), service.indexOf('export type PlanKey'));
+  assert.match(close, /await releasePlanTasks\(db, params, targetIds\)/);
   assert.match(close, /OR \$\{IN_SCHEDULING_FOR_TEAM_DAY\}/);
 });
 

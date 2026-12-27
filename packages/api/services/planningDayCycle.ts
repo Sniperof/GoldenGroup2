@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import pool from '../db.js';
+import { logger } from '../logger.js';
 import { lockPlanningDayMutation } from './planningTaskCuration.js';
 
 export type PlanningDayCycleStatus = 'planning' | 'ready' | 'active' | 'closing' | 'closed';
@@ -200,6 +201,64 @@ export async function previewPlanningDayCycleClose(params: {
   return { cycle, summary };
 }
 
+/**
+ * Returns every task the team was still planning or scheduling for this day,
+ * and those behind the contact targets just closed, to its waiting status.
+ */
+async function releasePlanTasks(
+  db: Queryable,
+  params: { branchId: number; date: string; teamKey: string; closedBy: number | null; reason: PlanningDayCycleCloseReason },
+  targetIds: number[],
+): Promise<number> {
+  const released = await db.query<{
+    id: number;
+    oldStatus: string;
+    newStatus: string;
+  }>(
+    `WITH candidates AS (
+       SELECT DISTINCT
+         ot.id,
+         ot.status AS old_status,
+         COALESCE(NULLIF(ot.last_waiting_status, ''), 'open') AS new_status
+       FROM open_tasks ot
+       WHERE (
+         ot.branch_id = $1
+         AND ot.assigned_for_date = $2::date
+         AND ot.assigned_team_key = $3
+         AND ot.status = 'assigned'
+       ) OR (
+         ot.status = 'in_scheduling'
+         AND EXISTS (
+           SELECT 1 FROM contact_target_open_tasks ctot
+           WHERE ctot.contact_target_id = ANY($4::bigint[])
+             AND ctot.open_task_id = ot.id
+         )
+       ) OR ${IN_SCHEDULING_FOR_TEAM_DAY}
+     )
+     UPDATE open_tasks ot
+     SET status = candidates.new_status,
+         assigned_team_key = NULL,
+         assigned_for_date = NULL,
+         assigned_at = NULL,
+         assigned_scope_id = NULL,
+         updated_at = now()
+     FROM candidates
+     WHERE ot.id = candidates.id
+     RETURNING ot.id, candidates.old_status AS "oldStatus", candidates.new_status AS "newStatus"`,
+    [params.branchId, params.date, params.teamKey, targetIds],
+  );
+
+  for (const task of released.rows) {
+    await db.query(
+      `INSERT INTO task_activity_log (
+         task_id, event_type, performed_by, old_value, new_value, reason
+       ) VALUES ($1, 'status_change', $2, $3, $4, $5)`,
+      [task.id, params.closedBy, task.oldStatus, task.newStatus, params.reason],
+    );
+  }
+  return released.rowCount ?? 0;
+}
+
 export async function closePlanningDayCycle(params: {
   branchId: number;
   date: string;
@@ -233,6 +292,8 @@ export async function closePlanningDayCycle(params: {
       [params.branchId, params.date, params.teamKey],
     );
     if (cycleRows[0]?.status === 'closed') {
+      // A task that reached the plan after it was closed has no other way out.
+      await releasePlanTasks(db, params, []);
       await db.query('COMMIT');
       return {
         alreadyClosed: true,
@@ -275,52 +336,7 @@ export async function closePlanningDayCycle(params: {
       linksClosed = links.rowCount ?? 0;
     }
 
-    const released = await db.query<{
-      id: number;
-      oldStatus: string;
-      newStatus: string;
-    }>(
-      `WITH candidates AS (
-         SELECT DISTINCT
-           ot.id,
-           ot.status AS old_status,
-           COALESCE(NULLIF(ot.last_waiting_status, ''), 'open') AS new_status
-         FROM open_tasks ot
-         WHERE (
-           ot.branch_id = $1
-           AND ot.assigned_for_date = $2::date
-           AND ot.assigned_team_key = $3
-           AND ot.status = 'assigned'
-         ) OR (
-           ot.status = 'in_scheduling'
-           AND EXISTS (
-             SELECT 1 FROM contact_target_open_tasks ctot
-             WHERE ctot.contact_target_id = ANY($4::bigint[])
-               AND ctot.open_task_id = ot.id
-           )
-         ) OR ${IN_SCHEDULING_FOR_TEAM_DAY}
-       )
-       UPDATE open_tasks ot
-       SET status = candidates.new_status,
-           assigned_team_key = NULL,
-           assigned_for_date = NULL,
-           assigned_at = NULL,
-           assigned_scope_id = NULL,
-           updated_at = now()
-       FROM candidates
-       WHERE ot.id = candidates.id
-       RETURNING ot.id, candidates.old_status AS "oldStatus", candidates.new_status AS "newStatus"`,
-      [params.branchId, params.date, params.teamKey, targetIds],
-    );
-
-    for (const task of released.rows) {
-      await db.query(
-        `INSERT INTO task_activity_log (
-           task_id, event_type, performed_by, old_value, new_value, reason
-         ) VALUES ($1, 'status_change', $2, $3, $4, $5)`,
-        [task.id, params.closedBy, task.oldStatus, task.newStatus, params.reason],
-      );
-    }
+    const tasksReleased = await releasePlanTasks(db, params, targetIds);
 
     const lists = await db.query(
       `UPDATE telemarketing_task_lists
@@ -333,7 +349,7 @@ export async function closePlanningDayCycle(params: {
       contactTargetsClosed: targetRows.length,
       taskListsClosed: lists.rowCount ?? 0,
       linksClosed,
-      tasksReleased: released.rowCount ?? 0,
+      tasksReleased,
       preservedBookings: preview.preservedBookings,
       activeLocks: preview.activeLocks,
     };
@@ -359,13 +375,12 @@ export async function closePlanningDayCycle(params: {
   }
 }
 
-export async function closeExpiredPlanningDayCycles(includeCurrentDate: boolean) {
+export type PlanKey = { branchId: number; date: string; teamKey: string };
+
+/** Every plan of a past day (today too, at closing time) that still holds something open. */
+export async function findExpiredPlans(db: Queryable, includeCurrentDate: boolean): Promise<PlanKey[]> {
   const comparison = includeCurrentDate ? '<=' : '<';
-  const candidates = await pool.query<{
-    branchId: number;
-    date: string;
-    teamKey: string;
-  }>(
+  const { rows } = await db.query<PlanKey>(
     `SELECT DISTINCT
        source.branch_id AS "branchId",
        source.planning_date::text AS date,
@@ -393,21 +408,59 @@ export async function closeExpiredPlanningDayCycles(includeCurrentDate: boolean)
          AND assigned_for_date IS NOT NULL
          AND assigned_team_key IS NOT NULL
          AND assigned_for_date ${comparison} CURRENT_DATE
+       UNION
+       -- A task still being scheduled when everything around it is closed. Only
+       -- tasks that were on a call list here: the ones migrated in the middle of
+       -- an old plan never were, and are released by a reviewed correction
+       -- (scripts/release-stuck-planning-tasks.ts).
+       SELECT ot.branch_id, ot.assigned_for_date AS planning_date, ot.assigned_team_key AS team_key
+       FROM open_tasks ot
+       WHERE ot.status = 'in_scheduling'
+         AND ot.branch_id IS NOT NULL
+         AND ot.assigned_team_key IS NOT NULL
+         AND ot.assigned_for_date ${comparison} CURRENT_DATE
+         AND (
+           EXISTS (SELECT 1 FROM contact_target_open_tasks l WHERE l.open_task_id = ot.id)
+           OR EXISTS (SELECT 1 FROM telemarketing_task_list_items i WHERE i.open_task_id = ot.id)
+         )
+         AND NOT EXISTS (
+           SELECT 1
+           FROM visit_tasks live_vt
+           JOIN field_visits live_fv ON live_fv.id = live_vt.field_visit_id
+           WHERE live_vt.source_open_task_id = ot.id
+             AND live_vt.status <> 'cancelled'
+             AND live_fv.status IN ('scheduled', 'in_progress', 'ended')
+         )
      ) source`,
   );
+  return rows;
+}
 
+export async function closeExpiredPlanningDayCycles(includeCurrentDate: boolean) {
+  return closePlans(await findExpiredPlans(pool, includeCurrentDate));
+}
+
+export async function closePlans(plans: PlanKey[], close = closePlanningDayCycle) {
   let cyclesClosed = 0;
   let contactTargetsClosed = 0;
-  for (const candidate of candidates.rows) {
-    const result = await closePlanningDayCycle({
-      branchId: candidate.branchId,
-      date: candidate.date,
-      teamKey: candidate.teamKey,
-      closedBy: null,
-      reason: 'plan_ended_automatic',
-    });
-    if (!result.alreadyClosed) cyclesClosed += 1;
-    contactTargetsClosed += result.summary.contactTargetsClosed;
+  let failed = 0;
+  for (const candidate of plans) {
+    // One plan that cannot be closed must not keep the others open.
+    try {
+      const result = await close({
+        branchId: candidate.branchId,
+        date: candidate.date,
+        teamKey: candidate.teamKey,
+        closedBy: null,
+        reason: 'plan_ended_automatic',
+      });
+      if (result.alreadyClosed) continue;
+      cyclesClosed += 1;
+      contactTargetsClosed += result.summary.contactTargetsClosed;
+    } catch (err) {
+      failed += 1;
+      logger.error({ err, ...candidate }, 'Could not close a planning day');
+    }
   }
-  return { cyclesClosed, contactTargetsClosed };
+  return { cyclesClosed, contactTargetsClosed, failed };
 }

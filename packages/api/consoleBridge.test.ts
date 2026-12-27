@@ -73,7 +73,7 @@ test('a raw database message in a tRPC server failure is replaced, never shown',
 
 // Ratchet: the console bridge covers existing calls, but new code should use
 // `logger` (with fields) instead. The ceiling only goes down.
-const CONSOLE_CALL_CEILING = 439;
+const CONSOLE_CALL_CEILING = 436;
 
 test('no new console calls in the API (use logger)', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));

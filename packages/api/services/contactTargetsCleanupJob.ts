@@ -5,10 +5,12 @@
 
 import { getSystemSettingTime } from './systemSettings.js';
 import { closeExpiredPlanningDayCycles } from './planningDayCycle.js';
+import { advancePlanningClose, initialPlanningCloseState, settlePlanningClose } from './planningCloseSchedule.js';
 import { runInJobContext } from '../auditContext.js';
+import { logger } from '../logger.js';
 
 let timer: NodeJS.Timeout | null = null;
-let lastRunDate: string | null = null;
+let state = initialPlanningCloseState();
 let running = false;
 
 function todayLocal(): string {
@@ -23,15 +25,17 @@ function currentHhMm(): string {
 
 /**
  * Close complete planning cycles. At the configured end-of-day minute the
- * current planning day is included; boot catch-up only closes older days.
+ * current planning day is included; the catch-up at boot and on each new day
+ * only closes older days.
  */
 export async function runContactTargetsCleanupOnce(
   includeCurrentDate = false,
-): Promise<{ closed: number; cyclesClosed: number }> {
+): Promise<{ closed: number; cyclesClosed: number; failed: number }> {
   const result = await closeExpiredPlanningDayCycles(includeCurrentDate);
   return {
     closed: result.contactTargetsClosed,
     cyclesClosed: result.cyclesClosed,
+    failed: result.failed,
   };
 }
 
@@ -43,19 +47,27 @@ async function runTick(): Promise<void> {
   running = true;
   try {
     const cleanupTime = await getSystemSettingTime('contact_target_cleanup_time', '22:00');
-    const wantHhMm = cleanupTime.slice(0, 5);
-    const nowHhMm = currentHhMm();
-    const today = todayLocal();
+    state = advancePlanningClose(state, todayLocal(), currentHhMm(), cleanupTime.slice(0, 5));
+    const scope = state.pending;
+    if (!scope) return;
 
-    if (nowHhMm === wantHhMm && lastRunDate !== today) {
-      const result = await runContactTargetsCleanupOnce(true);
-      lastRunDate = today;
-      console.log(
-        `[contactTargetsCleanupJob] closed ${result.cyclesClosed} planning cycles / ${result.closed} contact targets at ${nowHhMm}`,
-      );
+    let succeeded = false;
+    try {
+      const result = scope === 'full'
+        ? await runContactTargetsCleanupOnce(true)
+        : await runContactTargetsCleanupOnce(false);
+      succeeded = result.failed === 0;
+      if (scope === 'full' || result.cyclesClosed > 0 || result.failed > 0) {
+        logger.info({ scope, ...result }, 'Planning close finished');
+      }
+    } catch (err) {
+      logger.error({ err, scope }, 'Planning close failed');
+    }
+    state = settlePlanningClose(state, succeeded);
+    if (!succeeded && !state.pending) {
+      logger.error({ scope }, 'Planning close given up until the next day');
     }
   } catch (err) {
-    // Do not mark the date successful: the next process/tick may retry safely.
     console.error('[contactTargetsCleanupJob] tick failed', err);
   } finally {
     running = false;
@@ -64,21 +76,11 @@ async function runTick(): Promise<void> {
 
 export function startContactTargetsCleanupJob(): void {
   if (timer) return;
+  state = initialPlanningCloseState();
   timer = setInterval(() => { void tick(); }, 60_000);
   console.log('[contactTargetsCleanupJob] started (60s tick)');
-
-  void (async () => {
-    try {
-      const result = await runContactTargetsCleanupOnce(false);
-      if (result.cyclesClosed > 0) {
-        console.log(
-          `[contactTargetsCleanupJob] boot catch-up closed ${result.cyclesClosed} planning cycles / ${result.closed} contact targets`,
-        );
-      }
-    } catch (err) {
-      console.error('[contactTargetsCleanupJob] boot catch-up failed', err);
-    }
-  })();
+  // The first tick closes what earlier days left open.
+  void tick();
 }
 
 export function stopContactTargetsCleanupJob(): void {
