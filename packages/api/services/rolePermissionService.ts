@@ -1,4 +1,5 @@
 import { isScopeSupported, type ScopeType } from '@golden-crm/shared';
+import type { PoolClient } from 'pg';
 import pool from '../db.js';
 import { clearAuthorizationCache } from './authorizationService.js';
 
@@ -69,6 +70,26 @@ export async function listRolePermissionGrants(roleId: number): Promise<RolePerm
   );
 
   return rows.map(normalizeGrantRow);
+}
+
+/**
+ * Makes the role's grants exactly these, writing only what changed. Deleting and
+ * inserting them all again logged every customer of the role's users as having
+ * lost and regained an eligible owner (trigger trg_ownership_on_role_permission).
+ */
+export async function writeRoleGrants(
+  db: Pick<PoolClient, 'query'>, roleId: number, grants: RolePermissionGrantInput[],
+): Promise<void> {
+  const permissionIds = grants.map(grant => grant.permissionId);
+  await db.query(
+    'DELETE FROM role_permission_grants WHERE role_id = $1 AND permission_id <> ALL($2::int[])', [roleId, permissionIds]);
+  await db.query(
+    `INSERT INTO role_permission_grants (role_id, permission_id, scope_type)
+     SELECT $1, permission_id, scope_type FROM UNNEST($2::int[], $3::text[]) AS g(permission_id, scope_type)
+     ON CONFLICT (role_id, permission_id) DO UPDATE
+        SET scope_type = EXCLUDED.scope_type, updated_at = now()
+      WHERE role_permission_grants.scope_type IS DISTINCT FROM EXCLUDED.scope_type`,
+    [roleId, permissionIds, grants.map(grant => grant.scopeType)]);
 }
 
 export async function replaceRolePermissionGrants(
@@ -145,21 +166,7 @@ export async function replaceRolePermissionGrants(
       }
     }
 
-    await client.query(
-      'DELETE FROM role_permission_grants WHERE role_id = $1',
-      [roleId],
-    );
-
-    if (deduplicatedGrants.length > 0) {
-      const values = deduplicatedGrants
-        .map((_, index) => `($1, $${index * 2 + 2}, $${index * 2 + 3})`)
-        .join(', ');
-      await client.query(
-        `INSERT INTO role_permission_grants (role_id, permission_id, scope_type)
-         VALUES ${values}`,
-        [roleId, ...deduplicatedGrants.flatMap(grant => [grant.permissionId, grant.scopeType])],
-      );
-    }
+    await writeRoleGrants(client, roleId, deduplicatedGrants);
 
     const { rows } = await client.query(
       `SELECT p.*, rpg.scope_type

@@ -8,6 +8,7 @@ import {
   listPermissionCatalog,
   listRolePermissionGrants,
   replaceRolePermissionGrants,
+  writeRoleGrants,
   updateAllowedScopes,
   RolePermissionServiceError,
   type RolePermissionGrantInput,
@@ -602,16 +603,7 @@ router.put('/roles/:id/permissions', requirePermission('admin.roles.manage'), as
     }
 
     await client.query('BEGIN');
-    await client.query('DELETE FROM role_permission_grants WHERE role_id = $1', [roleId]);
-    if (deduplicatedGrants.length > 0) {
-      const grantValues = deduplicatedGrants
-        .map((_, i) => `($1, $${i * 2 + 2}, $${i * 2 + 3})`)
-        .join(', ');
-      await client.query(
-        `INSERT INTO role_permission_grants (role_id, permission_id, scope_type) VALUES ${grantValues}`,
-        [roleId, ...deduplicatedGrants.flatMap(grant => [grant.permissionId, grant.scopeType])]
-      );
-    }
+    await writeRoleGrants(client, Number(roleId), deduplicatedGrants);
     await client.query('COMMIT');
 
     clearPermissionCache();
