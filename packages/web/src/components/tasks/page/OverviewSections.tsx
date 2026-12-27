@@ -21,7 +21,9 @@ const SOURCE_CONTEXT_LABELS: Record<string, string> = {
   contract: 'عقد', contracts: 'عقد', open_task: 'مهمة', open_tasks: 'مهمة', gift_records: 'سجل هدية',
   service_request: 'طلب خدمة', service_requests: 'طلب خدمة', complaint: 'شكوى', complaints: 'شكوى',
   field_visit: 'زيارة', field_visits: 'زيارة', installed_device: 'جهاز', installed_devices: 'جهاز',
-  contract_installment: 'قسط عقد', emergency_ticket: 'طلب طوارئ',
+  contract_installment: 'قسط عقد', emergency_ticket: 'طلب طوارئ', emergency_maintenance: 'صيانة طارئة',
+  periodic_result: 'نتيجة صيانة دورية', collection_result: 'نتيجة تحصيل',
+  device_delivery: 'تسليم جهاز', device_installation: 'تركيب جهاز',
 };
 
 // Mirror of DEC-004 D13 — the 7 canonical creation_origin values.
@@ -160,6 +162,8 @@ export function ScheduleTeamSection({ task }: { task: any }) {
   const ref = terminal ? (last?.closedAt ?? task.updatedAt ?? null) : null;
   const expectedStatus = task.expectedDate ? getExpectedDateStatus(task.expectedDate, ref) : null;
   const team = task.teamSnapshot;
+  // In a plan but not booked yet: the team is the plan's, nothing is frozen on the task.
+  const planned = task.plannedTeam;
   const latestOffice = officeResultOf(task);
   const office = latestOffice && task.lastAttempt?.channel && task.lastAttempt.channel !== 'field_visit' && !latestOffice.reversedAt ? latestOffice : null;
 
@@ -217,6 +221,13 @@ export function ScheduleTeamSection({ task }: { task: any }) {
               <MemberCard role="supervisor" name={team.supervisor?.name} />
               <MemberCard role="technician" name={team.technician?.name} />
               {team.trainee && <MemberCard role="trainee" name={team.trainee.name} />}
+            </div>
+          ) : planned ? (
+            <div className="rounded-xl border border-sky-100 bg-sky-50/50 p-4">
+              <div className="text-sm font-bold text-slate-800">
+                {planned.label ? `ضمن خطة ${planned.label}` : 'ضمن خطة فريق غير موجود في جدول ذلك اليوم'}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">يوم الخطة {formatDate(planned.date)}</div>
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-slate-200 p-4 text-sm font-bold text-slate-400">لم يُعيَّن فريق بعد</div>

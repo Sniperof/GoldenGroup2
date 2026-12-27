@@ -64,7 +64,7 @@ import {
   lockEligibleGoldenWarrantyCards,
   parseGoldenWarrantyIds,
 } from '../services/goldenWarrantyCardDelivery.js';
-import { lockPlanningDayMutation } from '../services/planningTaskCuration.js';
+import { findPlanningTeamLabel, lockPlanningDayMutation } from '../services/planningTaskCuration.js';
 import { isInstallationGeoLevel, INSTALLATION_GEO_LEVEL_ERROR } from '../lib/installationGeoLevel.js';
 import { attachReceivableUsdDues, attachUsdDues, getRateOn, getVisitCollectionDay } from '../services/fxRates.js';
 import {
@@ -3843,6 +3843,16 @@ router.get('/:id', requirePermission('open_tasks.view'), async (req, res) => {
         trainee: ts.traineeEmployeeId != null ? { id: Number(ts.traineeEmployeeId), name: empMap.get(Number(ts.traineeEmployeeId)) ?? '' } : null,
         assignedAt: ts.assignedAt ?? null,
       };
+    }
+
+    // The plan a task is in before it is booked: teamSnapshot is written at booking.
+    if (['assigned', 'in_scheduling'].includes(taskData.status)) {
+      const { rows: [plan] } = await pool.query(
+        `SELECT assigned_team_key AS key, assigned_for_date::date::text AS date
+           FROM open_tasks WHERE id = $1 AND assigned_team_key IS NOT NULL AND assigned_for_date IS NOT NULL`, [id]);
+      if (plan) {
+        (taskData as any).plannedTeam = { date: plan.date, label: await findPlanningTeamLabel(pool, plan.date, plan.key) };
+      }
     }
 
     // Load last-attempt detail (device-demo-specific result fields) into

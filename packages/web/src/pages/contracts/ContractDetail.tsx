@@ -5,7 +5,8 @@ import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../lib/api';
-import { CONTRACT_STATUS_LABELS, labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { CONTRACT_STATUS_LABELS, labelOf, OPEN_TASK_STATUS_LABELS, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { TASK_STATUS_TONES } from '../../components/tasks/page/TaskHeaderCard';
 import { DeviceStatusBadge as SharedDeviceStatusBadge } from '../../components/devices/DeviceStatusBadge';
 import Select from '../../components/ui/Select';
 import DateField from '../../components/ui/DateField';
@@ -1439,17 +1440,6 @@ export default function ContractDetail() {
           ) : (
             <div className="divide-y divide-slate-100">
               {visibleTasks.map((t: any) => {
-                const taskStatusMap: Record<string, { cls: string; label: string }> = {
-                  open:          { cls: 'bg-sky-100 text-sky-700',      label: 'مفتوحة' },
-                  assigned:      { cls: 'bg-violet-100 text-violet-700', label: 'مسندة' },
-                  in_scheduling: { cls: 'bg-indigo-100 text-indigo-700', label: 'قيد الجدولة' },
-                  scheduled:     { cls: 'bg-teal-100 text-teal-700',    label: 'مجدولة' },
-                  in_execution:  { cls: 'bg-amber-100 text-amber-700',  label: 'قيد التنفيذ' },
-                  completed:     { cls: 'bg-emerald-100 text-emerald-700', label: 'مكتملة' },
-                  closed:        { cls: 'bg-slate-100 text-slate-600',  label: 'مغلقة' },
-                  cancelled:     { cls: 'bg-red-100 text-red-600',      label: 'ملغاة' },
-                };
-                const ts = taskStatusMap[t.status] ?? { cls: 'bg-slate-100 text-slate-500', label: labelOf({}, t.status) };
                 const isEmergency = t.taskFamily === 'emergency' || t.taskType === 'emergency_maintenance';
                 const path = getOpenTaskDetailPath(t.taskType, t.id) ?? '/tasks/group/maintenance';
                 return (
@@ -1464,7 +1454,7 @@ export default function ContractDetail() {
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <Chip cls={ts.cls}>{ts.label}</Chip>
+                      <Chip cls={TASK_STATUS_TONES[t.status] ?? 'bg-slate-100 text-slate-500'}>{labelOf(OPEN_TASK_STATUS_LABELS, t.status)}</Chip>
                       <button onClick={() => navigate(path)} className="text-xs text-sky-600 hover:underline font-mono">#{t.id}</button>
                     </div>
                   </div>
