@@ -34,6 +34,7 @@ import { holdDayAgainstPlanChanges, refuseNewWorkOnClosedTeam } from './closedTe
 import { resolveAssignmentOwningBranch } from '../policies/routeAssignmentPolicy.js';
 import { isCalendarDate, todayInDamascus } from './planningPastDayLock.js';
 import { syncContactTargetSiblingItems } from './taskListItemSync.js';
+import { CONTACT_GRAIN_INDEX_PREDICATE_SQL } from './planningContactTargetScope.js';
 
 export type VisitOriginType =
   | 'telemarketing'
@@ -937,7 +938,7 @@ export async function createInstantVisit(input: CreateInstantVisitInput): Promis
        VALUES ($1, 'client', $2, 'lead', 'marketing', 'lead', $2, $3, $4, 'closed',
                $5::date, $6, $4, 'field_initiated_visit', $7, NOW(), $8)
        ON CONFLICT (branch_id, target_type, target_id, work_location_geo_unit_id, date)
-       WHERE work_location_geo_unit_id IS NOT NULL
+       WHERE ${CONTACT_GRAIN_INDEX_PREDICATE_SQL}
        DO UPDATE SET
          status = 'closed',
          closing_reason = 'field_initiated_visit',

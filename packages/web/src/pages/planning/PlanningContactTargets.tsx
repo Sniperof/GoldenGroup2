@@ -9,6 +9,7 @@ import {
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { readErrorMessage } from '../../lib/uiErrors';
 import { teamDisplayName } from '../../lib/planningLabels';
+import { describeGenerationSkips } from '../../lib/generationSkips';
 import { OPEN_TASK_FAMILY_LABELS, getOutcomeMeta, labelOf, taskStatusLabel } from '@golden-crm/shared';
 import {
   AlertTriangle,
@@ -1221,10 +1222,10 @@ export default function PlanningContactTargets() {
       const result = await api.telemarketing.generateTaskListFromPlan({ date, teamKey });
       const added = result?.counts?.added ?? 0;
       const updated = result?.counts?.updated ?? 0;
-      const skipped = result?.counts?.skipped ?? 0;
+      const skipped = describeGenerationSkips(result?.skipped);
       setMessage({
         type: skipped ? 'warning' : 'success',
-        text: `تم اعتماد المتبقي المؤهل — ${added} مضاف، ${updated} محدّث${skipped ? `، ${skipped} متجاوز` : ''}.`,
+        text: `تم اعتماد المتبقي المؤهل — ${added} مضاف، ${updated} محدّث${skipped ? `، ${skipped}` : ''}.`,
       });
       clearSelection();
       await loadData();

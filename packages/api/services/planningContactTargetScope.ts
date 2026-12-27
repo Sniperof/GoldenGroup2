@@ -83,12 +83,74 @@ export function buildPlanningTaskAvailablePredicate(
     AND ${buildRefusalDeferralClearPredicate(taskAlias, dateParameter)})`;
 }
 
+const PLAN_ENDED_REASONS_SQL = `('plan_ended_manual', 'plan_ended_automatic')`;
+
+/**
+ * Index predicate of uq_contact_targets_customer_work_location_day (migration
+ * 540), for the ON CONFLICT clauses that rely on it: rows closed by the end of
+ * a plan do not hold the grain.
+ */
+export const CONTACT_GRAIN_INDEX_PREDICATE_SQL = `work_location_geo_unit_id IS NOT NULL
+  AND (closing_reason IS NULL OR closing_reason NOT IN ${PLAN_ENDED_REASONS_SQL})`;
+
+/**
+ * True when a contact target was closed by «إنهاء الخطة» and nobody called the
+ * customer that day: another team may plan the customer again for the same day.
+ * One logged call, from any team or location of that branch and day, keeps it
+ * closed so the customer is never called twice. Rows closed by a booking, a
+ * refusal or a person are never released.
+ */
+export function buildReleasedByPlanEndPredicate(targetAlias: string): string {
+  const target = assertSqlToken(targetAlias, SQL_IDENTIFIER, 'contact target alias');
+  return `(
+    ${target}.status = 'closed'
+    AND COALESCE(${target}.closing_reason, '') IN ${PLAN_ENDED_REASONS_SQL}
+    AND NOT EXISTS (
+      SELECT 1
+      FROM contact_targets called_target
+      JOIN telemarketing_call_logs day_call
+        ON day_call.contact_target_id = called_target.id
+      WHERE called_target.branch_id = ${target}.branch_id
+        AND called_target.target_type = ${target}.target_type
+        AND called_target.target_id = ${target}.target_id
+        AND called_target.date = ${target}.date
+    )
+  )`;
+}
+
+/**
+ * True when the grain (customer + location + day) was closed by the end of a
+ * plan after the customer had been called. Checked before creating a contact
+ * target, because those rows no longer conflict in the unique index.
+ */
+export async function isContactHeldByEndedPlan(
+  db: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
+  grain: { branchId: number; clientId: number; workLocationGeoUnitId: number | null; date: string },
+): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1
+       FROM contact_targets ended_target
+      WHERE ended_target.branch_id = $1
+        AND ended_target.target_type = 'client'
+        AND ended_target.target_id = $2
+        AND ended_target.work_location_geo_unit_id IS NOT DISTINCT FROM $3::int
+        AND ended_target.date = $4::date
+        AND ended_target.status = 'closed'
+        AND ended_target.closing_reason IN ${PLAN_ENDED_REASONS_SQL}
+        AND NOT ${buildReleasedByPlanEndPredicate('ended_target')}
+      LIMIT 1`,
+    [grain.branchId, grain.clientId, grain.workLocationGeoUnitId, grain.date],
+  );
+  return rows.length > 0;
+}
+
 /**
  * Prevent two teams from owning the same constitutional contact grain
  * (customer + work location + day). A team-only task exclusion can make the
  * task available elsewhere, but not while a sibling task at the same location
  * is still assigned/committed to another team or that other team's contact
- * target has already entered the call lifecycle.
+ * target has already entered the call lifecycle. A target released by the end
+ * of its team's plan, with no call that day, holds nothing.
  *
  * Every task type is part of the grain, emergency_maintenance included:
  * DEC-026 D7 was cancelled by DEF-044 (2026-12-20).
@@ -154,6 +216,7 @@ export function buildPlanningContactContextAvailablePredicate(
         AND context_target.status IN (
           'queued', 'in_call_list', 'contacted', 'booked', 'closed'
         )
+        AND NOT ${buildReleasedByPlanEndPredicate('context_target')}
         AND context_target.work_location_geo_unit_id
           IS NOT DISTINCT FROM ${currentLocation}
     )
