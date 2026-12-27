@@ -19,6 +19,7 @@
 // ============================================================
 
 import type { PoolClient } from 'pg';
+import { taskStatusLabel } from '@golden-crm/shared';
 import pool from '../db.js';
 import { resolveTeamZoneIds } from './planningMarketingTargets.js';
 import {
@@ -276,7 +277,7 @@ async function validateSelectedTasks(
     if (LOCKED_TASK_STATUSES.has(row.status)) {
       throw new BookingError(
         409,
-        `لا يمكن حجز موعد — المهمة #${sel.openTaskId} في حالة "${row.status}".`,
+        `لا يمكن حجز موعد — حالة المهمة #${sel.openTaskId} الآن «${taskStatusLabel(row.status)}». حدّث القائمة ثم أعد الحجز.`,
       );
     }
   }

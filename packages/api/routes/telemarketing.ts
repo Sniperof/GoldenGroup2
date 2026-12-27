@@ -1762,6 +1762,15 @@ router.post('/task-lists/generate-from-plan', requirePermission('telemarketing.l
       // to it. (A new task for an already-booked contact belongs to the visit layer,
       // D7 cascading, not the planning list.) Existing linked items are still refreshed.
       if (!existingItem) {
+        // Closed only because its tasks were cancelled (migration 541): a new
+        // task gives this team a reason to call again.
+        await pgClient.query(
+          `UPDATE contact_targets
+              SET status = 'queued', closing_reason = NULL, closed_by = NULL, closed_at = NULL,
+                  updated_at = NOW()
+            WHERE id = $1 AND status = 'closed' AND closing_reason = 'tasks_cancelled'`,
+          [contactTargetId],
+        );
         const { rows: ctStatusRows } = await pgClient.query(
           `SELECT status FROM contact_targets WHERE id = $1`,
           [contactTargetId],

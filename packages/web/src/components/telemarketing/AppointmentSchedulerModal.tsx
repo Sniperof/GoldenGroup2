@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Calendar, Droplets, FileText, CheckCircle2 } from '../ui/icons';
 import { api } from '../../lib/api';
+import { bookableContactTasks } from '../../lib/contactTasks';
 import { OPEN_TASK_TYPE_LABELS, labelOf } from '@golden-crm/shared';
 import type { OpenTaskType } from '@golden-crm/shared';
 import Select from '../ui/Select';
@@ -103,7 +104,7 @@ export default function AppointmentSchedulerModal({
         }
     }, [isOpen, entityDetails, customerOpenTasks, defaultDate, defaultTime]);
 
-    const selectedTasks = customerOpenTasks;
+    const selectedTasks = bookableContactTasks(customerOpenTasks);
     const includesDeviceDemo = selectedTasks.some(t => t.openTaskType === 'device_demo');
 
     const timeConflict = isVisitTimeConflict(visitTime, bookedTimes);
@@ -185,13 +186,13 @@ export default function AppointmentSchedulerModal({
                             <FileText className="w-4 h-4 text-emerald-500" />
                             المهام المرتبطة بهذا الموعد
                         </label>
-                        {customerOpenTasks.length === 0 ? (
+                        {selectedTasks.length === 0 ? (
                             <p className="text-sm text-slate-400 bg-slate-50 rounded-xl px-4 py-3 border border-slate-200">
                                 لا توجد مهام مفتوحة مرتبطة بهذا الزبون
                             </p>
                         ) : (
                             <div className="text-sm text-slate-700 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 space-y-2">
-                                {customerOpenTasks.map(task => (
+                                {selectedTasks.map(task => (
                                     <div key={task.taskListItemId} className="flex items-center justify-between gap-3">
                                         <span className="font-bold">{getTaskLabel(task.openTaskType)}</span>
                                         {task.openTaskReason && (
