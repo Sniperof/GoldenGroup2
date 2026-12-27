@@ -31,11 +31,7 @@ export function canCreateContractFromVisit(
     return createResult;
   }
 
-  const managementResult = canEditFieldVisit(
-    context,
-    visit.branch_id,
-    visit.team_responsible_user_id ?? null,
-  );
+  const managementResult = canEditFieldVisit(context, visit, actorEmployeeId);
   if (managementResult.allowed) return createResult;
 
   return {

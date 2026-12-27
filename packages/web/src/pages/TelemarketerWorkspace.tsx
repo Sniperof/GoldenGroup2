@@ -8,6 +8,7 @@ import {
     Search, ChevronLeft, ChevronRight, ChevronDown, Layers, Eye, Edit3, X, Cpu, Gift, Loader2, RefreshCw,
 } from '../components/ui/icons';
 import { toCallInstant } from '../lib/callDateTime';
+import { bookableContactTasks, pickPrimaryItem, visibleContactTasks } from '../lib/contactTasks';
 import { api } from '../lib/api';
 import { teamDisplayName } from '../lib/planningLabels';
 import { publicErrorText, readErrorMessage, writeErrorMessage } from '../lib/uiErrors';
@@ -93,7 +94,7 @@ interface CustomerGroup {
     contactTargetClosedAt?: string | null;
     lockedByHrUserId?: number | null;
     lockedByHrUserName?: string | null;
-    /** The first item is used as the primary item for call-log linkage. */
+    /** The first item whose task is not finished; used for call-log linkage. */
     primaryItem: TaskListItem;
     /** All task list items for this customer. */
     allItems: TaskListItem[];
@@ -190,7 +191,11 @@ function groupByCustomer(items: TaskListItem[]): CustomerGroup[] {
             group.callOutcome = item.callOutcome;
         }
     }
-    return Array.from(map.values());
+    return Array.from(map.values()).map(group => ({
+        ...group,
+        primaryItem: pickPrimaryItem(group.allItems),
+        openTasks: visibleContactTasks(group.openTasks),
+    }));
 }
 
 // ─── Contact-target lifecycle stages (§6.3 task-lifecycle-analysis.md) ────────
@@ -1181,7 +1186,7 @@ export default function TelemarketerWorkspace() {
             if (!extras?.visitDate || !extras?.visitTime) {
                 throw new Error('اختر تاريخ الزيارة ووقتها لحجز الموعد');
             }
-            const selectedTaskEntries = selectedCustomer.openTasks
+            const selectedTaskEntries = bookableContactTasks(selectedCustomer.openTasks)
                 .filter(t => t.openTaskId != null)
                 .map(t => ({
                     taskListItemId: t.taskListItemId,

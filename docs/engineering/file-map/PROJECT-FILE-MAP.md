@@ -1,10 +1,10 @@
 # خريطة ملفات المشروع حسب الأقسام
 
-> مولَّدة آلياً بتاريخ 2026-12-24 من `scripts/generate-file-map.mjs`. لا تعدّل هذا الملف يدوياً؛ أعد توليده بالأمر `node scripts/generate-file-map.mjs`.
+> مولَّدة آلياً بتاريخ 2026-12-26 من `scripts/generate-file-map.mjs`. لا تعدّل هذا الملف يدوياً؛ أعد توليده بالأمر `node scripts/generate-file-map.mjs`.
 
 هذه الوثيقة تحدد لكل قسم من أقسام النظام (كما تظهر في القائمة الجانبية) ملفات الواجهة (Frontend) وملفات الخادم (Backend) التي تخصه. الملفات التي يستخدمها أكثر من قسم مذكورة في قسم «مشترك بين عدة أقسام»، والبنية التي يعتمد عليها الجميع في «البنية الأساسية المشتركة».
 
-النطاق: 1200 ملفاً في `packages/web` و`packages/api` و`packages/shared` (منها 357 ملف اختبار). ملفات الـ migrations في `migrations/` خارج هذا التصنيف.
+النطاق: 1204 ملفاً في `packages/web` و`packages/api` و`packages/shared` (منها 359 ملف اختبار). ملفات الـ migrations في `migrations/` خارج هذا التصنيف.
 
 ## طريقة التصنيف
 
@@ -14,7 +14,7 @@
 | تتبّع الاستيراد | الملف الذي لا تنطبق عليه قاعدة يُنسب للأقسام التي تستورده فعلاً: قسم واحد فهو له، من 2 إلى 5 أقسام فهو مشترك، 6 فأكثر فهو من البنية الأساسية |
 | الاختبارات | كل ملف اختبار يتبع قسم الملف الذي يختبره |
 
-النتيجة: 1003 ملفاً صُنّف بقاعدة صريحة، و197 بتتبّع الاستيراد.
+النتيجة: 1003 ملفاً صُنّف بقاعدة صريحة، و201 بتتبّع الاستيراد.
 
 ## الملخص
 
@@ -51,7 +51,7 @@
 | خارج القائمة | واجهة تطبيق الزبائن (موبايل) — خادم فقط | 0 | 54 | 0 | 25 |
 | خارج القائمة | تسجيل الدخول والجلسة | 2 | 5 | 0 | 0 |
 | خارج القائمة | البنية الأساسية المشتركة | 69 | 48 | 13 | 47 |
-| — | مشترك بين عدة أقسام | 17 | 28 | 0 | 13 |
+| — | مشترك بين عدة أقسام | 18 | 29 | 0 | 15 |
 
 ## الرئيسية
 
@@ -1816,6 +1816,7 @@
 | مساعد/إعداد | [web/src/lib/historicalRoleLabels.ts](../../../packages/web/src/lib/historicalRoleLabels.ts) | الموظفون والأقسام، محرك المهام المشترك ومهامي |
 | مساعد/إعداد | [web/src/lib/paymentLabels.ts](../../../packages/web/src/lib/paymentLabels.ts) | العقود، الأجهزة وقطع الغيار والأجهزة المركّبة |
 | مساعد/إعداد | [web/src/lib/planningLabels.ts](../../../packages/web/src/lib/planningLabels.ts) | محرك المهام المشترك ومهامي، الاتصالات والمواعيد، التخطيط والجدولة |
+| مساعد/إعداد | [web/src/lib/serviceAgreement.ts](../../../packages/web/src/lib/serviceAgreement.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، العقود |
 | مساعد/إعداد | [web/src/lib/worksInBranch.ts](../../../packages/web/src/lib/worksInBranch.ts) | الزبائن، الأسماء المقترحة وجلسات الترشيح |
 | مساعد/إعداد | [web/src/utils/addressUtils.ts](../../../packages/web/src/utils/addressUtils.ts) | الزبائن، طلبات الخدمة (عامة، فحص المياه، الأجهزة، الصيانة الدورية، الكفالة الذهبية)، محرك المهام المشترك ومهامي، الاتصالات والمواعيد، الزيارات الميدانية وزياراتي |
 | سياسة صلاحيات | [api/policies/maintenanceResultPolicy.ts](../../../packages/api/policies/maintenanceResultPolicy.ts) | الصيانة والأعطال، الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
@@ -1843,7 +1844,8 @@
 | خدمة/منطق عمل | [api/services/resultReason.ts](../../../packages/api/services/resultReason.ts) | الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
 | خدمة/منطق عمل | [api/services/resultReceipts.ts](../../../packages/api/services/resultReceipts.ts) | خدمات الكفالة، الصيانة والأعطال، الأجهزة وقطع الغيار والأجهزة المركّبة، العقود، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/resultRevertChannel.ts](../../../packages/api/services/resultRevertChannel.ts) | محرك المهام المشترك ومهامي، الزيارات الميدانية وزياراتي، الهدايا |
-| خدمة/منطق عمل | [api/services/serviceAgreementPayments.ts](../../../packages/api/services/serviceAgreementPayments.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، العقود |
+| خدمة/منطق عمل | [api/services/serviceAgreementLifecycle.ts](../../../packages/api/services/serviceAgreementLifecycle.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، العقود |
+| خدمة/منطق عمل | [api/services/serviceAgreementPayments.ts](../../../packages/api/services/serviceAgreementPayments.ts) | العقود، الأجهزة وقطع الغيار والأجهزة المركّبة |
 | خدمة/منطق عمل | [api/services/taskListItemSync.ts](../../../packages/api/services/taskListItemSync.ts) | الاتصالات والمواعيد، الزيارات الميدانية وزياراتي |
 | خدمة/منطق عمل | [api/services/teamMove.ts](../../../packages/api/services/teamMove.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي |
 | اختبار | [api/policies/maintenanceResultPolicy.test.ts](../../../packages/api/policies/maintenanceResultPolicy.test.ts) | الصيانة والأعطال، الزيارات الميدانية وزياراتي، محرك المهام المشترك ومهامي |
@@ -1856,8 +1858,10 @@
 | اختبار | [api/services/referralCredit.contract.test.ts](../../../packages/api/services/referralCredit.contract.test.ts) | الهدايا، التقارير |
 | اختبار | [api/services/referralSheetCapacity.test.ts](../../../packages/api/services/referralSheetCapacity.test.ts) | الأسماء المقترحة وجلسات الترشيح، الزيارات الميدانية وزياراتي |
 | اختبار | [api/services/resultReceipts.test.ts](../../../packages/api/services/resultReceipts.test.ts) | خدمات الكفالة، الصيانة والأعطال، الأجهزة وقطع الغيار والأجهزة المركّبة، العقود، الزيارات الميدانية وزياراتي |
+| اختبار | [api/services/serviceAgreementLifecycle.test.ts](../../../packages/api/services/serviceAgreementLifecycle.test.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، العقود |
 | اختبار | [api/services/teamMove.test.ts](../../../packages/api/services/teamMove.test.ts) | التخطيط والجدولة، الزيارات الميدانية وزياراتي |
 | اختبار | [web/src/lib/callDateTime.test.ts](../../../packages/web/src/lib/callDateTime.test.ts) | الزبائن، الاتصالات والمواعيد |
+| اختبار | [web/src/lib/serviceAgreement.test.ts](../../../packages/web/src/lib/serviceAgreement.test.ts) | الأجهزة وقطع الغيار والأجهزة المركّبة، العقود |
 | اختبار | [web/src/lib/worksInBranch.test.ts](../../../packages/web/src/lib/worksInBranch.test.ts) | الزبائن، الأسماء المقترحة وجلسات الترشيح |
 
 ## البنية الأساسية المشتركة

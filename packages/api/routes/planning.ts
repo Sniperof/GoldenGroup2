@@ -7,6 +7,8 @@ import { buildClientLifecycleStatusSql } from '../services/customerOwnership.js'
 import {
   buildExcludedTaskTeamPredicate,
   buildPlanningTaskExcludedPredicate,
+  CONTACT_GRAIN_INDEX_PREDICATE_SQL,
+  isContactHeldByEndedPlan,
   refreshContactTargetVisitType,
 } from '../services/planningContactTargetScope.js';
 import {
@@ -165,6 +167,9 @@ async function reconcileContactTargetWorkspace(
         continue;
       }
       if (!Number.isInteger(contactTargetId) || contactTargetId <= 0) {
+        if (await isContactHeldByEndedPlan(db, {
+          branchId, clientId, workLocationGeoUnitId: first.workLocationGeoUnitId ?? null, date,
+        })) continue;
         const { rows } = await db.query(
           `INSERT INTO contact_targets (
              branch_id, target_type, target_id, target_stage, visit_type,
@@ -173,7 +178,7 @@ async function reconcileContactTargetWorkspace(
            )
            VALUES ($1, 'client', $2, 'lead', $6, 'lead', $2, NULL, $3, 'new', $4::date, $5, $3)
            ON CONFLICT (branch_id, target_type, target_id, work_location_geo_unit_id, date)
-           WHERE work_location_geo_unit_id IS NOT NULL
+           WHERE ${CONTACT_GRAIN_INDEX_PREDICATE_SQL}
            DO UPDATE SET
              team_key = EXCLUDED.team_key,
              updated_at = NOW()

@@ -143,13 +143,13 @@ export const SCOPE_SUPPORT_GROUPS: readonly ScopeSupportGroup[] = [
       'open_tasks.view',
       'open_tasks.edit',
       'field_visits.view',
-      'field_visits.edit',
       'tasks.create.device_installation',
     ],
   },
   {
     ASSIGNED: 'full', BRANCH: 'full',
     keys: [
+      'field_visits.edit',
       'clients.call_log.edit',
       'candidates.view_list',
       'clients.view_list',

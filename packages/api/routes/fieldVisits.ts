@@ -13,12 +13,12 @@ import {
 } from '../services/visitTeamReassignment.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
-import { authorize } from '../services/authorizationService.js';
+import { authorize, resolveListAccessScope } from '../services/authorizationService.js';
+import { loadClientSubject } from '../services/customerOwnership.js';
 import { eligibleHrUserWithPermissionCondition } from '../services/assigneeEligibility.js';
 import { HIDDEN_OPERATIONAL_TASK_TYPES, taskStatusLabel, taskTypeLabel, visitStatusLabel } from '@golden-crm/shared';
 import type { AuthContext, VisitResultTaskType } from '@golden-crm/shared';
 import {
-  canViewFieldVisit,
   canEditFieldVisit,
   canViewFieldVisitOrOwn,
   getFieldVisitListAccessPlan,
@@ -119,6 +119,25 @@ async function getActorEmployeeId(authContext: AuthContext): Promise<number | nu
 async function canReadFieldVisitWorkspace(authContext: AuthContext, visit: any): Promise<boolean> {
   const actorEmployeeId = await getActorEmployeeId(authContext);
   return canViewFieldVisitOrOwn(authContext, visit, actorEmployeeId).allowed;
+}
+
+const VISIT_TEAM_SELECT = `SELECT branch_id, team_snapshot, reassigned_team_snapshot, reassigned_supervisor_id,
+        reassigned_technician_id, reassigned_trainee_id FROM field_visits WHERE id = $1`;
+
+/** Start, end, survey, names, pulls: the whole branch, or only the visits of the actor's own team. */
+async function canEditVisit(
+  authContext: AuthContext,
+  visitId: number,
+  db: { query: (text: string, params?: any[]) => Promise<{ rows: any[] }> } = pool,
+): Promise<boolean> {
+  const { rows: [visit] } = await db.query(VISIT_TEAM_SELECT, [visitId]);
+  return visit != null && canEditFieldVisit(authContext, visit, await getActorEmployeeId(authContext)).allowed;
+}
+
+/** Side reads of a visit follow the same rule as the visit page itself. */
+async function canReadVisitById(authContext: AuthContext, visitId: number): Promise<boolean> {
+  const { rows: [visit] } = await pool.query(VISIT_TEAM_SELECT, [visitId]);
+  return visit != null && canReadFieldVisitWorkspace(authContext, visit);
 }
 
 // Haversine distance in metres between two lat/lng points
@@ -489,7 +508,7 @@ router.post('/:id/start', requirePermission('field_visits.edit'), async (req, re
       [visitId],
     );
     if (!fvRows[0]) return res.status(404).json({ error: 'الزيارة غير موجودة' });
-    if (!canEditFieldVisit(authContext, fvRows[0].branch_id, fvRows[0].team_responsible_user_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
     if (fvRows[0].status !== 'scheduled') {
@@ -680,7 +699,7 @@ router.post('/:id/end', requirePermission('field_visits.edit'), async (req, res)
       [visitId],
     );
     if (!fvRows[0]) return res.status(404).json({ error: 'الزيارة غير موجودة' });
-    if (!canEditFieldVisit(authContext, fvRows[0].branch_id, fvRows[0].team_responsible_user_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
     if (fvRows[0].status !== 'in_progress') {
@@ -816,7 +835,7 @@ router.post('/:id/cancel', requirePermission('field_visits.edit'), async (req, r
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'الزيارة غير موجودة' });
     }
-    if (!canEditFieldVisit(authContext, visit.branch_id, visit.team_responsible_user_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId, client))) {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
@@ -968,6 +987,9 @@ router.get('/:id/geo', requirePermission('field_visits.view'), async (req, res) 
     const visitId = Number(req.params.id);
     if (!Number.isFinite(visitId)) return res.status(400).json({ error: 'معرف الزيارة غير صالح' });
 
+    if (!(await canReadVisitById(getAuthContext(req), visitId))) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
+    }
     const { rows } = await pool.query(
       'SELECT * FROM visit_geo_logs WHERE visit_id = $1',
       [visitId],
@@ -1023,6 +1045,10 @@ router.get('/:id/source', requirePermission('field_visits.view'), async (req, re
   try {
     const visitId = Number(req.params.id);
     if (!Number.isFinite(visitId)) return res.status(400).json({ error: 'معرف الزيارة غير صالح' });
+
+    if (!(await canReadVisitById(getAuthContext(req), visitId))) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
+    }
 
     // Return cached record if exists
     const { rows: cached } = await pool.query(
@@ -1177,7 +1203,16 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
     // Branch predicate from grant scope: GLOBAL (or super-admin) sees every
     // branch, optionally narrowed by ?branchId; any narrower grant is confined
     // to the union of the actor's effective branch assignments.
-    const fvPlan = getFieldVisitListAccessPlan(authContext);
+    let fvPlan = getFieldVisitListAccessPlan(authContext);
+    // The client file has its own key: without field_visits.view it still lists
+    // this client's visits, an ASSIGNED grant only for the actor's own clients.
+    if (clientId !== null && fvPlan.scope === 'NONE') {
+      const filePlan = resolveListAccessScope(authContext, 'clients.visits.view');
+      const own = filePlan.scope !== 'ASSIGNED'
+        || (await loadClientSubject(clientId))?.assignedUserIds.includes(authContext.userId) === true;
+      if (filePlan.scope === 'NONE' || !own) return res.json([]);
+      fvPlan = filePlan;
+    }
     if (fvPlan.scope === 'GLOBAL') {
       if (branchId !== null) {
         conditions.push(`fv.branch_id = $${idx++}`);
@@ -2242,6 +2277,8 @@ router.get('/:id', requirePermission('field_visits.view', 'field_visits.my_visit
     res.json({
       ...fv,
       tasks,
+      // Whether this user may start, end, cancel, close, pull into or fill in this visit.
+      canExecute: canEditFieldVisit(authContext, fv, await getActorEmployeeId(authContext)).allowed,
       resultEdit,
       geo: geoRes.rows[0] ?? null,
       source,
@@ -2349,14 +2386,14 @@ router.post('/visit-tasks/:taskId/direct-suggestions', requirePermission('field_
 
     // Validate task belongs to caller's branch
     const { rows: taskRows } = await pool.query(
-      `SELECT vt.id, fv.branch_id, fv.client_id
+      `SELECT vt.id, vt.field_visit_id, fv.branch_id, fv.client_id
        FROM visit_tasks vt
        JOIN field_visits fv ON fv.id = vt.field_visit_id
        WHERE vt.id = $1`,
       [taskId],
     );
     if (!taskRows[0]) return res.status(404).json({ error: 'المهمة غير موجودة' });
-    if (!canEditFieldVisit(authContext, taskRows[0].branch_id).allowed) {
+    if (!(await canEditVisit(authContext, Number(taskRows[0].field_visit_id)))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
 
@@ -2417,6 +2454,11 @@ router.get('/visit-tasks/:taskId/direct-suggestions', requirePermission('field_v
     const taskId = Number(req.params.taskId);
     if (!Number.isFinite(taskId)) return res.status(400).json({ error: 'معرف المهمة غير صالح' });
 
+    const { rows: [task] } = await pool.query('SELECT field_visit_id FROM visit_tasks WHERE id = $1', [taskId]);
+    if (!task) return res.status(404).json({ error: 'المهمة غير موجودة' });
+    if (!(await canReadVisitById(getAuthContext(req), Number(task.field_visit_id)))) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
+    }
     const { rows } = await pool.query(
       'SELECT * FROM direct_suggestions WHERE visit_task_id = $1 ORDER BY created_at',
       [taskId],
@@ -2484,7 +2526,7 @@ router.post('/:id/complete', requirePermission('field_visits.edit'), async (req,
       [visitId],
     );
     if (!fvRows[0]) return res.status(404).json({ error: 'الزيارة غير موجودة' });
-    if (!canEditFieldVisit(authContext, fvRows[0].branch_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
 
@@ -2543,7 +2585,7 @@ router.post('/:id/close', requirePermission('field_visits.edit'), async (req, re
       await pgClient.query('ROLLBACK');
       return res.status(404).json({ error: 'الزيارة غير موجودة' });
     }
-    if (!canEditFieldVisit(authContext, fvRows[0].branch_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId, pgClient))) {
       await pgClient.query('ROLLBACK');
       return res.status(403).json({ error: 'ليس لديك صلاحية الوصول' });
     }
@@ -2675,7 +2717,7 @@ router.post('/:id/tasks', requirePermission('field_visits.edit', 'field_visits.e
           error: `إضافة مهمة متاحة لزيارة جارية، أو لزيارة في وضع التعديل (الحالة الحالية: «${visitStatusLabel(visit.status)}»)`,
         });
       }
-    } else if (!canEditFieldVisit(authContext, visit.branch_id, visit.team_responsible_user_id).allowed) {
+    } else if (!(await canEditVisit(authContext, fieldVisitId, client))) {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: 'غير مسموح بتعديل هذه الزيارة ضمن نطاق صلاحيتك' });
     }
@@ -2966,7 +3008,7 @@ router.delete('/:id/tasks/:visitTaskId', requirePermission('field_visits.edit', 
         await client.query('ROLLBACK');
         return res.status(403).json({ error: 'ليس لديك صلاحية تعديل نتائج زيارات هذا الفرع' });
       }
-    } else if (!canEditFieldVisit(authContext, row.branch_id, row.team_responsible_user_id).allowed) {
+    } else if (!(await canEditVisit(authContext, fieldVisitId, client))) {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: 'غير مسموح بتعديل هذه الزيارة ضمن نطاق صلاحيتك' });
     }
@@ -3086,7 +3128,7 @@ router.post('/:id/referral-sheet', requirePermission('field_visits.edit'), async
     );
     if (visitRows.length === 0) return res.status(404).json({ error: 'الزيارة غير موجودة' });
     const visit = visitRows[0];
-    if (!canEditFieldVisit(authContext, visit.branch_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
     if (visit.status !== 'in_progress' && visit.status !== 'ended') {
@@ -3194,7 +3236,7 @@ router.patch('/:id/referral-sheet/target', requirePermission('field_visits.edit'
       [visitId],
     );
     if (visitRows.length === 0) return res.status(404).json({ error: 'الزيارة غير موجودة' });
-    if (!canEditFieldVisit(getAuthContext(req), visitRows[0].branch_id).allowed) {
+    if (!(await canEditVisit(getAuthContext(req), visitId))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
     if (visitRows[0].status !== 'in_progress' && visitRows[0].status !== 'ended') {
@@ -3309,7 +3351,7 @@ router.post('/:id/survey', requirePermission('field_visits.edit'), async (req, r
       [visitId],
     );
     if (visitRows.length === 0) return res.status(404).json({ error: 'الزيارة غير موجودة' });
-    if (!canEditFieldVisit(authContext, visitRows[0].branch_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
     if (visitRows[0].status !== 'in_progress' && visitRows[0].status !== 'ended') {
@@ -3411,7 +3453,7 @@ router.post('/:id/survey/skip', requirePermission('field_visits.edit'), async (r
       [visitId],
     );
     if (visitRows.length === 0) return res.status(404).json({ error: 'الزيارة غير موجودة' });
-    if (!canEditFieldVisit(authContext, visitRows[0].branch_id).allowed) {
+    if (!(await canEditVisit(authContext, visitId))) {
       return res.status(403).json({ error: 'ليس لديك صلاحية' });
     }
     if (visitRows[0].status !== 'in_progress' && visitRows[0].status !== 'ended') {

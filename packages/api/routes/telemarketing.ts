@@ -65,6 +65,9 @@ import {
 } from '../services/planningDayCycle.js';
 import {
   buildPlanningTaskAvailablePredicate,
+  buildReleasedByPlanEndPredicate,
+  CONTACT_GRAIN_INDEX_PREDICATE_SQL,
+  isContactHeldByEndedPlan,
   refreshContactTargetVisitType,
 } from '../services/planningContactTargetScope.js';
 import { syncContactTargetSiblingItems } from '../services/taskListItemSync.js';
@@ -275,6 +278,10 @@ async function resolveOrCreateContactTarget(
     ? lead.contactTargetVisitType
     : 'marketing';
 
+  if (await isContactHeldByEndedPlan(client, {
+    branchId, clientId: entityId, workLocationGeoUnitId: geoUnitId, date,
+  })) return null;
+
   // No try/catch: this runs inside the generation transaction. A swallowed SQL
   // error would leave it aborted and fail generation later with an unrelated
   // message, so the real error propagates.
@@ -288,7 +295,7 @@ async function resolveOrCreateContactTarget(
       )
       VALUES ($1, 'client', $2, 'lead', $5, 'lead', $2, $3, $4, 'new', $6::date, $7, $4)
       ON CONFLICT (branch_id, target_type, target_id, work_location_geo_unit_id, date)
-      WHERE work_location_geo_unit_id IS NOT NULL
+      WHERE ${CONTACT_GRAIN_INDEX_PREDICATE_SQL}
       DO UPDATE SET
         supervisor_hr_user_id = EXCLUDED.supervisor_hr_user_id,
         zone_id = EXCLUDED.zone_id,
@@ -1594,11 +1601,14 @@ router.post('/task-lists/generate-from-plan', requirePermission('telemarketing.l
             i.open_task_id AS "openTaskId"
           FROM telemarketing_task_list_items i
           JOIN telemarketing_task_lists tl ON tl.id = i.task_list_id
+          LEFT JOIN contact_targets listed_target ON listed_target.id = i.contact_target_id
           WHERE tl.date = $1
             AND tl.branch_id = $2
             AND tl.team_key <> $3
             AND i.entity_type = 'client'
             AND i.entity_id = ANY($4::int[])
+            -- An ended plan's list holds only the customers called that day.
+            AND (listed_target.id IS NULL OR NOT ${buildReleasedByPlanEndPredicate('listed_target')})
         `,
         [date, branchId, teamKey, leadIds],
       )
@@ -1752,6 +1762,15 @@ router.post('/task-lists/generate-from-plan', requirePermission('telemarketing.l
       // to it. (A new task for an already-booked contact belongs to the visit layer,
       // D7 cascading, not the planning list.) Existing linked items are still refreshed.
       if (!existingItem) {
+        // Closed only because its tasks were cancelled (migration 541): a new
+        // task gives this team a reason to call again.
+        await pgClient.query(
+          `UPDATE contact_targets
+              SET status = 'queued', closing_reason = NULL, closed_by = NULL, closed_at = NULL,
+                  updated_at = NOW()
+            WHERE id = $1 AND status = 'closed' AND closing_reason = 'tasks_cancelled'`,
+          [contactTargetId],
+        );
         const { rows: ctStatusRows } = await pgClient.query(
           `SELECT status FROM contact_targets WHERE id = $1`,
           [contactTargetId],

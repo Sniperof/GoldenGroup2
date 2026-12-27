@@ -27,6 +27,7 @@ export const contactTaskSql = `SELECT 1 FROM open_tasks ot
                   (ct.closing_reason = 'booked' AND ct.latest_visit_id IS NOT NULL)
                   OR (ct.closing_reason = 'all_tasks_refused' AND link.link_status = 'closed')
                   OR ct.closing_reason = 'manual_telemarketer'
+                  OR (ct.closing_reason = 'tasks_cancelled' AND link.link_status = 'closed')
                   OR ($9::boolean AND ct.closing_reason IN ('plan_ended_manual','plan_ended_automatic')
                       AND link.link_status = 'closed' AND EXISTS (
                         SELECT 1 FROM task_activity_log history

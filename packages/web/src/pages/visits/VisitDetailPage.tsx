@@ -370,11 +370,12 @@ export default function VisitDetailPage() {
     const surveyDone = Boolean(survey && (survey.is_skipped || survey.filled_at));
     const gps = visit.client_gps;
 
-    const canExecute = hasPermission('field_visits.edit');
+    // The server says it for this visit: the scope may be the user's own team only.
+    const canExecute = hasPermission('field_visits.edit') && visit.canExecute !== false;
     const canStart = canExecute && visit.status === 'scheduled';
     const canCancel = canExecute && visit.status === 'scheduled';
     const canEnd = canExecute && visit.status === 'in_progress';
-    const canManageReferral = visit.status === 'in_progress' || visit.status === 'ended';
+    const canManageReferral = canExecute && (visit.status === 'in_progress' || visit.status === 'ended');
     // Mirrors the POST /field-visits/:id/close guard: at least one task, and
     // every task has a result with a final decision (a bare result isn't enough).
     // A task released by a revert (cancelled, no result) left the visit (DEC-023 D4).
@@ -402,7 +403,7 @@ export default function VisitDetailPage() {
     const recordable = visit.status === 'in_progress' || visit.status === 'ended';
     const canRecord = recordable && canRecordResults;
     const canRedoResults = canCompleteSession && inEditSession;
-    const canPull = visit.status === 'in_progress' || canRedoResults;
+    const canPull = (canExecute && visit.status === 'in_progress') || canRedoResults;
     const gpsHref = gps?.lat && gps?.lng ? `https://www.google.com/maps?q=${gps.lat},${gps.lng}` : null;
     const address = cleanAddress(visit.visit_address_text ?? visit.client_detailed_address);
     const leadName = teamLeadName(currentTeam);
@@ -513,7 +514,7 @@ export default function VisitDetailPage() {
                     title: missing.join(' و') || 'كل المطلوب مسجّل',
                     text: missing.length > 0 ? 'تكتمل الزيارة تلقائياً عند تسجيل ما بقي.' : undefined,
                     checks,
-                    actions: <>{recordButton}{!surveyDone && surveyButton(!recordButton)}</>,
+                    actions: <>{recordButton}{!surveyDone && canManageReferral && surveyButton(!recordButton)}</>,
                 };
             }
             case 'completed':

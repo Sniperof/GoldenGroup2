@@ -8,7 +8,8 @@ import { ShowAllButton } from '../../../components/ui/ShowAllButton';
 import { isOpenDeviceTask } from '../../../lib/deviceTaskCreation';
 import { previewRows } from '../../../lib/previewRows';
 import { getOpenTaskDetailPath } from '../../../lib/taskRoutes';
-import { labelOf, taskFamilyLabel, taskTypeLabel } from '@golden-crm/shared';
+import { TASK_STATUS_TONES } from '../../../components/tasks/page/TaskHeaderCard';
+import { labelOf, OPEN_TASK_STATUS_LABELS, taskFamilyLabel, taskTypeLabel } from '@golden-crm/shared';
 
 interface Props {
   /** Why the tasks could not be loaded; shown instead of "no tasks". */
@@ -17,14 +18,6 @@ interface Props {
   deviceId: number;
   contractId?: number | null;
 }
-
-const STATUS_LABEL: Record<string, { cls: string; label: string }> = {
-  open:              { cls: 'bg-amber-100 text-amber-700',     label: 'مفتوحة' },
-  in_progress:       { cls: 'bg-sky-100 text-sky-700',         label: 'قيد التنفيذ' },
-  completed:         { cls: 'bg-emerald-100 text-emerald-700', label: 'مكتملة' },
-  cancelled:         { cls: 'bg-slate-100 text-slate-500',     label: 'ملغاة' },
-  needs_follow_up:   { cls: 'bg-rose-100 text-rose-700',       label: 'تحتاج متابعة' },
-};
 
 function fmt(d?: string | null) {
   if (!d) return '—';
@@ -59,10 +52,11 @@ export function TasksSection({ tasks, loadError, deviceId, contractId }: Props) 
     { key: 'dueDate', label: 'تاريخ الاستحقاق', render: t => <span className="text-sm text-slate-700">{fmt(t.dueDate)}</span> },
     {
       key: 'status', label: 'الحالة',
-      render: t => {
-        const st = STATUS_LABEL[t.status] ?? { cls: 'bg-slate-100 text-slate-600', label: labelOf({}, t.status) };
-        return <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${st.cls}`}>{st.label}</span>;
-      },
+      render: t => (
+        <span className={`px-2 py-0.5 rounded-full border text-xs font-bold ${TASK_STATUS_TONES[t.status] ?? 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+          {labelOf(OPEN_TASK_STATUS_LABELS, t.status)}
+        </span>
+      ),
     },
   ];
 

@@ -1,6 +1,6 @@
 // DEC-031 — متابعة الصيانة الدورية للأجهزة: سطر لكل جهاز، حالة دوريته الحالية،
 // والعدّادات المجمّدة للدوريات المنفذة.
-import { labelOf } from '@golden-crm/shared';
+import { labelOf, OPEN_TASK_STATUS_LABELS } from '@golden-crm/shared';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import {
     CalendarClock, Eye, Loader2, Search, SlidersHorizontal, ChevronDown, X, XCircle,
@@ -29,11 +29,6 @@ const STATE_ORDER: PeriodicTrackingState[] = ['outside', 'within', 'neutral', 'n
 
 const EXECUTED_LABEL: Record<PeriodicCommitmentStatus, string> = {
     neutral: 'حيادي', within: 'ضمن الالتزام', outside: 'خارج الالتزام',
-};
-
-const TASK_STATUS_LABEL: Record<string, string> = {
-    open: 'مفتوحة', assigned: 'مُسندة', in_scheduling: 'قيد الجدولة', scheduled: 'مجدولة',
-    waiting_execution: 'بانتظار التنفيذ', in_execution: 'قيد التنفيذ', needs_follow_up: 'بحاجة متابعة',
 };
 
 // SmartTable column key → server sort key.
@@ -217,7 +212,7 @@ export default function PeriodicTrackingPage() {
                     </button>
                     <span className="block text-xs text-slate-500">الاستحقاق الأصلي: {formatDate(r.originalDueDate)}</span>
                     {r.currentTaskStatus && (
-                        <span className="block text-[11px] text-slate-400">{labelOf(TASK_STATUS_LABEL, r.currentTaskStatus)}</span>
+                        <span className="block text-[11px] text-slate-400">{labelOf(OPEN_TASK_STATUS_LABELS, r.currentTaskStatus)}</span>
                     )}
                 </div>
             ) : <span className="text-xs text-slate-400">—</span>,
