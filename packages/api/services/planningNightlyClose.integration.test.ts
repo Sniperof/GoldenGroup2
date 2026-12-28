@@ -39,6 +39,10 @@ test('the nightly close finds a scheduling task left behind, and not a migrated 
       [client.id, client.branch_id, key])).rows[0].id);
     const found = async (key: string) => (await findExpiredPlans(db, false)).filter(p => p.teamKey === key).length;
 
+    // The day is the caller's, not the database clock's.
+    const plans = async (today: string) => (await findExpiredPlans(db, true, today)).filter(p => p.date > today).length;
+    assert.equal(await plans('2026-12-20'), 0, 'nothing after the given day');
+
     await addTask('team_999901');
     assert.equal(await found('team_999901'), 0, 'never on a call list here');
 

@@ -23,7 +23,7 @@ test('planning cycle is a durable branch/date/team lifecycle', () => {
 
 test('manual and automatic finalization share one transactional service', () => {
   assert.match(planningRoute, /closePlanningDayCycle\(\{/);
-  assert.match(cleanupJob, /closeExpiredPlanningDayCycles\(includeCurrentDate\)/);
+  assert.match(cleanupJob, /closeExpiredPlanningDayCycles\(includeCurrentDate, today\)/);
   assert.doesNotMatch(cleanupJob, /UPDATE contact_targets/);
   assert.match(service, /await db\.query\('BEGIN'\)/);
   assert.match(service, /await lockPlanningDayMutation\(db, params\.branchId, params\.date\)/);
@@ -73,8 +73,7 @@ test('closed cycles reject planning, generation and telemarketer writes', () => 
 test('automatic catch-up includes assigned plans even before list generation', () => {
   assert.match(service, /FROM open_tasks[\s\S]*status = 'assigned'/);
   assert.match(service, /assigned_for_date[\s\S]*assigned_team_key/);
-  assert.match(cleanupJob, /runContactTargetsCleanupOnce\(true\)/);
-  assert.match(cleanupJob, /runContactTargetsCleanupOnce\(false\)/);
+  assert.match(cleanupJob, /runContactTargetsCleanupOnce\(scope === 'full', clock\.date\)/);
 });
 
 test('closed plan dashboards stay frozen and exclude newly waiting route matches', () => {
