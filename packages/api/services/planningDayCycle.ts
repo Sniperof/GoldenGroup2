@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import pool from '../db.js';
 import { logger } from '../logger.js';
 import { lockPlanningDayMutation } from './planningTaskCuration.js';
+import { todayInDamascus } from './planningPastDayLock.js';
 
 export type PlanningDayCycleStatus = 'planning' | 'ready' | 'active' | 'closing' | 'closed';
 export type PlanningDayCycleCloseReason = 'plan_ended_manual' | 'plan_ended_automatic';
@@ -378,7 +379,9 @@ export async function closePlanningDayCycle(params: {
 export type PlanKey = { branchId: number; date: string; teamKey: string };
 
 /** Every plan of a past day (today too, at closing time) that still holds something open. */
-export async function findExpiredPlans(db: Queryable, includeCurrentDate: boolean): Promise<PlanKey[]> {
+export async function findExpiredPlans(
+  db: Queryable, includeCurrentDate: boolean, today: string = todayInDamascus(),
+): Promise<PlanKey[]> {
   const comparison = includeCurrentDate ? '<=' : '<';
   const { rows } = await db.query<PlanKey>(
     `SELECT DISTINCT
@@ -388,18 +391,18 @@ export async function findExpiredPlans(db: Queryable, includeCurrentDate: boolea
      FROM (
        SELECT branch_id, planning_date, team_key
        FROM planning_day_cycles
-       WHERE status <> 'closed' AND planning_date ${comparison} CURRENT_DATE
+       WHERE status <> 'closed' AND planning_date ${comparison} $1::date
        UNION
        SELECT branch_id, date AS planning_date, team_key
        FROM contact_targets
        WHERE status NOT IN ('closed', 'cancelled', 'booked')
          AND branch_id IS NOT NULL AND date IS NOT NULL AND team_key IS NOT NULL
-         AND date ${comparison} CURRENT_DATE
+         AND date ${comparison} $1::date
        UNION
        SELECT branch_id, date::date AS planning_date, team_key
        FROM telemarketing_task_lists
        WHERE status <> 'closed' AND branch_id IS NOT NULL
-         AND date::date ${comparison} CURRENT_DATE
+         AND date::date ${comparison} $1::date
        UNION
        SELECT branch_id, assigned_for_date AS planning_date, assigned_team_key AS team_key
        FROM open_tasks
@@ -407,7 +410,7 @@ export async function findExpiredPlans(db: Queryable, includeCurrentDate: boolea
          AND branch_id IS NOT NULL
          AND assigned_for_date IS NOT NULL
          AND assigned_team_key IS NOT NULL
-         AND assigned_for_date ${comparison} CURRENT_DATE
+         AND assigned_for_date ${comparison} $1::date
        UNION
        -- A task still being scheduled when everything around it is closed. Only
        -- tasks that were on a call list here: the ones migrated in the middle of
@@ -418,7 +421,7 @@ export async function findExpiredPlans(db: Queryable, includeCurrentDate: boolea
        WHERE ot.status = 'in_scheduling'
          AND ot.branch_id IS NOT NULL
          AND ot.assigned_team_key IS NOT NULL
-         AND ot.assigned_for_date ${comparison} CURRENT_DATE
+         AND ot.assigned_for_date ${comparison} $1::date
          AND (
            EXISTS (SELECT 1 FROM contact_target_open_tasks l WHERE l.open_task_id = ot.id)
            OR EXISTS (SELECT 1 FROM telemarketing_task_list_items i WHERE i.open_task_id = ot.id)
@@ -432,12 +435,13 @@ export async function findExpiredPlans(db: Queryable, includeCurrentDate: boolea
              AND live_fv.status IN ('scheduled', 'in_progress', 'ended')
          )
      ) source`,
+    [today],
   );
   return rows;
 }
 
-export async function closeExpiredPlanningDayCycles(includeCurrentDate: boolean) {
-  return closePlans(await findExpiredPlans(pool, includeCurrentDate));
+export async function closeExpiredPlanningDayCycles(includeCurrentDate: boolean, today?: string) {
+  return closePlans(await findExpiredPlans(pool, includeCurrentDate, today));
 }
 
 export async function closePlans(plans: PlanKey[], close = closePlanningDayCycle) {

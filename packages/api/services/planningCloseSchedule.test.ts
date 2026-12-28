@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  advancePlanningClose, initialPlanningCloseState, MAX_CLOSE_ATTEMPTS, settlePlanningClose,
+  advancePlanningClose, damascusClock, initialPlanningCloseState, MAX_CLOSE_ATTEMPTS, settlePlanningClose,
 } from './planningCloseSchedule.js';
 
 const DAY = '2026-12-27';
 const NEXT = '2026-12-28';
 const idleAt = (time: string, date = DAY) => ({ last: { date, time }, pending: null, failures: 0 });
+
+test('the closing hour is read on the Damascus clock, whatever the server clock', () => {
+  assert.deepEqual(damascusClock(new Date('2026-12-27T20:59:30Z')), { date: '2026-12-27', time: '23:59' });
+  assert.deepEqual(damascusClock(new Date('2026-12-27T21:00:00Z')), { date: '2026-12-28', time: '00:00' });
+  assert.deepEqual(damascusClock(new Date('2026-12-27T23:59:00Z')), { date: '2026-12-28', time: '02:59' });
+});
 
 test('boot closes older days only, even after the closing time', () => {
   const state = advancePlanningClose(initialPlanningCloseState(), DAY, '22:30', '22:00');

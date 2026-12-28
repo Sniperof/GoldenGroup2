@@ -6,6 +6,8 @@
 // 'older' closes plans of past days only: at boot and once each new day, so a
 //         run missed because of a restart is made up a few hours later at most.
 
+import { todayInDamascus } from './planningPastDayLock.js';
+
 export type PlanningCloseScope = 'full' | 'older';
 
 export interface PlanningCloseState {
@@ -15,12 +17,20 @@ export interface PlanningCloseState {
   failures: number;
 }
 
+/** The setting is a Damascus hour; the production server's own clock is UTC. */
+export function damascusClock(now: Date = new Date()): { date: string; time: string } {
+  const time = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Damascus', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(now);
+  return { date: todayInDamascus(now), time };
+}
+
 export const MAX_CLOSE_ATTEMPTS = 5;
 
 export const initialPlanningCloseState = (): PlanningCloseState => ({ last: null, pending: 'older', failures: 0 });
 
 /**
- * `now` and `closeTime` are HH:MM on the server clock. The close is due when the
+ * `now` and `closeTime` are HH:MM in Damascus (see damascusClock). The close is due when the
  * configured time falls between two ticks, not only when a tick lands on that
  * exact minute. Moving the setting to an hour already past closes nothing today.
  */

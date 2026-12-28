@@ -5,23 +5,13 @@
 
 import { getSystemSettingTime } from './systemSettings.js';
 import { closeExpiredPlanningDayCycles } from './planningDayCycle.js';
-import { advancePlanningClose, initialPlanningCloseState, settlePlanningClose } from './planningCloseSchedule.js';
+import { advancePlanningClose, damascusClock, initialPlanningCloseState, settlePlanningClose } from './planningCloseSchedule.js';
 import { runInJobContext } from '../auditContext.js';
 import { logger } from '../logger.js';
 
 let timer: NodeJS.Timeout | null = null;
 let state = initialPlanningCloseState();
 let running = false;
-
-function todayLocal(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function currentHhMm(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
 
 /**
  * Close complete planning cycles. At the configured end-of-day minute the
@@ -30,8 +20,9 @@ function currentHhMm(): string {
  */
 export async function runContactTargetsCleanupOnce(
   includeCurrentDate = false,
+  today?: string,
 ): Promise<{ closed: number; cyclesClosed: number; failed: number }> {
-  const result = await closeExpiredPlanningDayCycles(includeCurrentDate);
+  const result = await closeExpiredPlanningDayCycles(includeCurrentDate, today);
   return {
     closed: result.contactTargetsClosed,
     cyclesClosed: result.cyclesClosed,
@@ -47,15 +38,15 @@ async function runTick(): Promise<void> {
   running = true;
   try {
     const cleanupTime = await getSystemSettingTime('contact_target_cleanup_time', '22:00');
-    state = advancePlanningClose(state, todayLocal(), currentHhMm(), cleanupTime.slice(0, 5));
+    const clock = damascusClock();
+    state = advancePlanningClose(state, clock.date, clock.time, cleanupTime.slice(0, 5));
     const scope = state.pending;
     if (!scope) return;
 
     let succeeded = false;
     try {
-      const result = scope === 'full'
-        ? await runContactTargetsCleanupOnce(true)
-        : await runContactTargetsCleanupOnce(false);
+      // The day this tick saw: at 23:59 the query must not land on the next one.
+      const result = await runContactTargetsCleanupOnce(scope === 'full', clock.date);
       succeeded = result.failed === 0;
       if (scope === 'full' || result.cyclesClosed > 0 || result.failed > 0) {
         logger.info({ scope, ...result }, 'Planning close finished');
