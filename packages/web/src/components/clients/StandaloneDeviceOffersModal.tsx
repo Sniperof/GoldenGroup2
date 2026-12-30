@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Loader2, Plus, Trash2 } from '../ui/icons';
 import { api } from '../../lib/api';
+import { confirmFarPrice } from '../../lib/priceCheck';
 import type { Client, DeviceDiscount, DeviceModel, SystemList } from '../../lib/types';
 import Select from '../ui/Select';
 import Modal from '../ui/Modal';
@@ -134,7 +135,7 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
     return '';
   }
 
-  function addOffer() {
+  async function addOffer() {
     const validationError = validate(draft);
     if (validationError) {
       setError(validationError);
@@ -144,6 +145,8 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
       setError('هذا الجهاز لديه عرض مثبت بالفعل');
       return;
     }
+    const catalogPrice = deviceModels.find(model => String(model.id) === draft.deviceModelId)?.basePrice;
+    if (!await confirmFarPrice(draft.unitPrice, catalogPrice)) return;
     setOffers(current => [...current, { ...draft }]);
     setDraft(emptyDraft());
     setDeviceDiscounts([]);

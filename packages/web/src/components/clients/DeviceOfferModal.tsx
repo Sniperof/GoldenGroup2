@@ -2,6 +2,7 @@ import { deviceDiscountPrice } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Plus, Printer, Share2, Trash2 } from '../ui/icons';
 import { api } from '../../lib/api';
+import { confirmFarPrice } from '../../lib/priceCheck';
 import type { Client, DeviceDiscount, DeviceModel, SystemList } from '../../lib/types';
 import Select from '../ui/Select';
 import Modal from '../ui/Modal';
@@ -555,10 +556,12 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
     return '';
   };
 
-  const handleAddOffer = () => {
+  const handleAddOffer = async () => {
     if (selectedDevices.length === 0) { setError('يجب اختيار جهاز واحد على الأقل من قائمة الأجهزة'); return; }
     const validationError = validateOfferDraft(draftOffer, 'العرض الجديد');
     if (validationError) { setError(validationError); return; }
+    const catalogPrice = deviceModels.find(model => String(model.id) === draftOffer.deviceModelId)?.basePrice;
+    if (!await confirmFarPrice(draftOffer.unitPrice, catalogPrice)) return;
     setPreOffers((current) => [...current, { ...draftOffer }]);
     setDraftOffer(createPreOfferDraft());
     setError('');

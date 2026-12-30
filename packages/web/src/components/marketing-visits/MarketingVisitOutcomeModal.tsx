@@ -27,6 +27,7 @@ import type {
   SystemList,
 } from '@golden-crm/shared';
 import { api } from '../../lib/api';
+import { confirmFarPrice } from '../../lib/priceCheck';
 import { createUiId } from '../../lib/uiId';
 import { CorrectionNotice } from '../tasks/ResultCorrectionMode';
 
@@ -652,7 +653,7 @@ export default function MarketingVisitOutcomeModal({
     setOfferEditorError('');
   };
 
-  const handleSaveOffer = () => {
+  const handleSaveOffer = async () => {
     if (!offerEditor) return;
 
     if (!offerEditor.draft.offerType) {
@@ -713,6 +714,7 @@ export default function MarketingVisitOutcomeModal({
       return;
     }
     const appliedDeviceDiscountId = parsePositiveInteger(offerEditor.draft.appliedDeviceDiscountId);
+    if (!await confirmFarPrice(totalAmount, editorCatalogBase)) return;
 
     const nextOffer: DeviceOffer = {
       id: offerEditor.offerId ?? createUiId(),

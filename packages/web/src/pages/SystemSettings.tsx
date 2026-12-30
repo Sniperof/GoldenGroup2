@@ -77,8 +77,8 @@ export default function SystemSettings() {
     const [savedVisitJobInterval, setSavedVisitJobInterval] = useState('15');
     const [visitJobSaving, setVisitJobSaving] = useState(false);
     const [visitJobMsg, setVisitJobMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-    const [fxRoundingUnit, setFxRoundingUnit] = useState('1000');
-    const [savedFxRoundingUnit, setSavedFxRoundingUnit] = useState('1000');
+    const [fxRoundingUnit, setFxRoundingUnit] = useState('10');
+    const [savedFxRoundingUnit, setSavedFxRoundingUnit] = useState('10');
     const [fxRoundingSaving, setFxRoundingSaving] = useState(false);
     const [fxRoundingMsg, setFxRoundingMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
     const [editWindowHours, setEditWindowHours] = useState('48');
@@ -120,7 +120,7 @@ export default function SystemSettings() {
                 const visitInterval = res.settings.find((s) => s.key === 'visit_escalation_job_interval_minutes')?.value ?? '15';
                 setVisitJobInterval(visitInterval);
                 setSavedVisitJobInterval(visitInterval);
-                const fxUnit = res.settings.find((s) => s.key === 'fx_collection_rounding_unit')?.value ?? '1000';
+                const fxUnit = res.settings.find((s) => s.key === 'fx_collection_rounding_unit')?.value ?? '10';
                 setFxRoundingUnit(fxUnit);
                 setSavedFxRoundingUnit(fxUnit);
                 const windowHours = res.settings.find((s) => s.key === 'task_result_edit_window_hours')?.value ?? '48';

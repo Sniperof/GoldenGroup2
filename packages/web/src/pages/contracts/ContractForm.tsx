@@ -1,4 +1,5 @@
 import { alertDialog, confirmDialog } from '../../lib/dialogs';
+import { confirmFarPrice } from '../../lib/priceCheck';
 import { useChoosesBranches } from '../../hooks/useChoosesBranches';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -1587,6 +1588,8 @@ export default function ContractForm() {
 
     const handleSubmit = useCallback(async () => {
         if (!isValid || saving) return;
+        // Free and trial contracts are saved with no price.
+        if (saleSubtype !== 'free' && saleSubtype !== 'temporary' && !await confirmFarPrice(grandTotal, basePrice)) return;
         setSaving(true);
         try {
             const isFreeSale = saleSubtype === 'free';

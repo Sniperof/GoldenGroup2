@@ -353,7 +353,7 @@ export function buildServiceDuesQuery(
                    WHERE r.effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Damascus')::date
                    ORDER BY r.effective_from DESC, r.id DESC LIMIT 1) AS rate,
                  COALESCE((SELECT NULLIF(BTRIM(s.value), '')::numeric FROM system_settings s
-                            WHERE s.key = 'fx_collection_rounding_unit'), 1000) AS unit
+                            WHERE s.key = 'fx_collection_rounding_unit'), 10) AS unit
         ) fx_today ON installment.amount_usd IS NOT NULL
         LEFT JOIN employees seller ON seller.id = contract.sale_owner_id
         LEFT JOIN hr_users closer ON closer.id = contract.closing_employee_id

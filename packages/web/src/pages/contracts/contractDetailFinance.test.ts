@@ -59,7 +59,8 @@ test('USD-linked schedule: one remaining figure, at today\'s due, and down payme
   }, TODAY);
   assert.equal(f.downPaymentShown, 12_000_000);
   assert.deepEqual(f.remaining, { kind: 'live', amount: 5_388_000 });
-  assert.equal(f.extras, 21_300);
+  assert.equal(f.extras, 0);
+  assert.equal(f.priceDifference, 21_300);
   assert.equal(f.installmentsSummary, '3 × 2,673,766 ل.س');
   assert.equal(f.mismatch, null);
 });
@@ -98,4 +99,13 @@ test('a completed contract whose recorded numbers leave a balance is flagged', (
   }, TODAY);
   assert.ok(f.mismatch);
   assert.equal(f.remaining.amount, 50_000);
+});
+
+test('only real fee and accessory lines are called fees; the rest is a price difference', () => {
+  const base = { status: 'completed', paymentType: 'cash', basePrice: 140_000, paymentEntries: [], installments: [] };
+  // C-2026-00007: one device line at 12M, no fees.
+  const typo = computeContractFinance({ ...base, finalPrice: 12_000_000, lineItems: [{ itemType: 'device', totalPrice: '12000000' }] }, TODAY);
+  assert.deepEqual([typo.extras, typo.priceDifference], [0, 11_860_000]);
+  const fee = computeContractFinance({ ...base, finalPrice: 150_000, lineItems: [{ itemType: 'device', totalPrice: 140_000 }, { itemType: 'service_fee', totalPrice: 10_000 }] }, TODAY);
+  assert.deepEqual([fee.extras, fee.priceDifference], [10_000, 0]);
 });

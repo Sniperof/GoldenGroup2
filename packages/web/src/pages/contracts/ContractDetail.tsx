@@ -2,6 +2,7 @@ import ContextClientCard from '../../components/ContextClientCard';
 import { paymentMethodLabel, saleSubtypeLabel } from '../../lib/paymentLabels';
 import InstallmentBuyerIdentity, { SETTLE_LEGAL_FIELDS, seedSettleLegal } from './InstallmentBuyerIdentity';
 import { alertDialog, confirmDialog, promptDialog } from '../../lib/dialogs';
+import { confirmFarPrice } from '../../lib/priceCheck';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../lib/api';
@@ -544,6 +545,9 @@ export default function ContractDetail() {
         return;
       }
     }
+    // A trial contract is saved at price 0; its device line holds the device's price.
+    const devicePrice = (data?.lineItems ?? []).find((item: any) => item.itemType === 'device')?.unitPrice;
+    if (!await confirmFarPrice(activateFinalPrice, devicePrice)) return;
     setActivationLoading(true);
     try {
       const contractId = Number(id);
@@ -657,6 +661,7 @@ export default function ContractDetail() {
     downPayment: data.downPayment,
     installmentsCount: data.installmentsCount,
     discountAmount: data.discount?.amount ?? null,
+    lineItems: data.lineItems ?? [],
     paymentEntries,
     installments,
   });
@@ -1107,6 +1112,12 @@ export default function ContractDetail() {
                 <div className="flex justify-between text-sm">
                   <span className="text-slate-500">رسوم وإضافات (من بنود العقد)</span>
                   <span className="font-mono text-slate-700">+{fmtMoney(finance.extras)}</span>
+                </div>
+              )}
+              {finance.priceDifference > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-500">فرق عن السعر الأساسي</span>
+                  <span className="font-mono text-slate-700">+{fmtMoney(finance.priceDifference)}</span>
                 </div>
               )}
               <div className="h-px bg-slate-200 my-2"></div>
