@@ -61,7 +61,7 @@ test('workspace never loads branch-wide clients, contracts or maintenance reques
   assert.doesNotMatch(workspace, /api\.contracts\.list\(\)/);
   assert.doesNotMatch(workspace, /api\.maintenanceRequests\./);
   assert.match(workspace, /api\.telemarketing\.taskListClients\(activeTaskListId\)/);
-  assert.doesNotMatch(workspace, /api\.(contracts\.list|fieldVisits\.list|openTasks\.get)|VisitsTab/);
+  assert.doesNotMatch(workspace, /api\.(contracts\.list|fieldVisits\.list|openTasks\.get)/);
   assert.match(workspace, /<ProfileTabsBar tabs=\{tabs\}/);
   assert.match(workspace, /<ContactReadContext.Provider value=\{contact\}/);
   assert.match(workspace, /<LifecycleTab clientId=/);
@@ -78,4 +78,13 @@ test('workspace loads the selected client through its task-list item context', (
     workspace.slice(workspace.indexOf('const listedSelectedClient'), workspace.indexOf('const updateWorkspaceClient')),
     /api\.clients\.get/,
   );
+});
+
+test('the visits tab of a call-list contact has its own permission and stays in the list branch', () => {
+  assert.match(endpoint, /visits: \['clients\.visits\.view','field_visits\.view'\]\.some\(scope\.can\)/);
+  const visits = readFileSync(new URL('./fieldVisits.ts', import.meta.url), 'utf8');
+  const list = visits.slice(visits.indexOf("router.get('/', requirePermission('clients.visits.view'"), visits.indexOf("router.get('/my-visits'"));
+  assert.match(list, /contactScope\(req, res, clientId \?\? 0, \['clients\.visits\.view', 'field_visits\.view'\]\);\s+if \(scope === false\) return;/);
+  assert.match(list, /if \(scope\) \{\s+conditions\.push\(`fv\.branch_id = \$\$\{idx\+\+\}`\);\s+params\.push\(scope\.branchId\);/);
+  assert.match(workspace, /activeTab === 'visits'/);
 });

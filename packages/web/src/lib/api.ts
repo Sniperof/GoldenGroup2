@@ -2102,6 +2102,8 @@ export const api = {
         method: 'POST', body: JSON.stringify(reason),
       }),
     update: (id: number, data: any) => request<any>(`/open-tasks/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+    setFollowUpDate: (id: number, date: string) =>
+      request<any>(`/open-tasks/${id}/follow-up-date`, { method: 'POST', body: JSON.stringify({ date }) }),
     cancel: (id: number, reasonId: number) =>
       request<{ task: any; cancellationReason: { id: number; category: string; value: string; label: string } }>(
         `/open-tasks/${id}/cancel`,
@@ -2422,7 +2424,7 @@ export const api = {
       visitType?: string;
       taskType?: string;
       mineOnly?: boolean;
-    }) => {
+    }, context?: ContactRead) => {
       const qs = new URLSearchParams();
       if (params.clientId) qs.append('clientId', String(params.clientId));
       if (params.date) qs.append('date', params.date);
@@ -2431,7 +2433,7 @@ export const api = {
       if (params.visitType) qs.append('visitType', params.visitType);
       if (params.taskType) qs.append('taskType', params.taskType);
       if (params.mineOnly) qs.append('mineOnly', 'true');
-      return request<any[]>(`/field-visits/?${qs.toString()}`);
+      return request<any[]>(contactPath(`/field-visits/?${qs.toString()}`, context));
     },
     // "زياراتي" — the field member's own (team-assigned) visits. Gated server-side
     // by field_visits.my_visits.view (ASSIGNED) + team-membership predicate.

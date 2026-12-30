@@ -49,6 +49,7 @@ import { attachReceivableUsdDues, getRateOn, getVisitCollectionDay } from '../se
 import { loadTeamTypeCatalog } from '../services/daySchedule.js';
 import { describeTeamSnapshot, describeTeamSnapshots, loadEmployeeNames, teamSnapshotEmployeeIds } from '../services/teamDisplay.js';
 import { FINISHED_VISIT_STATUSES_SQL } from '../services/currentTaskLocation.js';
+import { contactScope } from '../services/contactTabScope.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -1162,6 +1163,10 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
       return res.status(403).json({ error: 'غير مسموح' });
     }
 
+    // From a call-list contact: the list's own branch, whatever the client's branch.
+    const scope = await contactScope(req, res, clientId ?? 0, ['clients.visits.view', 'field_visits.view']);
+    if (scope === false) return;
+
     let employeeId: number | null = null;
     if (mineOnly) {
       const { rows: userRows } = await pool.query(
@@ -1206,14 +1211,17 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
     let fvPlan = getFieldVisitListAccessPlan(authContext);
     // The client file has its own key: without field_visits.view it still lists
     // this client's visits, an ASSIGNED grant only for the actor's own clients.
-    if (clientId !== null && fvPlan.scope === 'NONE') {
+    if (!scope && clientId !== null && fvPlan.scope === 'NONE') {
       const filePlan = resolveListAccessScope(authContext, 'clients.visits.view');
       const own = filePlan.scope !== 'ASSIGNED'
         || (await loadClientSubject(clientId))?.assignedUserIds.includes(authContext.userId) === true;
       if (filePlan.scope === 'NONE' || !own) return res.json([]);
       fvPlan = filePlan;
     }
-    if (fvPlan.scope === 'GLOBAL') {
+    if (scope) {
+      conditions.push(`fv.branch_id = $${idx++}`);
+      params.push(scope.branchId);
+    } else if (fvPlan.scope === 'GLOBAL') {
       if (branchId !== null) {
         conditions.push(`fv.branch_id = $${idx++}`);
         params.push(branchId);

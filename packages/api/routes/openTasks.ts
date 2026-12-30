@@ -1,6 +1,8 @@
 import { sameStoredAcceptedTerms, sameStoredOfferPrice, validateOfferPaymentTerms, validateNewOfferPrice } from '../services/deviceOfferPricing.js';
 import { activeSameTypeTaskMessage, findActiveSameTypeTask } from '../services/activeSameTypeTask.js';
 import { lockMaintenanceDevice } from '../services/maintenanceDevice.js';
+import { FollowUpDateError, parseFollowUpDate, setFollowUpDate } from '../services/followUpDate.js';
+import { logger } from '../logger.js';
 import {allowsMaintenanceVisit} from '../policies/maintenanceResultPolicy.js';
 import { buildClientSnapshot, canReadServiceCard } from '../lib/clientSnapshot.js';
 import { Router } from 'express';
@@ -4304,6 +4306,34 @@ router.post('/:id/cancel', requirePermission('open_tasks.edit'), async (req, res
     }
     console.error('[open-tasks] POST /:id/cancel error:', err);
     return res.status(500).json({ error: 'فشل في إلغاء المهمة' });
+  } finally {
+    db.release();
+  }
+});
+
+/** Sets or changes the follow-up date of a needs_follow_up task (task-detail-page.md §3.1). */
+router.post('/:id/follow-up-date', requirePermission('open_tasks.edit'), async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'معرف المهمة غير صالح' });
+  }
+  const db = await pool.connect();
+  try {
+    const authContext = getAuthContext(req);
+    const date = parseFollowUpDate(req.body?.date);
+    await db.query('BEGIN');
+    await setFollowUpDate(
+      db, id, date,
+      { userId: authContext.userId ?? null, role: (req as any).user?.role ?? null },
+      (branchId) => canEditOpenTask(authContext, branchId).allowed,
+    );
+    await db.query('COMMIT');
+    return res.json(await loadOpenTaskById(pool, id));
+  } catch (err: any) {
+    await db.query('ROLLBACK').catch(() => {});
+    if (err instanceof FollowUpDateError) return res.status(err.status).json({ error: err.message });
+    logger.error({ err }, 'open task follow-up date failed');
+    return res.status(500).json({ error: 'فشل في حفظ موعد المتابعة' });
   } finally {
     db.release();
   }

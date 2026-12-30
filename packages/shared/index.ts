@@ -16,6 +16,7 @@ export * from './zoneMapWire.js';
 export * from './fx.js';
 export * from './displayLabels.js';
 export * from './stationOrder.js';
+export * from './richText.js';
 
 export * from "./maintenanceProblemOutcome.js";
 export * from "./deviceDiscountPrice.js";

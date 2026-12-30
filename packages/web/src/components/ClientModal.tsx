@@ -1,5 +1,6 @@
 import { branchMembership, worksInBranch } from '../lib/worksInBranch';
-import { alertDialog } from '../lib/dialogs';
+import { alertDialog, confirmDialog } from '../lib/dialogs';
+import { isBlankRichText } from '@golden-crm/shared';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, User, Phone, MapPin, Share2, Save, Plus, Trash2, MessageCircle, MapPinned, CheckCircle, AlertCircle, ClipboardList, Lock, ChevronDown } from './ui/icons';
@@ -198,6 +199,8 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
     const [waterSource, setWaterSource] = useState('');
     const [dataQuality, setDataQuality] = useState<string>('');
     const [notes, setNotes] = useState('');
+    // The editor rewrites plain text as HTML on opening: only typing counts as an edit.
+    const notesEditedRef = useRef(false);
     const clientSearchRef = useRef<HTMLDivElement>(null);
     const currentUserDisplayName = authUser?.name?.trim() || '';
 
@@ -395,6 +398,7 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
 
     useEffect(() => {
         if (isOpen) {
+            notesEditedRef.current = false;
             if (initialData) {
                 setFormData(initialData);
                 setSelectedBranchId(initialData.branchId ?? '');
@@ -845,6 +849,19 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
             ? [resolvedPrimaryReferrer, ...preservedAdditionalReferrers]
             : preservedAdditionalReferrers;
 
+        const keepStoredNotes = isEditMode && !notesEditedRef.current;
+        const clearsNotes = isEditMode && notesEditedRef.current && isBlankRichText(notes);
+        if (clearsNotes && !isBlankRichText(initialData?.notes)) {
+            const confirmed = await confirmDialog({
+                title: 'مسح ملاحظات الزبون',
+                message: 'سيتم مسح ملاحظات هذا الزبون نهائياً من بطاقته. هل تريد المتابعة؟',
+                confirmText: 'مسح الملاحظات',
+                cancelText: 'رجوع',
+                tone: 'danger',
+            });
+            if (!confirmed) return;
+        }
+
         const clientPayload = {
             ...formData,
             firstName: firstName.trim(),
@@ -873,7 +890,8 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
             spouseOccupation: spouseOccupation.trim() || undefined,
             waterSource: waterSource.trim() || undefined,
             dataQuality: (dataQuality as any) || undefined,
-            notes: notes.trim() || undefined,
+            notes: keepStoredNotes ? undefined : clearsNotes ? '' : notes.trim() || undefined,
+            ...(clearsNotes ? { clearNotes: true } : {}),
             branchId: effectiveBranchId == null ? undefined : Number(effectiveBranchId),
             assignmentUserIds: canChooseAssignedOwner ? assignmentUserIds : undefined,
         } as Client;
@@ -1791,7 +1809,10 @@ export default function ClientModal({ isOpen, onClose, onSave, initialData, geoU
                                                 <ReactQuill
                                                     theme="snow"
                                                     value={notes}
-                                                    onChange={setNotes}
+                                                    onChange={(value, _delta, source) => {
+                                                        if (source === 'user') notesEditedRef.current = true;
+                                                        setNotes(value);
+                                                    }}
                                                     placeholder="اكتب ملاحظات مفصلة عن الزبون هنا..."
                                                     className="h-48"
                                                 />

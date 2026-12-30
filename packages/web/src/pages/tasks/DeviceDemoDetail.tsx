@@ -12,6 +12,14 @@ import type { TaskTypeExtension, TaskDetailData } from '../../components/tasks/t
 function demoIndicator({ task, preOffers }: TaskDetailData) {
   const top = preOffers.reduce((max: number, o: any) => Math.max(max, Number(o?.totalAmount) || 0), 0);
   const currency = preOffers.find((o: any) => o?.currency)?.currency ?? '';
+  // The strip already leads with the follow-up date for these tasks, so show the offer alone.
+  if (task.status === 'needs_follow_up') {
+    return (
+      <Indicator icon={Hourglass} label="أعلى عرض" tone="bg-violet-100 text-violet-700"
+        main={top > 0 ? `${top.toLocaleString('en-US')} ${currency}`.trim() : 'لا عروض بعد'}
+        mainTone={top > 0 ? 'text-slate-800' : 'text-slate-400'} />
+    );
+  }
   return (
     <Indicator icon={Hourglass} label="المتابعة المتوقعة" tone="bg-violet-100 text-violet-700"
       main={shortDate(task.expectedDate) ?? 'غير محددة'}

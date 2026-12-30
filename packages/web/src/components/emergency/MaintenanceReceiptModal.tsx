@@ -1,4 +1,4 @@
-import { labelOf } from '@golden-crm/shared';
+import { escapeHtmlText as esc, labelOf } from '@golden-crm/shared';
 import { Download, Loader2, MessageCircle, Printer } from '../ui/icons';
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
@@ -31,8 +31,8 @@ function buildReceiptHtml(data: ReceiptData): string {
   const partsRows = executedParts.length > 0
     ? executedParts.map(p => `
         <tr>
-          <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9">${p.partNameSnapshot}</td>
-          <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:center">${p.quantity}</td>
+          <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9">${esc(p.partNameSnapshot)}</td>
+          <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:center">${esc(p.quantity)}</td>
           <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:left;direction:ltr">${Number(p.unitPrice).toLocaleString('ar-SY')}</td>
           <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:left;direction:ltr;font-weight:bold">${Number(p.lineTotal).toLocaleString('ar-SY')}</td>
         </tr>`).join('')
@@ -40,7 +40,7 @@ function buildReceiptHtml(data: ReceiptData): string {
 
   const payLine = (label: string, value: string) =>
     `<div style="display:flex;justify-content:space-between;padding:6px 0;font-size:13px">
-       <span style="color:#64748b">${label}</span><strong style="color:#0f172a">${value}</strong>
+       <span style="color:#64748b">${esc(label)}</span><strong style="color:#0f172a">${esc(value)}</strong>
      </div>`;
 
   const METHOD_LABELS: Record<string, string> = { hand: 'يد بيد', transfer: 'حوالة', barter: 'مقايضة' };
@@ -100,9 +100,9 @@ function buildReceiptHtml(data: ReceiptData): string {
     </div>
 
     <div class="meta">
-      <div class="meta-item"><div class="label">الزبون</div><div class="value">${clientName || '—'}</div></div>
-      <div class="meta-item"><div class="label">رقم العقد</div><div class="value">${contractRef || `#${taskId}`}</div></div>
-      <div class="meta-item"><div class="label">الهاتف</div><div class="value">${clientPhone || '—'}</div></div>
+      <div class="meta-item"><div class="label">الزبون</div><div class="value">${esc(clientName || '—')}</div></div>
+      <div class="meta-item"><div class="label">رقم العقد</div><div class="value">${esc(contractRef || `#${taskId}`)}</div></div>
+      <div class="meta-item"><div class="label">الهاتف</div><div class="value">${esc(clientPhone || '—')}</div></div>
       <div class="meta-item"><div class="label">تاريخ الصيانة</div><div class="value">${new Date(taskDate || Date.now()).toLocaleDateString('ar-SY')}</div></div>
     </div>
 
@@ -134,13 +134,13 @@ function buildReceiptHtml(data: ReceiptData): string {
       <div>
         <h2 style="margin-bottom:10px">القرار النهائي</h2>
         ${finalDecision
-          ? `<div class="decision-badge">${decisionLabel}</div>`
+          ? `<div class="decision-badge">${esc(decisionLabel)}</div>`
           : `<div class="decision-pending">لم يُحدد بعد</div>`
         }
       </div>
       <div style="text-align:center;min-width:180px">
         <div style="font-size:11px;color:#94a3b8;font-weight:bold;margin-bottom:6px;letter-spacing:.5px">موظف التسكير</div>
-        <div style="font-weight:900;font-size:16px;color:#0f172a;min-height:24px">${closingEmployeeName || '—'}</div>
+        <div style="font-weight:900;font-size:16px;color:#0f172a;min-height:24px">${esc(closingEmployeeName || '—')}</div>
         <div class="sig-line">التوقيع والختم</div>
       </div>
     </div>
@@ -295,6 +295,7 @@ export default function MaintenanceReceiptModal({ taskId, isOpen, onClose }: Pro
             </div>
           ) : (
             <iframe
+              sandbox=""
               srcDoc={html}
               className="w-full rounded-2xl border border-slate-200 shadow-sm bg-white"
               style={{ height: '60vh', minHeight: 400 }}

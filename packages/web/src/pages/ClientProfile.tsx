@@ -22,7 +22,7 @@ import type { Client, GeoUnit } from '../lib/types';
 import { buildGeoPath, geoLevelLabel } from '../lib/geoPath';
 import ClientAvatar from '../components/ClientAvatar';
 import OfficeCollectionButton from '../components/tasks/OfficeCollectionButton';
-import { FIELD_VISIT_STATUS_LABELS, labelOf, getOutcomeMeta, OUTCOMES_BY_GROUP, TelemarketingOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY, OUTCOME_MAP } from '@golden-crm/shared';
+import { isBlankRichText, sanitizeRichText, FIELD_VISIT_STATUS_LABELS, labelOf, getOutcomeMeta, OUTCOMES_BY_GROUP, TelemarketingOutcomeCode, PHONE_STATUS_TO_CONTACT_ENTRY, OUTCOME_MAP } from '@golden-crm/shared';
 import {
     getTaskPhase,
     OPEN_TASK_PHASE_LABELS,
@@ -37,6 +37,7 @@ import CustomerCallLog from '../components/customers/CustomerCallLog';
 import PhoneCallLog from '../components/customers/PhoneCallLog';
 import DeviceOfferModal from '../components/clients/DeviceOfferModal';
 import NewServiceRequestModal from '../components/service-requests/NewServiceRequestModal';
+import { useContactRead } from '../lib/contactRead';
 import { usePermissions } from '../hooks/usePermissions';
 import { useCanCreateTask } from '../hooks/useCanCreateTask';
 import { useBranchContextStore } from '../hooks/useBranchContextStore';
@@ -427,7 +428,7 @@ function ProfileHeaderSection({ client, geoUnits }: { client: Client; geoUnits: 
                 </div>
 
                 {/* ملاحظات الزبون — بوكس مستقل أسفل موقع الزبون (منقول من تبويب «نظرة عامة») */}
-                {client.notes ? (
+                {!isBlankRichText(client.notes) ? (
                     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
                         <div className="mb-4 flex items-center gap-2">
                             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
@@ -437,7 +438,7 @@ function ProfileHeaderSection({ client, geoUnits }: { client: Client; geoUnits: 
                         </div>
                         <div
                             className="rich-notes prose prose-sm max-w-none leading-relaxed text-slate-600 prose-slate"
-                            dangerouslySetInnerHTML={{ __html: client.notes }}
+                            dangerouslySetInnerHTML={{ __html: sanitizeRichText(client.notes) }}
                         />
                         <style>{`
                             .rich-notes ul { list-style-type: disc; padding-inline-start: 1.5rem; margin: 1rem 0; }
@@ -1443,6 +1444,10 @@ function TaskNode({ task, onTaskUpdated }: { task: any; onTaskUpdated: () => voi
 }
 
 function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeof useNavigate> }) {
+    // From a call-list contact the visit page still needs its own permission.
+    const contact = useContactRead();
+    const { hasPermission } = usePermissions();
+    const canOpenVisit = !contact || hasPermission('field_visits.view');
     const status = visit.status as string;
     const statusLabel = labelOf(VISIT_STATUS_LABELS, status);
     const visitTypeLabel = labelOf(VISIT_TYPE_LABELS, visit.visitType) ?? '—';
@@ -1468,12 +1473,14 @@ function VisitNode({ visit, navigate }: { visit: any; navigate: ReturnType<typeo
                 </div>
                 <div className="flex items-center gap-2">
                     <Chip className={visitDotClass(status)}>{statusLabel}</Chip>
-                    <button
-                        onClick={() => navigate(`/field-visits/${visit.id}`)}
-                        className="text-xs font-bold text-sky-600 hover:text-sky-500 hover:underline"
-                    >
-                        عرض الزيارة
-                    </button>
+                    {canOpenVisit && (
+                        <button
+                            onClick={() => navigate(`/field-visits/${visit.id}`)}
+                            className="text-xs font-bold text-sky-600 hover:text-sky-500 hover:underline"
+                        >
+                            عرض الزيارة
+                        </button>
+                    )}
                 </div>
             </div>
 
@@ -1554,9 +1561,12 @@ function SummaryStat({ label, value, icon: Icon, className }: { label: string; v
 }
 
 export function VisitsTab({ client }: { client: Client }) {
+    // From a call-list contact: visits only, read only. Its tasks have their own tab.
+    const contact = useContactRead();
     const navigate = useNavigate();
     const branchId = useBranchContextStore(state => state.branchId);
     const [visits, setVisits] = useState<any[]>([]);
+    const [loadFailed, setLoadFailed] = useState(false);
     const [tasks, setTasks] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
     const [modalOpen, setModalOpen] = useState(false);
@@ -1571,21 +1581,23 @@ export function VisitsTab({ client }: { client: Client }) {
     const fetchData = useCallback(async () => {
         setLoading(true);
         try {
-            const taskData = await api.openTasks.listByClient(client.id);
+            const taskData = contact ? [] : await api.openTasks.listByClient(client.id);
             setTasks(taskData);
         } catch (err) {
             console.error('Failed to fetch tasks:', err);
             setTasks([]);
         }
         try {
-            const visitData = await api.fieldVisits.list({ clientId: client.id });
+            const visitData = await api.fieldVisits.list({ clientId: client.id }, contact);
             setVisits(visitData);
+            setLoadFailed(false);
         } catch (err) {
             console.error('Failed to fetch visits:', err);
             setVisits([]);
+            setLoadFailed(true);
         }
         setLoading(false);
-    }, [client.id, branchId]);
+    }, [client.id, branchId, contact]);
 
     useEffect(() => {
         fetchData();
@@ -1621,8 +1633,8 @@ export function VisitsTab({ client }: { client: Client }) {
     return (
         <div className="space-y-6 max-w-7xl">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <h3 className="text-base font-bold text-slate-800">سجل الزيارات والمهام</h3>
-                <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold text-slate-800">{contact ? 'سجل الزيارات' : 'سجل الزيارات والمهام'}</h3>
+                {!contact && <div className="flex flex-wrap items-center gap-2">
                     <button
                         onClick={() => setServiceRequestModalOpen(true)}
                         className="flex-1 sm:flex-none justify-center px-4 py-2 bg-red-600 text-white font-bold rounded-xl shadow-sm hover:bg-red-500 transition-all flex items-center gap-1.5 text-sm"
@@ -1637,7 +1649,7 @@ export function VisitsTab({ client }: { client: Client }) {
                     >
                         <Plus className="w-4 h-4" /> عرض جهاز
                     </button>
-                </div>
+                </div>}
             </div>
             {hasActiveDeviceDemo && (
                 <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-700">
@@ -1652,15 +1664,17 @@ export function VisitsTab({ client }: { client: Client }) {
             ) : timeline.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-12 text-center flex flex-col items-center justify-center">
                     <Navigation className="w-10 h-10 text-slate-300 mb-4" />
-                    <h4 className="text-lg text-slate-600 font-black mb-2">لا توجد مهام أو زيارات مسجلة</h4>
-                    <p className="text-sm text-slate-400 max-w-sm mx-auto leading-relaxed">اضغط "عرض جهاز" لإنشاء أول مهمة لهذا الزبون.</p>
+                    <h4 className="text-lg text-slate-600 font-black mb-2">{!contact ? 'لا توجد مهام أو زيارات مسجلة' : loadFailed ? 'تعذّر تحميل الزيارات' : 'لا توجد زيارات مسجلة في هذا الفرع'}</h4>
+                    {!contact && <p className="text-sm text-slate-400 max-w-sm mx-auto leading-relaxed">اضغط "عرض جهاز" لإنشاء أول مهمة لهذا الزبون.</p>}
                 </div>
             ) : (
                 <div className="space-y-5">
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        {!contact && <>
                         <SummaryStat label="مهام نشطة" value={activeTaskCount} icon={Layers} className="border-indigo-100 bg-indigo-50 text-indigo-700" />
                         {/* open_tasks = the work queue; migrated history lives only in visit_tasks, so it is counted separately below. */}
                         <SummaryStat label="المهام المفتوحة" value={tasks.length} icon={FileText} className="border-slate-200 bg-slate-50 text-slate-700" />
+                        </>}
                         <SummaryStat label="الزيارات الميدانية" value={visits.length} icon={Navigation} className="border-sky-100 bg-sky-50 text-sky-700" />
                         <SummaryStat label="مهام الزيارات" value={visitTaskCount} icon={ClipboardList} className="border-emerald-100 bg-emerald-50 text-emerald-700" />
                     </div>
