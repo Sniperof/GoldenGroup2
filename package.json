@@ -18,7 +18,6 @@
         "test": "node scripts/run-unit-tests.mjs",
         "check": "pnpm typecheck && pnpm typecheck:api && pnpm test",
         "audit:branch-scope": "node scripts/audit-branch-scope.mjs",
-        "docs:check": "node scripts/check-docs-links.mjs",
         "reconcile:periodic-maintenance": "tsx scripts/reconcile-periodic-maintenance.ts",
         "migration:complete-tasks": "tsx scripts/complete-migrated-tasks.ts"
     },

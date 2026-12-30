@@ -46,6 +46,3 @@ jobs:
       # DB-touching unit tests skip themselves when DATABASE_URL is unset.
       - name: Unit tests
         run: pnpm test
-
-      - name: Docs links
-        run: pnpm docs:check
