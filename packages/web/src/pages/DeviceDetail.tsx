@@ -1,4 +1,4 @@
-import { labelOf } from '@golden-crm/shared';
+import { discountPercentLabel, labelOf } from '@golden-crm/shared';
 import { confirmDialog } from '../lib/dialogs';
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -632,7 +632,7 @@ export default function DeviceDetail() {
                                         return (
                                             <DataTable.Row key={d.id} className="align-middle">
                                                 <DataTable.Td className="font-semibold text-slate-800">{d.label}</DataTable.Td>
-                                                <DataTable.Td className="text-slate-600 font-mono">{d.percentage}%</DataTable.Td>
+                                                <DataTable.Td className="text-slate-600 font-mono"><span title={`القيمة الدقيقة ${Number(d.percentage)}%`}>{discountPercentLabel(d.percentage)}</span></DataTable.Td>
                                                 <DataTable.Td className="text-slate-500 text-xs">{d.startDate}</DataTable.Td>
                                                 <DataTable.Td className="text-slate-500 text-xs">{d.endDate}</DataTable.Td>
                                                 <DataTable.Td>

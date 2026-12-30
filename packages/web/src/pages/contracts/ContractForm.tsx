@@ -18,7 +18,7 @@ import type { VisitContractCreationContext } from '../../lib/api';
 import { useAuthStore } from '../../hooks/useAuthStore';
 import { useBranchContextStore } from '../../hooks/useBranchContextStore';
 import { useCurrentUsdRate } from '../../hooks/useCurrentUsdRate';
-import { deviceDiscountPrice, labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { deviceDiscountPrice, discountPercentLabel, labelOf, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
 import MapPicker from '../../components/MapPicker';
 import GeoSmartSearch, { buildPath as buildGeoPath, pathToSelection as geoPathToSelection, isInstallationGeoSelected, deepestGeoId } from '../../components/GeoSmartSearch';
 import type { GeoSelection } from '../../components/GeoSmartSearch';
@@ -2700,7 +2700,7 @@ export default function ContractForm() {
                                         placeholder="بدون حسم"
                                         ariaLabel="الحسم"
                                         className="w-full"
-                                        options={[{ value: '', label: 'بدون حسم' }, ...(selectedDiscountId && !deviceDiscounts.some(d => Number(d.id) === Number(selectedDiscountId)) ? [{ value: String(selectedDiscountId), label: selectedOffer?.discountPercentage != null ? 'الحسم المحفوظ — ' + selectedOffer.discountPercentage + '%' : 'الحسم المحفوظ' }] : []), ...deviceDiscounts.map((d: any) => ({ value: String(d.id), label: `${d.label} — ${d.percentage}%` }))]}
+                                        options={[{ value: '', label: 'بدون حسم' }, ...(selectedDiscountId && !deviceDiscounts.some(d => Number(d.id) === Number(selectedDiscountId)) ? [{ value: String(selectedDiscountId), label: selectedOffer?.discountPercentage != null ? 'الحسم المحفوظ — ' + discountPercentLabel(selectedOffer.discountPercentage) : 'الحسم المحفوظ' }] : []), ...deviceDiscounts.map((d: any) => ({ value: String(d.id), label: `${d.label} — ${discountPercentLabel(d.percentage)}` }))]}
                                     />
                                     {selectedDiscountId && (() => {
                                         const disc = deviceDiscounts.find(d => d.id === Number(selectedDiscountId));

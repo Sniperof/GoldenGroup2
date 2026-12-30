@@ -1,4 +1,4 @@
-import { deviceDiscountPrice } from '@golden-crm/shared';
+import { deviceDiscountPrice, discountPercentLabel } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Loader2, Plus, Trash2 } from '../ui/icons';
@@ -273,7 +273,7 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
                         placeholder="بدون حسم"
                         ariaLabel="حسم الجهاز"
                         className="w-full"
-                        options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(discount => ({ value: String(discount.id), label: `${discount.label} (${discount.percentage}%)` }))]}
+                        options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(discount => ({ value: String(discount.id), label: `${discount.label} (${discountPercentLabel(discount.percentage)})` }))]}
                       />
                       {draft.appliedDeviceDiscountId && <p className="text-xs text-slate-600">قيمة الحسم: {money(String(deviceDiscountPrice(Number(deviceModels.find(model => String(model.id) === draft.deviceModelId)?.basePrice ?? 0), Number(draft.discountPercentage || 0)).discountAmount))} ل.س</p>}
                       {deviceDiscounts.length === 0 && (

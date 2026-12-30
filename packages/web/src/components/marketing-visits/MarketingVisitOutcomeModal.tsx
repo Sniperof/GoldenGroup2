@@ -1,4 +1,4 @@
-import { deviceDiscountPrice } from '@golden-crm/shared';
+import { deviceDiscountPrice, discountPercentLabel } from '@golden-crm/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock3,
@@ -255,7 +255,7 @@ function formatOfferAmountDetails(offer: DeviceOffer): string {
   const quantity = offer.quantity > 0 ? offer.quantity : 1;
   const discountLabel =
     offer.discountPercentage != null && offer.discountPercentage > 0
-      ? ` (بعد حسم ${offer.discountPercentage}%)`
+      ? ` (بعد حسم ${discountPercentLabel(offer.discountPercentage)})`
       : '';
   const unitAmountLabel = `${fmt(offer.totalAmount)}${discountLabel}`;
   const totalAmountLabel =
@@ -329,9 +329,9 @@ export default function MarketingVisitOutcomeModal({
     { value: '', label: 'بدون حسم' },
     ...(offerEditor?.draft.appliedDeviceDiscountId && !currentDiscount ? [{
       value: offerEditor.draft.appliedDeviceDiscountId,
-      label: 'الحسم المحفوظ (' + offerEditor.draft.discountPercentage + '%)',
+      label: 'الحسم المحفوظ (' + discountPercentLabel(offerEditor.draft.discountPercentage) + ')',
     }] : []),
-    ...deviceDiscounts.map(d => ({ value: String(d.id), label: d.label + ' (' + d.percentage + '%)' })),
+    ...deviceDiscounts.map(d => ({ value: String(d.id), label: d.label + ' (' + discountPercentLabel(d.percentage) + ')' })),
   ];
   const changeOfferDiscount = (value: string) => {
     const chosen = deviceDiscounts.find(d => String(d.id) === value);

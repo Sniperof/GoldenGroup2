@@ -1,4 +1,4 @@
-import { labelOf } from '@golden-crm/shared';
+import { discountPercentLabel, labelOf } from '@golden-crm/shared';
 import { ShoppingCart } from '../../components/ui/icons';
 import DataTable from '../../components/ui/DataTable';
 import { Card, EmptyState, formatMoney } from '../../components/tasks/shared';
@@ -17,7 +17,7 @@ function normalize(offer: any) {
     offerTypeLabel: labelOf(OFFER_TYPE_LABELS, offer?.offerType) ?? '—',
     quantityLabel: offer?.quantity ?? '—',
     amountLabel: formatMoney(offer?.totalAmount, offer?.currency),
-    discountLabel: Number(offer?.discountPercentage || 0) > 0 ? `${offer.discountPercentage}%` : '—',
+    discountLabel: Number(offer?.discountPercentage || 0) > 0 ? discountPercentLabel(offer.discountPercentage) : '—',
     responseLabel: offer?.customerResponse === 'accepted' ? 'تم البيع'
                  : offer?.customerResponse === 'rejected' ? 'مرفوض'
                  : offer?.customerResponse === 'extension_requested' ? 'طلب مهلة' : 'بانتظار الرد',

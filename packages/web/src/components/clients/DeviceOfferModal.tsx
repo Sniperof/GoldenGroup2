@@ -1,4 +1,4 @@
-import { deviceDiscountPrice } from '@golden-crm/shared';
+import { deviceDiscountPrice, discountPercentLabel } from '@golden-crm/shared';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Plus, Printer, Share2, Trash2 } from '../ui/icons';
 import { api } from '../../lib/api';
@@ -111,7 +111,7 @@ function formatOfferAmountDetails(offer: PreOfferDraft): string {
   const unitPrice = parsePositiveNumber(offer.unitPrice) ?? 0;
   const discount = parsePositiveNumber(offer.discountPercentage) ?? 0;
   const unitLabel = formatAmount(unitPrice);
-  const discountLabel = discount > 0 ? ` (حسم ${discount}%)` : '';
+  const discountLabel = discount > 0 ? ` (حسم ${discountPercentLabel(discount)})` : '';
   const totalLabel = quantity > 1 ? `${unitLabel} × ${quantity} = ${formatAmount(unitPrice * quantity)}` : unitLabel;
 
   if (offer.offerType === 'installment') {
@@ -129,7 +129,7 @@ function offerSummaryText(offer: PreOfferDraft, deviceName: string): string {
   const discount = parsePositiveNumber(offer.discountPercentage) ?? 0;
   const unitAmountLabel = formatAmount(unitPrice);
   const totalLabel = quantity > 1 ? `${unitAmountLabel} × ${quantity} = ${formatAmount(unitPrice * quantity)}` : unitAmountLabel;
-  const discountLabel = discount > 0 ? `خصم ${discount}%` : 'بدون حسم';
+  const discountLabel = discount > 0 ? `خصم ${discountPercentLabel(discount)}` : 'بدون حسم';
 
   if (offer.offerType === 'installment') {
     const firstPayment = parsePositiveNumber(offer.firstPaymentAmount) ?? 0;
@@ -234,7 +234,7 @@ function buildReceiptHtml(args: {
         <div class="row"><span>الكمية</span><strong>${quantity}</strong></div>
         <div class="row"><span>السعر الإفرادي</span><strong>${unitAmountLabel}</strong></div>
         <div class="row"><span>الإجمالي</span><strong>${grandTotal}</strong></div>
-        <div class="row"><span>الحسم</span><strong>${discount > 0 ? `${discount}%` : 'بدون حسم'}</strong></div>
+        <div class="row"><span>الحسم</span><strong>${discount > 0 ? discountPercentLabel(discount) : 'بدون حسم'}</strong></div>
         ${paymentBlock}
         <div class="row"><span>الموظف</span><strong>${closerName ?? '—'}</strong></div>
         <div class="row"><span>سبب عدم التسكير</span><strong>${noClosingReasonLabel || '—'}</strong></div>
@@ -293,7 +293,7 @@ function ReceiptModal(props: {
       `الكمية: ${quantity}`,
       `نوع العرض: ${offer.offerType === 'installment' ? 'تقسيط' : 'كاش'}`,
       `الإجمالي: ${grandTotal}`,
-      `الحسم: ${discount > 0 ? `${discount}%` : 'بدون حسم'}`,
+      `الحسم: ${discount > 0 ? discountPercentLabel(discount) : 'بدون حسم'}`,
       `سبب إنشاء المهمة: ${reasonLabel}`,
       `التاريخ المطلوب: ${dueDate}`,
       `الأولوية: ${offerPriorityLabel(priority)}`,
@@ -362,7 +362,7 @@ function ReceiptModal(props: {
               <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-500">نوع العرض</span><strong className="text-slate-800">{offer.offerType === 'installment' ? 'تقسيط' : 'كاش'}</strong></div>
               <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-500">السعر الإفرادي</span><strong className="text-slate-800">{unitAmountLabel}</strong></div>
               <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-500">الإجمالي</span><strong className="text-slate-800">{grandTotal}</strong></div>
-              <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-500">الحسم</span><strong className="text-slate-800">{discount > 0 ? `${discount}%` : 'بدون حسم'}</strong></div>
+              <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-500">الحسم</span><strong className="text-slate-800">{discount > 0 ? discountPercentLabel(discount) : 'بدون حسم'}</strong></div>
               {offer.offerType === 'installment' && (
                 <>
                   <div className="flex items-center justify-between gap-4 py-3"><span className="text-slate-500">الدفعة الأولى</span><strong className="text-slate-800">{formatAmount(parsePositiveNumber(offer.firstPaymentAmount) ?? 0)}</strong></div>
@@ -810,7 +810,7 @@ export default function DeviceOfferModal({ isOpen, onClose, client, onCreated }:
                           placeholder="بدون حسم"
                           ariaLabel="حسم الجهاز"
                           className="w-full"
-                          options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${d.percentage}%)` }))]}
+                          options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(d => ({ value: String(d.id), label: `${d.label} (${discountPercentLabel(d.percentage)})` }))]}
                         />
                         {deviceDiscounts.length === 0 && (
                           <p className="text-xs text-slate-400">لا توجد حسومات فعالة لهذا الجهاز.</p>

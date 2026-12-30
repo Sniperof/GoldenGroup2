@@ -6,7 +6,7 @@ import { confirmFarPrice } from '../../lib/priceCheck';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../lib/api';
-import { CONTRACT_STATUS_LABELS, labelOf, OPEN_TASK_STATUS_LABELS, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
+import { CONTRACT_STATUS_LABELS, discountPercentLabel, labelOf, OPEN_TASK_STATUS_LABELS, usdFromSyp, sypFromUsd } from '@golden-crm/shared';
 import { TASK_STATUS_TONES } from '../../components/tasks/page/TaskHeaderCard';
 import { DeviceStatusBadge as SharedDeviceStatusBadge } from '../../components/devices/DeviceStatusBadge';
 import Select from '../../components/ui/Select';
@@ -1104,7 +1104,7 @@ export default function ContractDetail() {
               )}
               {data.discount && data.discount.amount > 0 && (
                 <div className="flex justify-between text-sm">
-                  <span className="text-slate-500">الخصم {data.discount.percentage != null ? `(${data.discount.percentage}%)` : ""}</span>
+                  <span className="text-slate-500">الخصم {data.discount.percentage != null ? `(${discountPercentLabel(data.discount.percentage)})` : ""}</span>
                   <span className="font-mono text-red-600">-{fmtMoney(data.discount.amount)}</span>
                 </div>
               )}
