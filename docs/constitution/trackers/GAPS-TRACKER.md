@@ -651,8 +651,8 @@
 | **الموقع** | `packages/api/routes/deviceModels.ts` (POST /:id/discounts، PUT /:id/discounts/:did) |
 | **الوصف** | لا يوجد فحص يمنع وجود خصمين متداخلين زمنياً بنسب مختلفة لنفس الجهاز في نفس الفترة. |
 | **التأثير** | السيرفر لا يعرف أي خصم يطبق عند التعارض — قد يطبق الأرخص عشوائياً مما يُسبب خسائر مالية. |
-| **الحل المطبق** | فحص `start_date <= $endDate AND end_date >= $startDate` قبل الإنشاء والتعديل. يُرجع 400 عند التداخل. |
-| **الحالة** | ✅ محلول — 2026-05-25 |
+| **الحل المطبق** | أُلغي الفحص في 2026-12-30 بقرار صاحب المشروع: يُسمح بأكثر من حسم للجهاز في الفترة نفسها. كل عرض وعقد يحفظ رقم الحسم المختار، فلا يوجد اختيار تلقائي. يتحقق الخادم من سعر العرض على حسمه، والعقد المرتبط بعرض يلتزم بسعر العرض. العقد المباشر بلا عرض لا يُفحص سعره مقابل الحسم على الخادم. يبقى منع تكرار اسم الحسم للجهاز نفسه. |
+| **الحالة** | ✅ مغلقة — 2026-12-30، التداخل مسموح |
 | **ملف الدستور** | [devices-maintenance.md §9](../domains/devices-maintenance.md#9-الثغرات-والتضاربات-المكتشفة-gaps--contradictions) |
 
 ### GAP-055: `visit_task_device_demo_results` يفتقر لمعرف الجهاز المعروض 🟡 متوسطة — **جديد**
@@ -1021,7 +1021,7 @@ if (neighborhood) {
 | GAP-050 | device_models / spare_parts | `requirePermission('catalog.manage')` على الكتابة + `requireAuth` على القراءة | 2026-05-25 | `routes/deviceModels.ts` + `routes/spareParts.ts` |
 | GAP-051 | device_discounts | `requirePermission('devices.discounts.manage')` على POST/PUT/DELETE الخصومات | 2026-05-25 | `routes/deviceModels.ts` |
 | GAP-052 | device_models / spare_parts | soft-delete عبر `deleted_at` + فلترة `WHERE deleted_at IS NULL` | 2026-05-25 | `migrations/180` + `routes/deviceModels.ts` + `routes/spareParts.ts` |
-| GAP-054 | device_discounts | فحص التداخل الزمني `start_date <= endDate AND end_date >= startDate` في POST وPUT | 2026-05-25 | `routes/deviceModels.ts` |
+| GAP-054 | device_discounts | أُضيف فحص التداخل الزمني في 2026-05-25، ثم أُلغي بقرار صاحب المشروع: التداخل مسموح والحسم يُختار برقمه | 2026-12-30 | `routes/deviceModels.ts` |
 | GAP-055 | visit_task_device_demo_results | إضافة `offered_device_model_id FK → device_models` | 2026-05-25 | `migrations/179_device_demo_offered_model.sql` |
 | GAP-057 | visit_task_device_activation_results | إنشاء الجدول بحقول tds_before/after, pump_pressure, uv_status, customer_trained | 2026-05-25 | `migrations/181_device_activation_results.sql` |
 | GAP-059 | device_models | تصحيح category default من `'صناعي'` → `'Industrial'` | 2026-05-25 | `routes/deviceModels.ts:42` |
