@@ -3,7 +3,7 @@
  *
  * Phase Z0.2: Establishes the minimum clean baseline for a fresh start:
  *
- *   ✓ One active user:   superadmin / Password123!  (is_super_admin = true)
+ *   ✓ One active user:   superadmin / the value of DEV_ACCOUNT_PASSWORD  (is_super_admin = true)
  *   ✓ One active branch: فرع دمشق
  *   ✓ One role:          SYSTEM_ADMIN (template, protected, hidden — created by migration 029)
  *   ✓ Branch assignment: superadmin → فرع دمشق (is_primary = true)
@@ -28,12 +28,13 @@
 
 import bcrypt from 'bcryptjs';
 import pool from './db.js';
+import { DATABASE_URL } from './config/env.js';
+import { assertLocalDevelopment, requireDevPassword } from './dev-local-only.js';
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
 const SUPERADMIN_USERNAME  = 'superadmin';
 const SUPERADMIN_NAME      = 'Super Admin';
-const SUPERADMIN_PASSWORD  = 'Password123!';
 const BCRYPT_ROUNDS        = 10;
 
 const SYSTEM_ADMIN_ROLE_NAME = 'SYSTEM_ADMIN';
@@ -87,6 +88,8 @@ async function main() {
   // ── 0. Environment guard ────────────────────────────────────────────────
   section('Environment Check');
   assertNotProduction();
+  assertLocalDevelopment(DATABASE_URL);
+  const superadminPassword = requireDevPassword();
 
   const client = await pool.connect();
   try {
@@ -277,7 +280,7 @@ async function main() {
     // ── 7. Hash password ───────────────────────────────────────────────────
     section('Password');
 
-    const passwordHash = await bcrypt.hash(SUPERADMIN_PASSWORD, BCRYPT_ROUNDS);
+    const passwordHash = await bcrypt.hash(superadminPassword, BCRYPT_ROUNDS);
     log(`Password hashed (bcrypt, rounds=${BCRYPT_ROUNDS})`);
 
     // ── 8. Upsert superadmin user ──────────────────────────────────────────
@@ -371,7 +374,7 @@ async function main() {
     console.log('==========================================================');
     console.log(`\n  Super Admin Login`);
     console.log(`    username   : ${SUPERADMIN_USERNAME}`);
-    console.log(`    password   : ${SUPERADMIN_PASSWORD}`);
+    console.log(`    password   : the value you set in DEV_ACCOUNT_PASSWORD`);
     console.log(`    user id    : ${superAdminUserId}`);
     console.log(`    role       : ${SYSTEM_ADMIN_ROLE_NAME} (id=${systemAdminRoleId})`);
     console.log(`    is_super   : true`);

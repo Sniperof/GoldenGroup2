@@ -1,5 +1,6 @@
 ﻿import pool from '../db.js';
 import { insertAuditLog } from '../utils/auditLog.js';
+import { isEmailAddress } from '../utils/sanitize.js';
 import {
   checkPublicApplicationDuplicate,
   insertApplicant,
@@ -47,7 +48,7 @@ export async function createPublicApplication(body: any): Promise<PublicApplicat
     if (!a.lastName?.trim()) throw createServiceError(400, { error: 'اسم العائلة مطلوب' });
     if (!a.mobileNumber?.trim()) throw createServiceError(400, { error: 'رقم الهاتف مطلوب' });
     if (!/^\d{10,11}$/.test(a.mobileNumber)) throw createServiceError(400, { error: 'رقم الهاتف يجب أن يكون 10-11 رقم' });
-    if (a.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a.email)) throw createServiceError(400, { error: 'صيغة البريد الإلكتروني غير صحيحة' });
+    if (a.email && !isEmailAddress(a.email)) throw createServiceError(400, { error: 'صيغة البريد الإلكتروني غير صحيحة' });
     if (!a.dob) throw createServiceError(400, { error: 'تاريخ الميلاد مطلوب' });
     if (!a.gender) throw createServiceError(400, { error: 'الجنس مطلوب' });
     if (!a.maritalStatus) throw createServiceError(400, { error: 'الحالة الاجتماعية مطلوبة' });

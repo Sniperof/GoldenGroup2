@@ -7,7 +7,8 @@
 // the nearest multiple of the configured unit.
 // ============================================================
 
-export const DEFAULT_FX_ROUNDING_UNIT = 1000;
+/** In new Syrian pounds. Used only when the setting row is missing. */
+export const DEFAULT_FX_ROUNDING_UNIT = 10;
 
 export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;

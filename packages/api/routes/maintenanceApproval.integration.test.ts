@@ -40,7 +40,8 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
    ALTER TABLE device_technical_states ADD installed_device_id int,ADD task_type_snapshot text,ADD voided_at timestamptz,ADD voided_by int,ADD void_operation_id bigint;
    ALTER TABLE device_installed_parts ADD visit_task_id bigint;
    ALTER TABLE emergency_result_parts ADD visit_task_id bigint,ADD recommendation_status text,ADD customer_decision text,ADD execution_status text,ADD customer_refusal_reason_id int,ADD customer_refusal_reason_text text;
-   ALTER TABLE emergency_payment_entries ADD visit_task_result_id bigint,ADD installment_id int,ADD reverses_entry_id int;
+   ALTER TABLE emergency_payment_entries ADD visit_task_result_id bigint,ADD installment_id int,ADD reverses_entry_id int,ADD notes text;
+   ALTER TABLE emergency_payment_entries ADD FOREIGN KEY(costs_id) REFERENCES emergency_result_costs(id) ON DELETE CASCADE;
    ALTER TABLE emergency_installments ADD confirmed bool NOT NULL DEFAULT false,ADD paid_amount numeric DEFAULT 0,ADD remaining_balance numeric;
    CREATE TABLE financial_movements(id serial primary key,client_id int,occurred_at timestamptz,kind text,amount_syp numeric,currency text,amount_original numeric,exchange_rate numeric,source_type text,source_id int,source_ref_id bigint,contract_id int,description text,reference_no text,occurred_branch_id int,recorded_by int,notes text,reverses_id bigint);
    CREATE UNIQUE INDEX uq_fm ON financial_movements(source_type,source_ref_id,kind) WHERE source_ref_id IS NOT NULL;
@@ -154,6 +155,72 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
     const body=await response.json() as {error:string};
     assert.equal(response.status,expected,JSON.stringify(body));
     return body.error;
+  };
+  // Owner decision 2026-12-30: the payment inside a maintenance result is reversed with it, then entered again.
+  const verifyPaymentInsideResult=async()=>{
+    const {loadVisitMaintenanceFinance}=await import('../services/visitMaintenanceFinance.js');
+    await q('CREATE TABLE IF NOT EXISTS visit_task_emergency_financials(visit_task_result_id bigint,total_cost numeric,collected_amount numeric,payment_method text)');
+    await q('CREATE TABLE IF NOT EXISTS visit_task_emergency_parts_used(id serial,visit_task_result_id bigint,part_name_snapshot text,quantity int,unit_price numeric,old_part_removed bool)');
+    const url='http://127.0.0.1:'+(server.address() as any).port+'/api/field-visits/14/tasks/104/';
+    const rowsOf=async(sql:string)=>(await q(sql)).rows;
+    const state=async()=>({
+      balance:Number((await rowsOf("SELECT COALESCE(SUM(CASE WHEN kind IN ('charge','refund') THEN amount_syp ELSE -amount_syp END),0) b FROM financial_movements WHERE source_id=8"))[0].b),
+      entries:(await rowsOf('SELECT id,amount_syp::int amount,entry_type,reverses_entry_id,visit_task_result_id::int result FROM emergency_payment_entries p WHERE costs_id=(SELECT id FROM emergency_result_costs WHERE open_task_id=8) ORDER BY id')),
+      costs:(await rowsOf('SELECT id,total_cost::int total,collected_amount::int paid FROM emergency_result_costs WHERE open_task_id=8'))[0],
+    });
+    const shownPaid=async()=>{
+      const result=(await rowsOf('SELECT id FROM visit_task_results WHERE visit_task_id=104 AND reverted_at IS NULL'))[0];
+      return (await loadVisitMaintenanceFinance(pool,[{id:104,task_type:'emergency_maintenance',source_open_task_id:8,result_id:result?.id}])).get(104);
+    };
+    const revert=async(paid:number)=>{
+      const preview=await fetch(url+'revert-chain');
+      const chain=(await preview.json() as any).chain;
+      assert.equal(preview.status,200,JSON.stringify(chain));
+      assert.equal(chain[0].reversedPaidSyp,paid);
+      const done=await fetch(url+'revert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reasonId:96})});
+      assert.equal(done.status,200,JSON.stringify(await done.json()));
+      assert.equal((await fetch(url+'revert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reasonId:96})})).ok,false);
+    };
+    const again=(assemblyFee:number,paid:number)=>post({...draft,costs:{finalDecision:'resolved',paymentType:'cash',assemblyFee},entries:[{amountValue:paid,currency:'syp',method:'cash'}]},4);
+    const start=await state();
+    assert.equal(start.balance,75);
+    const wrong=start.entries[0];
+    await revert(25);
+    let now=await state();
+    assert.equal(now.balance,0);
+    assert.deepEqual(now.costs,{id:start.costs.id,total:0,paid:0});
+    assert.deepEqual(now.entries.map(e=>[e.amount,e.entry_type,e.reverses_entry_id]),[[25,'collection',null],[25,'refund',wrong.id]]);
+    assert.equal((await rowsOf('SELECT voided_at FROM result_receipts WHERE visit_task_result_id='+wrong.result))[0].voided_at!==null,true);
+    assert.equal((await shownPaid())?.attempt.paid??0,0);
+    const second=await again(100,100);
+    assert.equal(second.status,200,JSON.stringify(second));
+    now=await state();
+    assert.equal(now.balance,0);
+    assert.deepEqual(now.costs,{id:start.costs.id,total:100,paid:100});
+    assert.equal((await shownPaid())?.attempt.paid,100);
+    assert.equal((await shownPaid())?.attempt.charge,100);
+    const doc=(await rowsOf('SELECT snapshot,replaces_receipt_id FROM result_receipts WHERE visit_task_result_id='+second.body.resultId))[0];
+    assert.deepEqual([doc.snapshot.financial.due,doc.snapshot.financial.paid,doc.snapshot.payments.length],[100,100,1]);
+    assert.ok(doc.replaces_receipt_id);
+    // The second correction starts from the emptied invoice row.
+    await revert(100);
+    now=await state();
+    assert.equal(now.balance,0);
+    assert.deepEqual(now.costs,{id:start.costs.id,total:0,paid:0});
+    const third=await again(100,40);
+    assert.equal(third.status,200,JSON.stringify(third));
+    now=await state();
+    assert.equal(now.balance,60);
+    assert.deepEqual(now.costs,{id:start.costs.id,total:100,paid:40});
+    assert.equal((await shownPaid())?.attempt.paid,40);
+    assert.equal(now.entries.length,5);
+    // An altered ledger amount stops the reversal and changes nothing.
+    await assert.rejects(()=>tx(async(db:any)=>{
+      await db.query("UPDATE financial_movements SET amount_syp=39 WHERE kind='payment' AND source_ref_id=$1",[-Number(third.body.resultId)]);
+      await revertVisitTaskResult(db,14,104,'altered',1,()=>true);
+    }),/إثبات ملكية/);
+    assert.deepEqual(await state(),now);
+    console.log('PASS payment inside a maintenance result: reverse, enter again, twice');
   };
   const post=async(d:any,n=0,task?:number)=>{
     const response=await fetch('http://127.0.0.1:'+(server.address() as any).port+'/api/emergency-result/'+(task??(n>=4?n+4:5+Math.min(n,2)))+'/approve?visitId='+(10+n)+'&visitTaskId='+(100+n),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...d,costs:{closingEmployeeId:80,...d.costs}})});
@@ -350,7 +417,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   await q(`
    ALTER TABLE emergency_result_costs ADD usd_rate_snapshot numeric,ADD usd_rate_snapshot_at timestamptz;
    ALTER TABLE emergency_installments ADD amount_usd numeric;
-   ALTER TABLE emergency_payment_entries ADD entry_type text DEFAULT 'payment',ADD usd_settled numeric;
+   ALTER TABLE emergency_payment_entries ADD entry_type text DEFAULT 'collection',ADD usd_settled numeric;
    ALTER TABLE system_lists ADD metadata jsonb,ADD display_order int;
    ALTER TABLE installed_devices ADD COLUMN IF NOT EXISTS contract_id int;
    ALTER TABLE clients ADD contacts jsonb,ADD detailed_address text,ADD governorate int,ADD district int,ADD neighborhood int,ADD rating text,ADD is_candidate bool;
@@ -512,7 +579,7 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   const responses=await Promise.all([post(cash,4),post(cash,4)]);
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,409],JSON.stringify(responses));
   const ok=responses.find(r=>r.status===200)!;
-  await assert.rejects(()=>inspectMaintenance(pool,8,Number(ok.body.resultId),false,true),/قبض/);
+  assert.equal(Number((await inspectMaintenance(pool,8,Number(ok.body.resultId),false,true)).detail.paid),25);
   const cashTotals=(await q('SELECT total_cost,collected_amount FROM emergency_result_costs WHERE open_task_id=8')).rows[0];
   assert.equal(Number(cashTotals.total_cost)-Number(cashTotals.collected_amount),75);
   assert.equal((await q("SELECT * FROM financial_movements WHERE source_id=8 AND kind='payment'")).rowCount,1);
@@ -529,9 +596,9 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
   await assert.rejects(()=>tx((db:any)=>correctTaskResult(db,{openTaskId:8,resultId:Number(ok.body.resultId),
     userId:1,reason:'reduce fee below receipt',changes:{'costs.assembly_fee':'10'},
     authorizer:{maintenance:async()=>true,visit:()=>true,office:()=>false}})),/محمي/);
-  assert.match(await blockedRequest(14,104,true),/المالية/);
   assert.equal((await post({...cash,costs:{...cash.costs,assemblyFee:10}},4)).status,409);
   assert.deepEqual(await balances(),beforeReduction);
+  await verifyPaymentInsideResult();
   const {applyEmergencyMaintenanceLifecycleResult}=await import('../services/visitTaskResultReflection.js');
   const decision={final_decision:'rescheduled' as const,reason_code_id:20,expected_date:'2030-03-01'};
   await assert.rejects(()=>applyEmergencyMaintenanceLifecycleResult(105,{...decision,expected_date:null},1));
@@ -572,12 +639,12 @@ test('DEF-045 isolated HTTP approval, journal, correction and rollback',{skip:!u
     JOIN task_activity_log a ON a.task_id=r.open_task_id AND a.reference_id=e.id
     WHERE r.reverted_at IS NOT NULL AND a.context='result_revert' AND a.event_type='result_reverted'
     ORDER BY r.open_task_id`);
-  assert.deepEqual(audit.rows.map(x=>x.open_task_id),[5,7,9]);
+  assert.deepEqual(audit.rows.map(x=>x.open_task_id),[5,7,8,8,9]);
   const {allowsMaintenanceVisit}=await import('../policies/maintenanceResultPolicy.js');
   const ctx:any={userId:1,grants:[{permission:'field_visits.edit_results',scope:'ASSIGNED'}],allowedBranchIds:[1],actingBranchId:1};
   assert.equal(await allowsMaintenanceVisit(pool,ctx,14,'field_visits.edit_results'),true);
   assert.equal(await allowsMaintenanceVisit(pool,ctx,15,'field_visits.edit_results'),false);
-  assert.equal((await q("SELECT * FROM task_result_effects WHERE effect_type='maintenance_reversal'")).rowCount,3);
+  assert.equal((await q("SELECT * FROM task_result_effects WHERE effect_type='maintenance_reversal'")).rowCount,5);
   assert.equal((await q('SELECT count(*) n FROM task_result_effects WHERE visit_task_result_id=$1',[resultId])).rows[0].n,'7');
   // Input used by the wizard with no prior proposal or payment.
   await q(`

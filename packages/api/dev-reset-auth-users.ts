@@ -16,10 +16,11 @@
 
 import bcrypt from 'bcryptjs';
 import pool from './db.js';
+import { DATABASE_URL } from './config/env.js';
+import { assertLocalDevelopment, requireDevPassword } from './dev-local-only.js';
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
-const DEV_PASSWORD = 'Password123!';
 const BCRYPT_ROUNDS = 10;
 
 const GLOBAL_USERNAME = 'global_admin';
@@ -76,6 +77,9 @@ async function main() {
   console.log(' DEV AUTH RESET — golden-crm');
   console.log('==========================================================');
   console.log(' WARNING: dev/test environment only.');
+
+  assertLocalDevelopment(DATABASE_URL);
+  const devPassword = requireDevPassword();
 
   const client = await pool.connect();
   try {
@@ -203,7 +207,7 @@ async function main() {
     // ── 6. Hash password ───────────────────────────────────────────────────
     section('Password Hashing');
 
-    const passwordHash = await bcrypt.hash(DEV_PASSWORD, BCRYPT_ROUNDS);
+    const passwordHash = await bcrypt.hash(devPassword, BCRYPT_ROUNDS);
     log(`Password hashed with bcrypt (rounds=${BCRYPT_ROUNDS})`);
 
     // ── 7. Delete existing dev test users (safe — CASCADE on assignments) ──
@@ -260,13 +264,13 @@ async function main() {
     console.log('==========================================================');
     console.log(`\n  global_admin`);
     console.log(`    username : ${GLOBAL_USERNAME}`);
-    console.log(`    password : ${DEV_PASSWORD}`);
+    console.log(`    password : the value you set in DEV_ACCOUNT_PASSWORD`);
     console.log(`    role     : ${GLOBAL_ROLE_NAME} (id=${globalRoleId})`);
     console.log(`    scope    : GLOBAL — all ${allPerms.length} permissions`);
     console.log(`    super    : true (enables branch switcher + HQ/super-admin flows)`);
     console.log(`\n  branch_user`);
     console.log(`    username : ${BRANCH_USERNAME}`);
-    console.log(`    password : ${DEV_PASSWORD}`);
+    console.log(`    password : the value you set in DEV_ACCOUNT_PASSWORD`);
     console.log(`    role     : ${BRANCH_ROLE_NAME} (id=${branchRoleId})`);
     console.log(`    scope    : BRANCH — ${branchPerms.length} permissions`);
     console.log(`    branch   : id=${branchId} (is_primary=true)`);

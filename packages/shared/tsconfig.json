@@ -11,5 +11,5 @@
     "outDir": "./dist"
   },
   "include": ["types.ts", "workCoverage.ts", "telemarketingOutcomes.ts", "membraneEfficiency.ts", "maintenanceReadings.ts", "maintenanceProblemOutcome.ts", "deviceDiscountPrice.ts", "deviceTaskEligibility.ts", "taskResultPolicy.ts", "complaints.ts", "types/auth.ts", "types/authorization.ts", "contracts/roles.ts", "appAccounts.ts", "zoneMapWire.ts", "fx.ts", "branchReach.ts",
-    "permissionScopeSupport.ts", "displayLabels.ts", "stationOrder.ts", "index.ts"]
+    "permissionScopeSupport.ts", "displayLabels.ts", "stationOrder.ts", "richText.ts", "index.ts"]
 }

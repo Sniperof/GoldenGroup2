@@ -247,12 +247,21 @@ curl -X POST "${API_BASE_URL}/api/upload" \
 
 Pass the returned URL unchanged as `applicant.cvUrl` or `applicant.photoUrl`. The URL may be relative; resolve it against the API origin only when displaying or downloading it.
 
-Currently accepted extensions include:
+Accepted types:
 
 - CV documents: `.pdf`, `.doc`, `.docx`;
 - images: `.jpg`, `.jpeg`, `.png`, `.webp`.
 
-The server upload limit is currently 150 MB and the generic route also accepts video formats. The recruitment UI should apply a much smaller product-level size limit and should expose only document formats for CVs and image formats for photos. A CV and a photo are both optional.
+The type is read from the file content and must match the extension; video is not accepted. The server limit is 25 MB per file by default. The recruitment UI should apply a smaller product-level size limit and should expose only document formats for CVs and image formats for photos. A CV and a photo are both optional.
+
+A rejected upload returns `{ "error": "<Arabic message>", "code": "<slug>" }`:
+
+| Status | `code` | Meaning |
+|---:|---|---|
+| `400` | `file_required`, `unexpected_file`, `upload_failed` | No file, a file in another field, or an unreadable request. |
+| `413` | `file_too_large` | The file exceeds the limit. |
+| `415` | `unsupported_media_type` | The type is not accepted, or the content does not match the extension. |
+| `429` | in `details.code`: `rate_limited` | Too many uploads from this address; honour `Retry-After`. |
 
 If an optional upload fails, the user may retry it or explicitly continue without that attachment. Do not submit a locally generated file path; submit only the server URL returned by this endpoint.
 
@@ -490,7 +499,7 @@ A prior terminal application does not block a new submission. In that case, the 
 | `429` | Public rate limit exceeded | Show a temporary-rate-limit message and delay retry. |
 | `500` | Internal persistence or server failure | Show a generic retry message; never display raw server internals. |
 
-The generic upload route does not currently map Multer's file-size error to a dedicated `413` response and may return `500` for an oversized upload. Mobile should enforce its own smaller attachment limit before upload and treat any non-successful upload as an attachment failure rather than an application-submission result.
+Upload rejections are listed in §7. Mobile should enforce its own smaller attachment limit before upload and treat any non-successful upload as an attachment failure rather than an application-submission result.
 
 ## 12. Retry and Duplicate Handling
 

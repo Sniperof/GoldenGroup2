@@ -20,6 +20,8 @@ import {
   APP_RATE_MUTATION_WINDOW_S,
   APP_RATE_INTAKE,
   APP_RATE_INTAKE_WINDOW_S,
+  APP_RATE_UPLOAD,
+  APP_RATE_UPLOAD_WINDOW_S,
   APP_RATE_READ,
   APP_RATE_READ_WINDOW_S,
   APP_RATE_NOTIF_WRITE,
@@ -194,6 +196,12 @@ app.use('/api/app', (req, res, next) => {
   })(req, res, next);
 });
 app.use('/api/public', appReadLimiter);
+app.use('/api/upload', rateLimit({
+  bucket: 'upload',
+  limit: APP_RATE_UPLOAD,
+  windowSeconds: APP_RATE_UPLOAD_WINDOW_S,
+  message: 'محاولات رفع كثيرة. حاول بعد قليل.',
+}));
 if (!APP_RATE_LIMIT_ENABLED) {
   console.warn('[boot] APP_RATE_LIMIT_ENABLED=false — the public mobile surface is unthrottled.');
 }

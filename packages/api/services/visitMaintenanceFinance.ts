@@ -129,13 +129,13 @@ export async function loadVisitMaintenanceFinance(
     openTaskIds.length === 0 ? { rows: [] } : db.query(
       `SELECT source_id, source_type, source_ref_id, kind, amount_syp, occurred_at
          FROM financial_movements fm
-        WHERE NOT EXISTS(SELECT 1 FROM financial_movements rev WHERE rev.reverses_id=fm.id) AND source_id = ANY($1::int[]) AND source_type = ANY($2::text[])`,
+        WHERE fm.reverses_id IS NULL AND NOT EXISTS(SELECT 1 FROM financial_movements rev WHERE rev.reverses_id=fm.id) AND source_id = ANY($1::int[]) AND source_type = ANY($2::text[])`,
       [openTaskIds, TASK_MONEY_SOURCE_TYPES],
     ),
     openTaskIds.length === 0 ? { rows: [] } : db.query(
       `SELECT e.costs_id, e.method,e.visit_task_result_id FROM emergency_payment_entries e
          JOIN open_tasks ot ON ot.em_costs_id = e.costs_id
-        WHERE ot.id = ANY($1::int[]) AND e.installment_id IS NULL ORDER BY e.sort_order, e.id`,
+        WHERE ot.id = ANY($1::int[]) AND e.installment_id IS NULL AND e.reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM emergency_payment_entries undone WHERE undone.reverses_entry_id = e.id) ORDER BY e.sort_order, e.id`,
       [openTaskIds],
     ),
     openTaskIds.length === 0 ? { rows: [] } : db.query(

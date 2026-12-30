@@ -1,4 +1,5 @@
 import { contactScope } from '../services/contactTabScope.js';
+import { isBlankRichText, sanitizeRichText } from '@golden-crm/shared/richText.js';
 import { outgoingNetworkSql } from '../lib/outgoingNetwork.js';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
@@ -238,6 +239,12 @@ function buildNameMatch(submittedName: string | null, existingName: string | nul
 
 function normalizeClientContacts(rawContacts: unknown): ClientContactInput[] {
   return normalizeContactsForWrite(rawContacts) as unknown as ClientContactInput[];
+}
+
+/** Notes are shown as HTML: only safe formatting is stored, and an emptied editor is no note. */
+function notesForWrite(value: unknown): string | null {
+  if (typeof value !== 'string' || isBlankRichText(value)) return null;
+  return sanitizeRichText(value).trim();
 }
 
 function normalizeClientPayload<T extends Record<string, any>>(payload: T): T & {
@@ -1623,6 +1630,7 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
               WHERE c.open_task_id = o.source_id
                 AND e.installment_id IS NULL
                 AND e.entry_type = 'collection'
+                AND NOT EXISTS (SELECT 1 FROM emergency_payment_entries undone WHERE undone.reverses_entry_id = e.id)
                 AND e.ref_rate IS NOT NULL
            ) spot ON o.source_type IN ('periodic_maintenance', 'emergency_maintenance') AND o.kind = 'payment'
          ${displayWhere}
@@ -1636,8 +1644,10 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
                              ELSE 0 END), 0) AS current_balance,
            -- Money actually received only: a discount (a write-off, a cancelled
            -- remainder, the reversal of a wrong charge) lowers the balance but is
-           -- never a payment.
-           COALESCE(SUM(CASE WHEN kind = 'payment' THEN amount_syp ELSE 0 END), 0) AS total_paid,
+           -- never a payment. A payment that was reversed was recorded by mistake,
+           -- so neither it nor its reversal counts.
+           COALESCE(SUM(amount_syp) FILTER (WHERE kind = 'payment' AND reverses_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM financial_movements undone WHERE undone.reverses_id = financial_movements.id)), 0) AS total_paid,
            COALESCE(SUM(CASE WHEN kind = 'charge' AND occurred_at > NOW() THEN amount_syp ELSE 0 END), 0) AS upcoming_total,
            GREATEST(COALESCE(SUM(CASE WHEN occurred_at < date_trunc('day', NOW())
                              THEN (CASE WHEN kind IN ('charge','refund') THEN amount_syp ELSE -amount_syp END)
@@ -2992,7 +3002,7 @@ router.post('/', requirePermission('clients.create'), async (req, res) => {
         c.name, c.mobile, toJson(c.contacts, []), Number(c.governorate) || null, Number(c.district) || null, Number(c.neighborhood) || null,
         c.detailedAddress || null, c.gpsCoordinates ? toJson(c.gpsCoordinates, null) : null,
         c.gender || null, c.nationalId || null, c.birthDate || null, c.occupation || null,
-        c.spouseOccupation || null, c.dataQuality || null, c.waterSource || null, c.notes || null, 'Undefined',
+        c.spouseOccupation || null, c.dataQuality || null, c.waterSource || null, notesForWrite(c.notes), 'Undefined',
         c.sourceChannel || null, c.referrerType || null, c.referrerId || null, c.referrerName || null,
         c.referralNotes || null, toJson(c.referrers, []), c.referralEntityId || null,
         c.referralDate || null, c.referralReason || null, c.referralSheetId || null, c.referralAddressText || null,
@@ -3266,6 +3276,16 @@ router.put('/:id', requirePermission('clients.edit', 'clients.contacts.edit'), a
         code: 'CLIENT_CHANGED_DURING_UPDATE',
       });
     }
+    // An edit that does not carry the notes keeps them, and emptying an existing
+    // note needs the explicit confirmation the edit form asks for.
+    const { rows: [stored] } = await db.query('SELECT notes FROM clients WHERE id = $1', [clientId]);
+    const notes = c.notes === undefined ? stored?.notes ?? null : notesForWrite(c.notes);
+    if (notes === null && !isBlankRichText(stored?.notes) && req.body?.clearNotes !== true) {
+      throw Object.assign(new Error('سيؤدي هذا الحفظ إلى مسح ملاحظات الزبون الحالية؛ حدّث الصفحة وأكّد المسح إن كان مقصوداً'), {
+        status: 409,
+        code: 'CLIENT_NOTES_CLEAR_NOT_CONFIRMED',
+      });
+    }
     await db.query(
       `UPDATE clients SET
         first_name=$1, father_name=$2, last_name=$3, nickname=$4,
@@ -3281,7 +3301,7 @@ router.put('/:id', requirePermission('clients.edit', 'clients.contacts.edit'), a
         c.name, c.mobile, toJson(c.contacts, []), Number(c.governorate) || null, Number(c.district) || null, Number(c.neighborhood) || null,
         c.detailedAddress || null, c.gpsCoordinates ? toJson(c.gpsCoordinates, null) : null,
         c.gender || null, c.nationalId || null, c.birthDate || null, c.occupation || null,
-        c.spouseOccupation || null, c.dataQuality || null, c.waterSource || null, c.notes || null,
+        c.spouseOccupation || null, c.dataQuality || null, c.waterSource || null, notes,
         c.sourceChannel || null, c.referrerType || null, c.referrerId || null, c.referrerName || null,
         c.referralNotes || null, toJson(c.referrers, []), c.referralEntityId || null,
         c.referralDate || null, c.referralReason || null, c.referralSheetId || null, c.referralAddressText || null,

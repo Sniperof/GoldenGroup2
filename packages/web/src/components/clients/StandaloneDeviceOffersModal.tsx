@@ -1,8 +1,9 @@
-import { deviceDiscountPrice } from '@golden-crm/shared';
+import { deviceDiscountPrice, discountPercentLabel } from '@golden-crm/shared';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Loader2, Plus, Trash2 } from '../ui/icons';
 import { api } from '../../lib/api';
+import { confirmFarPrice } from '../../lib/priceCheck';
 import type { Client, DeviceDiscount, DeviceModel, SystemList } from '../../lib/types';
 import Select from '../ui/Select';
 import Modal from '../ui/Modal';
@@ -134,7 +135,7 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
     return '';
   }
 
-  function addOffer() {
+  async function addOffer() {
     const validationError = validate(draft);
     if (validationError) {
       setError(validationError);
@@ -144,6 +145,8 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
       setError('هذا الجهاز لديه عرض مثبت بالفعل');
       return;
     }
+    const catalogPrice = deviceModels.find(model => String(model.id) === draft.deviceModelId)?.basePrice;
+    if (!await confirmFarPrice(draft.unitPrice, catalogPrice)) return;
     setOffers(current => [...current, { ...draft }]);
     setDraft(emptyDraft());
     setDeviceDiscounts([]);
@@ -270,7 +273,7 @@ export default function StandaloneDeviceOffersModal({ isOpen, onClose, client, o
                         placeholder="بدون حسم"
                         ariaLabel="حسم الجهاز"
                         className="w-full"
-                        options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(discount => ({ value: String(discount.id), label: `${discount.label} (${discount.percentage}%)` }))]}
+                        options={[{ value: '', label: 'بدون حسم' }, ...deviceDiscounts.map(discount => ({ value: String(discount.id), label: `${discount.label} (${discountPercentLabel(discount.percentage)})` }))]}
                       />
                       {draft.appliedDeviceDiscountId && <p className="text-xs text-slate-600">قيمة الحسم: {money(String(deviceDiscountPrice(Number(deviceModels.find(model => String(model.id) === draft.deviceModelId)?.basePrice ?? 0), Number(draft.discountPercentage || 0)).discountAmount))} ل.س</p>}
                       {deviceDiscounts.length === 0 && (

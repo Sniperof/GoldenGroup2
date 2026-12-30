@@ -21,6 +21,7 @@ import Button from '../ui/Button';
 import ProfileBreadcrumbBar from '../ui/ProfileBreadcrumbBar';
 import ProfileTabsBar from '../ui/ProfileTabsBar';
 import CancelOpenTaskModal from './CancelOpenTaskModal';
+import FollowUpDateModal from './FollowUpDateModal';
 import TaskHeaderCard from './page/TaskHeaderCard';
 import TaskOpsStrip from './page/TaskOpsStrip';
 import { CreationSection, ScheduleTeamSection, TaskDetailsSection, type PriorityValue } from './page/OverviewSections';
@@ -84,6 +85,7 @@ export default function TaskDetailLayout({
   const [error, setError] = useState<string | null>(null);
   const [clientPopupId, setClientPopupId] = useState<number | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [followUpOpen, setFollowUpOpen] = useState(false);
   const [receiptsOpen, setReceiptsOpen] = useState(false);
   const canEditOpenTasks = useAuthStore(state => state.hasPermission('open_tasks.edit'));
 
@@ -215,7 +217,8 @@ export default function TaskDetailLayout({
             actions={headerActions.length > 0 ? headerActions : undefined}
           />
 
-          <TaskOpsStrip task={task} activity={activity} fourth={extension?.indicator?.(data)} />
+          <TaskOpsStrip task={task} activity={activity} fourth={extension?.indicator?.(data)}
+            onEditFollowUp={canEditOpenTasks ? () => setFollowUpOpen(true) : undefined} />
 
           {issues.length > 0 && (
             <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
@@ -281,6 +284,16 @@ export default function TaskDetailLayout({
       {clientPopupId !== null && (
         <ClientCardPopup clientId={clientPopupId} onClose={() => setClientPopupId(null)} />
       )}
+      <FollowUpDateModal
+        open={followUpOpen}
+        task={task}
+        onClose={() => setFollowUpOpen(false)}
+        onSaved={(updatedTask) => {
+          setTask((prev: any) => ({ ...prev, ...updatedTask }));
+          setFollowUpOpen(false);
+          api.openTasks.getActivity(taskId).then(setActivity).catch(() => {});
+        }}
+      />
       <CancelOpenTaskModal
         open={cancelOpen}
         task={task}

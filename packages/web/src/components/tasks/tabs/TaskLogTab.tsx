@@ -66,6 +66,7 @@ const CONTEXT_LABELS: Record<string, { label: string; tone: string }> = {
   customer_self_result: { label: 'الزبون نفسه', tone: 'bg-teal-50 text-teal-700 border-teal-200' },
   result_revert: { label: 'تراجع', tone: 'bg-rose-50 text-rose-700 border-rose-200' },
   maintenance_fault: { label: 'أعطال', tone: 'bg-amber-50 text-amber-700 border-amber-200' },
+  follow_up_date: { label: 'موعد المتابعة', tone: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
   booking: { label: 'حجز', tone: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
 };
 

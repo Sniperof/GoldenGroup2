@@ -49,6 +49,7 @@ import { attachReceivableUsdDues, getRateOn, getVisitCollectionDay } from '../se
 import { loadTeamTypeCatalog } from '../services/daySchedule.js';
 import { describeTeamSnapshot, describeTeamSnapshots, loadEmployeeNames, teamSnapshotEmployeeIds } from '../services/teamDisplay.js';
 import { FINISHED_VISIT_STATUSES_SQL } from '../services/currentTaskLocation.js';
+import { contactScope } from '../services/contactTabScope.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -1162,6 +1163,10 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
       return res.status(403).json({ error: 'غير مسموح' });
     }
 
+    // From a call-list contact: the list's own branch, whatever the client's branch.
+    const scope = await contactScope(req, res, clientId ?? 0, ['clients.visits.view', 'field_visits.view']);
+    if (scope === false) return;
+
     let employeeId: number | null = null;
     if (mineOnly) {
       const { rows: userRows } = await pool.query(
@@ -1206,14 +1211,17 @@ router.get('/', requirePermission('clients.visits.view', 'field_visits.view'), a
     let fvPlan = getFieldVisitListAccessPlan(authContext);
     // The client file has its own key: without field_visits.view it still lists
     // this client's visits, an ASSIGNED grant only for the actor's own clients.
-    if (clientId !== null && fvPlan.scope === 'NONE') {
+    if (!scope && clientId !== null && fvPlan.scope === 'NONE') {
       const filePlan = resolveListAccessScope(authContext, 'clients.visits.view');
       const own = filePlan.scope !== 'ASSIGNED'
         || (await loadClientSubject(clientId))?.assignedUserIds.includes(authContext.userId) === true;
       if (filePlan.scope === 'NONE' || !own) return res.json([]);
       fvPlan = filePlan;
     }
-    if (fvPlan.scope === 'GLOBAL') {
+    if (scope) {
+      conditions.push(`fv.branch_id = $${idx++}`);
+      params.push(scope.branchId);
+    } else if (fvPlan.scope === 'GLOBAL') {
       if (branchId !== null) {
         conditions.push(`fv.branch_id = $${idx++}`);
         params.push(branchId);
@@ -3613,15 +3621,19 @@ router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visi
       return res.status(403).json({ error: 'ليست لديك صلاحية تعديل نتائج زيارات هذا الفرع' });
     }
     const chain = await loadRevertChain(pool, visitId, taskId);
+    const paidByResult=new Map<number,number>();
     for(const link of chain) if(isMaintenance(link.taskType)){
       if(!await allowsMaintenanceVisit(pool,authContext,visitId,'field_visits.edit_results'))return res.status(403).json({error:'الزيارة خارج نطاق صلاحيتك'});
       assertVisitEditable(state);
-      await inspectMaintenance(pool,link.openTaskId,link.resultId,false,true);
+      const {detail}=await inspectMaintenance(pool,link.openTaskId,link.resultId,false,true);
+      paidByResult.set(link.resultId,Number(detail.paid??0));
     }
     return res.json({
       chain: chain.map(link => ({
         ...link,
         revertible: Boolean(VISIT_REVERTIBLE_TASK_TYPES[link.taskType]) && link.journaled,
+        // The payment recorded inside a maintenance result: the revert reverses it.
+        reversedPaidSyp: paidByResult.get(link.resultId) ?? 0,
       })),
     });
   } catch (error) {

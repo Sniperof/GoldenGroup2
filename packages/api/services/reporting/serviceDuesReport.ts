@@ -353,7 +353,7 @@ export function buildServiceDuesQuery(
                    WHERE r.effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Damascus')::date
                    ORDER BY r.effective_from DESC, r.id DESC LIMIT 1) AS rate,
                  COALESCE((SELECT NULLIF(BTRIM(s.value), '')::numeric FROM system_settings s
-                            WHERE s.key = 'fx_collection_rounding_unit'), 1000) AS unit
+                            WHERE s.key = 'fx_collection_rounding_unit'), 10) AS unit
         ) fx_today ON installment.amount_usd IS NOT NULL
         LEFT JOIN employees seller ON seller.id = contract.sale_owner_id
         LEFT JOIN hr_users closer ON closer.id = contract.closing_employee_id
@@ -365,7 +365,7 @@ export function buildServiceDuesQuery(
                 FROM contract_payment_entries p
                WHERE installment.kind = 'contract' AND p.installment_id = installment.id
               UNION ALL
-              SELECT p.amount_syp, p.created_at
+              SELECT CASE WHEN p.entry_type = 'refund' THEN -p.amount_syp ELSE p.amount_syp END, p.created_at
                 FROM emergency_payment_entries p
                WHERE installment.kind = 'maintenance' AND p.installment_id = installment.id
               UNION ALL
@@ -399,6 +399,8 @@ export function buildServiceDuesQuery(
               SELECT p.id, p.created_at, p.amount_syp, p.method
                 FROM emergency_payment_entries p
                WHERE installment.kind = 'maintenance' AND p.costs_id = installment.costs_id
+                 AND p.entry_type = 'collection'
+                 AND NOT EXISTS (SELECT 1 FROM emergency_payment_entries undone WHERE undone.reverses_entry_id = p.id)
               UNION ALL
               SELECT p.id, p.received_at, p.amount_syp, p.method
                 FROM device_warranty_payments p

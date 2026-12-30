@@ -1,3 +1,4 @@
+import { discountPercentLabel } from '@golden-crm/shared';
 // Read-only audit view of every device-demo pre-offer ever prepared for a
 // customer, plus the outcome of the visit that presented each one. Helps
 // planners decide what to propose next given prior reactions.
@@ -251,7 +252,7 @@ export function PreOffersTab({ client }: Props) {
     {
       key: 'discount', label: 'الحسم',
       render: e => e.discountPercentage && e.discountPercentage > 0
-        ? <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700">{e.discountPercentage}%</span>
+        ? <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700">{discountPercentLabel(e.discountPercentage)}</span>
         : <span className="text-sm text-slate-400">—</span>,
     },
     {

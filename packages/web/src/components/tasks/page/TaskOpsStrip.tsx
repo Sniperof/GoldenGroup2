@@ -104,8 +104,8 @@ function Journey({ task, activity }: { task: any; activity: any[] }) {
   );
 }
 
-export function Indicator({ icon: Icon, label, tone, main, mainTone = 'text-slate-800', sub, to }: {
-  icon: LucideIcon; label: string; tone: string; main: ReactNode; mainTone?: string; sub?: ReactNode; to?: string;
+export function Indicator({ icon: Icon, label, tone, main, mainTone = 'text-slate-800', sub, to, action }: {
+  icon: LucideIcon; label: string; tone: string; main: ReactNode; mainTone?: string; sub?: ReactNode; to?: string; action?: ReactNode;
 }) {
   const body = (
     <div className={`flex min-w-0 gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 ${to ? 'transition-colors hover:border-sky-200 hover:bg-sky-50/40' : ''}`}>
@@ -115,6 +115,7 @@ export function Indicator({ icon: Icon, label, tone, main, mainTone = 'text-slat
         <div className={`truncate text-sm font-black ${mainTone}`}>{main}</div>
         {sub && <div className="mt-0.5 truncate text-[11px] text-slate-500">{sub}</div>}
       </div>
+      {action}
     </div>
   );
   return to ? <Link to={to}>{body}</Link> : body;
@@ -129,6 +130,27 @@ function DueIndicator({ task }: { task: any }) {
       main={shortDate(task.dueDate) ?? 'غير محدد'}
       mainTone={task.dueDate ? (status?.tone === 'overdue' && !TERMINAL.has(task.status) ? 'text-rose-600' : 'text-slate-800') : 'text-slate-400'}
       sub={status ? status.label : undefined}
+    />
+  );
+}
+
+/** A task waiting for follow-up is planned by its follow-up date (DEC-006 D36), so that date leads. */
+function FollowUpIndicator({ task, onEdit }: { task: any; onEdit?: () => void }) {
+  const status = getExpectedDateStatus(task.expectedDate);
+  const reached = status && status.daysOffset <= 0 ? status : null;
+  const required = shortDate(task.dueDate);
+  return (
+    <Indicator
+      icon={CalendarDays} label="موعد المتابعة" tone="bg-indigo-100 text-indigo-700"
+      main={shortDate(task.expectedDate) ?? 'لم يُحدَّد موعد متابعة'}
+      mainTone={!task.expectedDate ? 'text-slate-400' : reached ? reached.textClass : 'text-slate-800'}
+      sub={[reached?.shortLabel, required && `المطلوب أصلاً: ${required}`].filter(Boolean).join(' · ') || undefined}
+      action={onEdit && (
+        <button type="button" onClick={onEdit}
+          className="shrink-0 self-start rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-sky-700 transition-colors hover:border-sky-300 hover:bg-sky-50">
+          {task.expectedDate ? 'تغيير الموعد' : 'تحديد الموعد'}
+        </button>
+      )}
     />
   );
 }
@@ -184,15 +206,18 @@ export function ExpectedIndicator({ task }: { task: any }) {
   );
 }
 
-export default function TaskOpsStrip({ task, activity, fourth }: { task: any; activity: any[]; fourth?: ReactNode }) {
+export default function TaskOpsStrip({ task, activity, fourth, onEditFollowUp }: {
+  task: any; activity: any[]; fourth?: ReactNode; onEditFollowUp?: () => void;
+}) {
+  const followUp = task.status === 'needs_follow_up';
   return (
     <section className="space-y-4 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
       <Journey task={task} activity={activity} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <DueIndicator task={task} />
+        {followUp ? <FollowUpIndicator task={task} onEdit={onEditFollowUp} /> : <DueIndicator task={task} />}
         <AttemptsIndicator task={task} />
         <VisitIndicator task={task} />
-        {fourth ?? <ExpectedIndicator task={task} />}
+        {fourth ?? (followUp ? <DueIndicator task={task} /> : <ExpectedIndicator task={task} />)}
       </div>
     </section>
   );

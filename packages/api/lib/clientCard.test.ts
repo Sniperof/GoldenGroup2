@@ -69,7 +69,7 @@ test('service cards require the linked device, its current owner and its service
 test('service list checks assignment, team, date, exact device and customer before loading a card', () => {
   const route = readFileSync(new URL('../routes/telemarketing.ts',import.meta.url), 'utf8');
   const scope = contactTaskSql + route.slice(route.indexOf('// Revalidate the exact task'),route.indexOf('const snapshot = await buildClientSnapshot'));
-  for (const predicate of ["taskList.status === 'closed'", "ot.status IN ('assigned', 'in_scheduling', 'scheduled')", 'ot.assigned_team_key = $4',
+  for (const predicate of ["taskList.status === 'closed'", "ot.status IN ('assigned', 'in_scheduling', 'scheduled', 'needs_follow_up')", 'ot.assigned_team_key = $4',
     'ot.assigned_for_date = $5::date','d.customer_id = ot.client_id','d.branch_id = ot.branch_id',
     'item.open_task_id, item.entity_id, taskList.branch_id', 'if (!current[0])']) assert.ok(scope.includes(predicate), predicate);
 });
@@ -80,7 +80,7 @@ test('the card accepts the exact state written when the list claims a task', () 
   assert.equal(claimed?.[1], 'in_scheduling');
   const guard = contactTaskSql;
   const states = guard.match(/ot\.status IN \(([^)]+)\)/)?.[1].split(',').map(s => s.trim());
-  assert.deepEqual(states, ["'assigned'", "'"+claimed?.[1]+"'", "'scheduled'"]);
+  assert.deepEqual(states, ["'assigned'", "'"+claimed?.[1]+"'", "'scheduled'", "'needs_follow_up'"]);
 });
 
 test('saved cards stay readable after booking, refusal or day close, never after withdrawal or a same-day transfer', async () => {
@@ -126,6 +126,25 @@ test('saved cards stay readable after booking, refusal or day close, never after
     db.exec("UPDATE open_tasks SET status='in_scheduling' WHERE id=7");
     const stmt = db.prepare(sql);
     const allowed = (closed = 0) => !!stmt.get({$1:7,$2:1,$3:2,$4:'T',$5:'day',$6:1,$7:0,$8:9,$9:closed});
+    assert.ok(allowed());
+    // Report 5: a follow-up recorded from the list keeps the card and its tasks readable.
+    db.exec("UPDATE open_tasks SET status='needs_follow_up' WHERE id=7");
+    assert.ok(allowed());
+    assert.deepEqual(ids(), [7]);
+    db.exec("UPDATE open_tasks SET assigned_team_key='other' WHERE id=7");
+    assert.ok(!allowed());
+    assert.deepEqual(ids(), []);
+    // Day close skips these tasks and writes no log row; the saved list still opens them.
+    db.exec("UPDATE contact_targets SET status='closed',closing_reason='plan_ended_manual' WHERE id=9; UPDATE contact_target_open_tasks SET link_status='closed' WHERE contact_target_id=9");
+    for (const status of ['needs_follow_up', 'completed', 'cancelled']) {
+      db.exec(`UPDATE open_tasks SET status='${status}',assigned_team_key='T',assigned_for_date='day' WHERE id=7`);
+      assert.ok(allowed(1), status);
+      db.exec("UPDATE open_tasks SET assigned_team_key=NULL,assigned_for_date=NULL WHERE id=7");
+      assert.ok(!allowed(1), `${status} withdrawn`);
+      db.exec("UPDATE open_tasks SET assigned_team_key='other',assigned_for_date='day' WHERE id=7");
+      assert.ok(!allowed(1), `${status} moved to another team`);
+    }
+    db.exec("UPDATE open_tasks SET status='in_scheduling',assigned_team_key='T',assigned_for_date='day' WHERE id=7; UPDATE contact_targets SET status='queued',closing_reason=NULL WHERE id=9; UPDATE contact_target_open_tasks SET link_status='queued' WHERE contact_target_id=9");
     assert.ok(allowed());
     db.exec("UPDATE open_tasks SET status='scheduled'; UPDATE contact_targets SET status='closed',closing_reason='booked',latest_visit_id=8");
     assert.ok(allowed());

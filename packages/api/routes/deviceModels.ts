@@ -989,15 +989,7 @@ router.post('/:id/discounts', requirePermission('devices.discounts.manage'), asy
   if (dupCheck.rows.length > 0) {
     return res.status(400).json({ error: 'في حملة بنفس الاسم لهاد الجهاز' });
   }
-  const overlapCheck = await pool.query(
-    `SELECT 1 FROM device_discounts
-     WHERE device_model_id = $1 AND start_date <= $3::date AND end_date >= $2::date
-     LIMIT 1`,
-    [req.params.id, startDate, endDate]
-  );
-  if (overlapCheck.rows.length > 0) {
-    return res.status(400).json({ error: 'يوجد خصم آخر يتداخل مع هذه الفترة الزمنية لنفس الجهاز' });
-  }
+  // Discounts of one device may run at the same time: every offer and contract stores the id of the one it uses.
   const pct = Math.max(0, Math.min(100, Number(percentage) || 0));
   const { rows } = await pool.query(
     `INSERT INTO device_discounts (device_model_id, label, percentage, start_date, end_date, created_by)
@@ -1094,17 +1086,6 @@ router.put('/:id/discounts/:discountId', requirePermission('devices.discounts.ma
     );
     if (dupCheck.rows.length > 0) {
       return res.status(400).json({ error: 'في حملة بنفس الاسم لهاد الجهاز' });
-    }
-  }
-  if (startDate && endDate) {
-    const overlapCheck = await pool.query(
-      `SELECT 1 FROM device_discounts
-       WHERE device_model_id = $1 AND start_date <= $3::date AND end_date >= $2::date AND id != $4
-       LIMIT 1`,
-      [req.params.id, startDate, endDate, req.params.discountId]
-    );
-    if (overlapCheck.rows.length > 0) {
-      return res.status(400).json({ error: 'يوجد خصم آخر يتداخل مع هذه الفترة الزمنية لنفس الجهاز' });
     }
   }
   const pct = percentage != null ? Math.max(0, Math.min(100, Number(percentage) || 0)) : undefined;

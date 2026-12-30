@@ -17,7 +17,7 @@ export const contactTaskSql = `SELECT 1 FROM open_tasks ot
                   OR (d.customer_id = ot.client_id AND d.branch_id = ot.branch_id))
              AND ($8::bigint IS NULL OR ct.id IS NOT NULL)
              AND (
-               (NOT $9::boolean AND ot.status IN ('assigned', 'in_scheduling', 'scheduled')
+               (NOT $9::boolean AND ot.status IN ('assigned', 'in_scheduling', 'scheduled', 'needs_follow_up')
                 AND ot.assigned_team_key = $4 AND ot.assigned_for_date = $5::date
                 AND (link.link_status IS NULL OR link.link_status IN ('ready','queued')))
                OR
@@ -29,11 +29,17 @@ export const contactTaskSql = `SELECT 1 FROM open_tasks ot
                   OR ct.closing_reason = 'manual_telemarketer'
                   OR (ct.closing_reason = 'tasks_cancelled' AND link.link_status = 'closed')
                   OR ($9::boolean AND ct.closing_reason IN ('plan_ended_manual','plan_ended_automatic')
-                      AND link.link_status = 'closed' AND EXISTS (
-                        SELECT 1 FROM task_activity_log history
-                        WHERE history.task_id = ot.id AND history.event_type = 'status_change'
-                          AND history.reason = ct.closing_reason AND history.created_at = ct.closed_at
-                          AND history.old_value IN ('assigned','in_scheduling')
+                      AND link.link_status = 'closed' AND (
+                        EXISTS (
+                          SELECT 1 FROM task_activity_log history
+                          WHERE history.task_id = ot.id AND history.event_type = 'status_change'
+                            AND history.reason = ct.closing_reason AND history.created_at = ct.closed_at
+                            AND history.old_value IN ('assigned','in_scheduling')
+                        )
+                        -- Day close skips these tasks: no log row, and they keep this
+                        -- team and day. A withdrawal clears both, so it stays denied.
+                        OR (ot.status IN ('needs_follow_up','completed','cancelled')
+                            AND ot.assigned_team_key = $4 AND ot.assigned_for_date = $5::date)
                       ))
                 ))
              )`;
@@ -83,7 +89,7 @@ export const contactTasksSql = `SELECT DISTINCT ot.id, ot.task_type AS "taskType
         AND ot.branch_id = $3 AND (NOT $4::boolean OR ot.task_type = 'device_demo')
         AND ((i.contact_target_id = $5) OR ($5::bigint IS NULL AND i.id = $6))
         AND ot.assigned_team_key = tl.team_key AND ot.assigned_for_date = tl.date::date
-        AND ot.status IN ('assigned','in_scheduling','scheduled','waiting_execution')
+        AND ot.status IN ('assigned','in_scheduling','scheduled','waiting_execution','needs_follow_up')
         AND (i.contact_target_id IS NULL OR EXISTS (
           SELECT 1 FROM contact_target_open_tasks link
           WHERE link.contact_target_id = i.contact_target_id AND link.open_task_id = ot.id

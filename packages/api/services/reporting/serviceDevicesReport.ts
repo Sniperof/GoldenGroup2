@@ -323,7 +323,8 @@ export function buildServiceDevicesQuery(
           AND ${VISIT_TASK_DEVICE_MATCH_SQL}
           AND task.source_open_task_id IS NOT NULL
       ) task_source
-      JOIN financial_movements movement ON movement.kind = 'payment' AND (
+      JOIN financial_movements movement ON movement.kind = 'payment'
+        AND NOT EXISTS (SELECT 1 FROM financial_movements undone WHERE undone.reverses_id = movement.id) AND (
         (movement.source_id = task_source.source_open_task_id
           AND movement.source_type IN ('emergency_maintenance', 'periodic_maintenance', 'installation', 'golden_warranty'))
         -- Golden-warranty payments are keyed by the warranty, which records the offer task

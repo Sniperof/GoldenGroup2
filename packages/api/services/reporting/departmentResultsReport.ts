@@ -301,7 +301,8 @@ export function buildDepartmentResultsQuery(
       ) periodic ON TRUE
       LEFT JOIN LATERAL (
         SELECT COALESCE(SUM(movement.amount_syp) FILTER (
-                 WHERE movement.source_type NOT IN ${CONTRACT_MONEY_SOURCES_SQL}), 0)::numeric AS service_revenue,
+                 WHERE movement.source_type NOT IN ${CONTRACT_MONEY_SOURCES_SQL}
+                   AND NOT EXISTS (SELECT 1 FROM financial_movements undone WHERE undone.reverses_id = movement.id)), 0)::numeric AS service_revenue,
                COALESCE(SUM(movement.amount_syp) FILTER (
                  WHERE movement.source_type IN ${CONTRACT_MONEY_SOURCES_SQL}
                    AND EXISTS (

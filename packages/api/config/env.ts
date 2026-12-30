@@ -46,6 +46,10 @@ export const CORS_ORIGINS: string[] = process.env.CORS_ORIGINS
 // Override with UPLOADS_DIR=/var/lib/golden-crm/uploads in production.env.
 export const UPLOADS_DIR = process.env.UPLOADS_DIR || path.resolve(root, 'uploads');
 
+// Largest file the anonymous legacy POST /api/upload accepts (job photos/CVs).
+export const LEGACY_UPLOAD_MAX_BYTES =
+  (parseInt(process.env.LEGACY_UPLOAD_MAX_MB || '') || 25) * 1024 * 1024;
+
 // Unified media store (migration 423) — every device / branch / banner image,
 // video and catalogue lives here, sharded by the file's public id.
 // In production this MUST point outside the deploy directory so a release does
@@ -210,6 +214,12 @@ export const APP_RATE_MUTATION_WINDOW_S = parseInt(process.env.APP_RATE_MUTATION
 /** Service-request intake. */
 export const APP_RATE_INTAKE = parseInt(process.env.APP_RATE_INTAKE || '10');
 export const APP_RATE_INTAKE_WINDOW_S = parseInt(process.env.APP_RATE_INTAKE_WINDOW_S || '3600');
+/**
+ * Legacy POST /api/upload (job photos/CVs, two files per application). Kept
+ * loose because applicants on carrier NAT, or one office, share an address.
+ */
+export const APP_RATE_UPLOAD = parseInt(process.env.APP_RATE_UPLOAD || '60');
+export const APP_RATE_UPLOAD_WINDOW_S = parseInt(process.env.APP_RATE_UPLOAD_WINDOW_S || '600');
 /** Reads (status, types, catalog, areas) — generous, just anti-scrape. */
 export const APP_RATE_READ = parseInt(process.env.APP_RATE_READ || '120');
 export const APP_RATE_READ_WINDOW_S = parseInt(process.env.APP_RATE_READ_WINDOW_S || '60');

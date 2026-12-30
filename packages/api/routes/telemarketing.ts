@@ -1420,6 +1420,7 @@ router.get(
         return res.json({
           edit, calllog: scope.can('clients.call_log.view'),
           devices: ['clients.devices.view','installed_devices.view','contracts.view_list'].some(scope.can),
+          visits: ['clients.visits.view','field_visits.view'].some(scope.can),
           purchase: scope.can('clients.purchase_history.view'), gifts: scope.can('contract_gifts.view'),
           account: scope.can('clients.account_statement.view'), openTasks: scope.can('open_tasks.view'),
           lifecycle: scope.can('clients.lifecycle.view'),

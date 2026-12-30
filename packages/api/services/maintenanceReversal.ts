@@ -86,6 +86,8 @@ export async function inspectMaintenance(db:Db,id:number,resultId:number,lock:bo
  if(row.dependency) blocked('نتيجة لاحقة مرتبطة','result',row.dependency);
  const ownParts=added(before.parts,after.parts);
  const due=added(before.installments,after.installments);
+ // The money received inside this result. Collections of an installment belong to their own task.
+ const ownPayments=added(before.paymentEntries,after.paymentEntries);
  if(reverting){
    if(detail.installmentIds&&!same(detail.installmentIds,due.map(i=>Number(i.id))))stop('تغيرت مراجع استحقاقات المحاولة');
    if(!same(detail.links.map((p:any)=>Number(p.id)),ownParts.map(p=>Number(p.id))))stop('تغيرت مراجع قطع المحاولة');
@@ -144,8 +146,8 @@ export async function inspectMaintenance(db:Db,id:number,resultId:number,lock:bo
           blocked('قبض على القسط، يلزم قرار المالية بشأن ارتباط الدفعة وأي فائض','installment',i.id);
      }
    }
-   if(detail.paid>0 || added(before.paymentEntries,after.paymentEntries).length)
-     issues.push('قبض فعلي مرتبط بالمحاولة، يلزم حفظ الدفعة وتسوية ارتباطها لدى المالية قبل العكس');
+   if(ownPayments.some(p=>Number(p.visit_task_result_id)!==resultId||p.installment_id!=null||p.reverses_entry_id!=null)
+     ||ownPayments.reduce((s,p)=>s+Number(p.amount_syp),0)!==Number(detail.paid??0)) stop('تعذر إثبات دفعات المحاولة');
    if(created.workshopRetrievals.length||created.supersededPeriodicTaskIds.length||created.followUpTaskIds.length)
      issues.push('توجد عملية ورشة أو مهمة مرتبطة تحتاج معالجة مستقلة');
    if(!same(before.problems,after.problems)) issues.push('تغيّر سجل الأعطال ويحتاج معالجة مرتبطة');
@@ -171,7 +173,7 @@ export async function inspectMaintenance(db:Db,id:number,resultId:number,lock:bo
  for(const k of ['preState','postState','device','periodicPayload','action','costs','problems','parts','installedParts','visitTaskStatus',...(reverting?['paymentEntries','installments','movementIds']:[])]){
     if(!same(after[k],now[k])) stop('تغير أثر لاحق يمنع استعادة السجل ('+k+')');
  }
- return {before,after,detail,row,ownParts,due,created};
+ return {before,after,detail,row,ownParts,due,ownPayments,created};
 }
 
 async function restore(db:Db,table:string,old:any,current:any,allowed?:string[]){
@@ -191,16 +193,19 @@ async function restore(db:Db,table:string,old:any,current:any,allowed?:string[])
 
 export async function reverseMaintenance(db:PoolClient,id:number,target:ResultRevertTarget,reason:string,userId:number){
  const resultId=target.resultId;
- const {before,after,detail,row,ownParts,due,created}=await inspectMaintenance(db,id,resultId,true,true);
+ const {before,after,detail,row,ownParts,due,ownPayments,created}=await inspectMaintenance(db,id,resultId,true,true);
  if(Number(row.attempt)!==target.visitTaskId) stop('المحاولة غير متطابقة');
  const movementIds=after.movementIds.filter((m:number)=>!before.movementIds.includes(m));
  const {rows:moves}=await db.query(`SELECT * FROM financial_movements WHERE id=ANY($1::bigint[]) FOR UPDATE`,[movementIds]);
- if(moves.length!==movementIds.length || moves.some(m=>m.kind!=='charge'||Number(m.source_id)!==id||
-    !(m.source_type===row.task_type&&Number(m.source_ref_id)===Number(detail.chargeRef)
-      || m.source_type==='maintenance_installment'&&due.some(i=>Number(i.id)===Number(m.source_ref_id))))
-    ||moves.reduce((s,m)=>s+Number(m.amount_syp),0)!==Number(detail.total)) stop('تعذر إثبات ملكية الاستحقاقات');
+ const ofAttempt=(m:any)=>m.source_type===row.task_type&&Number(m.source_ref_id)===Number(detail.chargeRef);
+ const sumOf=(kind:string)=>moves.filter(m=>m.kind===kind).reduce((s,m)=>s+Number(m.amount_syp),0);
+ if(moves.length!==movementIds.length || moves.some(m=>Number(m.source_id)!==id||
+    !(m.kind==='payment'&&ofAttempt(m)
+      || m.kind==='charge'&&(ofAttempt(m)
+        || m.source_type==='maintenance_installment'&&due.some(i=>Number(i.id)===Number(m.source_ref_id)))))
+    ||sumOf('charge')!==Number(detail.total)||sumOf('payment')!==Number(detail.paid??0)) stop('تعذر إثبات ملكية الاستحقاقات');
  const {rows:[op]}=await db.query(`INSERT INTO task_result_effects(visit_task_result_id,effect_type,payload)
- VALUES($1,'maintenance_reversal',$2::jsonb) RETURNING id`,[resultId,JSON.stringify({applicationEffectId:row.effect,userId,reason,movementIds})]);
+ VALUES($1,'maintenance_reversal',$2::jsonb) RETURNING id`,[resultId,JSON.stringify({applicationEffectId:row.effect,userId,reason,movementIds,reversedPaid:Number(detail.paid??0)})]);
  const operationId=Number(op.id);
  await db.query("SELECT set_config('app.change_context','result_revert',true),set_config('app.reference_id',$1,true),set_config('app.change_reason',$2,true)",[String(operationId),reason]);
  for(const task of created.nextPeriodicTaskIds){
@@ -213,9 +218,18 @@ export async function reverseMaintenance(db:PoolClient,id:number,target:ResultRe
  for(const m of moves){
     const reversed=await db.query(`INSERT INTO financial_movements(client_id,occurred_at,kind,amount_syp,currency,source_type,source_id,source_ref_id,
       contract_id,description,occurred_branch_id,recorded_by,reverses_id)
-      SELECT client_id,now(),'discount',amount_syp,currency,source_type,source_id,NULL,contract_id,$2,occurred_branch_id,$3,id
-      FROM financial_movements WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM financial_movements WHERE reverses_id=$1)`,[m.id,'عكس استحقاق صيانة · '+reason,userId]);
-    if(!reversed.rowCount) stop('سبق عكس الاستحقاق');
+      SELECT client_id,now(),$4,amount_syp,currency,source_type,source_id,NULL,contract_id,$2,occurred_branch_id,$3,id
+      FROM financial_movements WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM financial_movements WHERE reverses_id=$1)`,
+      [m.id,(m.kind==='payment'?'عكس دفعة صيانة · ':'عكس استحقاق صيانة · ')+reason,userId,m.kind==='payment'?'refund':'discount']);
+    if(!reversed.rowCount) stop('سبق عكس الحركة المالية');
+ }
+ // The receipt entries stay; each one gets an opposite entry (same shape as a reversed collection).
+ for(const p of ownPayments){
+   const {id:entryId,created_at:_createdAt,...entry}=p;
+   const mirror:Record<string,unknown>={...entry,entry_type:'refund',reverses_entry_id:entryId,notes:'عكس دفعة صيانة — السبب: '+reason};
+   const cols=Object.keys(mirror);
+   await db.query('INSERT INTO emergency_payment_entries('+cols.join(',')+') SELECT '+cols.map(c=>'r.'+c).join(',')
+     +' FROM jsonb_populate_record(NULL::emergency_payment_entries,$1::jsonb) r',[JSON.stringify(mirror)]);
  }
  for(const i of due) await db.query('DELETE FROM emergency_installments WHERE id=$1 AND open_task_id=$2',[i.id,id]);
  for(const [table,rows] of [['device_installed_parts',added(before.installedParts,after.installedParts)],['emergency_result_parts',ownParts]] as const){
@@ -230,9 +244,15 @@ export async function reverseMaintenance(db:PoolClient,id:number,target:ResultRe
      if(!voided.rowCount) stop('تعذر إثبات القراءة');
    }
  }
+ // The payment entries hang on the invoice row (ON DELETE CASCADE): when this attempt created it, empty it instead of deleting it.
+ const keepInvoice=!before.costs&&ownPayments.length>0;
  await restore(db,'open_task_periodic_payload',before.periodicPayload,after.periodicPayload,['commitment_status','commitment_visit_date','commitment_grace_days','commitment_source','commitment_classified_at']);
- await restore(db,'open_tasks',before.task,after.task,['status','expected_date','priority','last_waiting_status','cancellation_reason','em_pre_state_id','em_post_state_id','em_action_id','em_costs_id']);
- await restore(db,'emergency_result_costs',before.costs,after.costs);
+ await restore(db,'open_tasks',before.task,after.task,['status','expected_date','priority','last_waiting_status','cancellation_reason','em_pre_state_id','em_post_state_id','em_action_id',...(keepInvoice?[]:['em_costs_id'])]);
+ if(keepInvoice) await restore(db,'emergency_result_costs',{...Object.fromEntries(Object.keys(after.costs).map(k=>[k,null])),
+   id:after.costs.id,open_task_id:id,final_decision:'needs_followup',created_at:after.costs.created_at,recorded_by:after.costs.recorded_by,
+   labor_cost:0,parts_cost:0,total_cost:0,collected_amount:0,transport_fee:0,assembly_fee:0,discount_percentage:0,
+   has_first_payment:false,installments_confirmed:false,updated_at:after.costs.updated_at},after.costs);
+ else await restore(db,'emergency_result_costs',before.costs,after.costs);
  await restore(db,'emergency_maintenance_actions',before.action,after.action);
  await db.query('UPDATE visit_tasks SET status=$2,updated_at=now() WHERE id=$1',[row.attempt,before.visitTaskStatus]);
  await db.query(`INSERT INTO task_activity_log(task_id,event_type,performed_by,old_value,new_value,reason,reference_id,context,created_at)

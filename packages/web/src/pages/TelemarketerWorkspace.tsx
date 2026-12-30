@@ -34,7 +34,7 @@ import { DevicesTab } from './clientProfile/DevicesTab';
 import { PurchaseHistoryTab } from './clientProfile/PurchaseHistoryTab';
 import { AccountStatementTab } from './clientProfile/AccountStatementTab';
 import GiftsTab from './clientProfile/GiftsTab';
-import { ProfileTabsBar, PROFILE_TABS } from './ClientProfile';
+import { ProfileTabsBar, PROFILE_TABS, VisitsTab } from './ClientProfile';
 import LifecycleTab from './clientProfile/LifecycleTab';
 import { ContactReadContext } from '../lib/contactRead';
 import ClientModal from '../components/ClientModal';
@@ -49,6 +49,7 @@ import type { TelemarketingOutcomeCode, GeoUnit } from '@golden-crm/shared';
 import { OUTCOME_MAP, getOutcomeMeta, normaliseOutcomeCode } from '@golden-crm/shared';
 import { buildGeoHierarchyLabel } from '../utils/addressUtils';
 import { getEntityContacts } from '../lib/contactUtils';
+import { matchesContactSearch } from '../lib/contactSearch';
 import { useAuthStore } from '../hooks/useAuthStore';
 import NewServiceRequestModal from '../components/service-requests/NewServiceRequestModal';
 
@@ -283,6 +284,8 @@ const getPriorityLabel = (priority: string | null | undefined) => {
 };
 
 // ─── Component ────────────────────────────────────────────────────────────────
+
+const TABS_LOAD_ERROR = 'تعذّر تحميل صلاحيات التبويبات';
 
 export default function TelemarketerWorkspace() {
     // Candidate rows for the entities on today's task list. Fetched by id — this
@@ -559,6 +562,8 @@ export default function TelemarketerWorkspace() {
         classKey: 'FOP' | 'OP' | 'LEAD' | null;
         ratingKey: string | null;
         ownershipLabel: string | null;
+        /** Every saved number, for the search box; the queue shows the main one. */
+        numbers: string[];
     }
     const cardData = useMemo(() => {
         const m = new Map<string, CardComputed>();
@@ -619,6 +624,7 @@ export default function TelemarketerWorkspace() {
                 classKey,
                 ratingKey,
                 ownershipLabel,
+                numbers: [cg.mobile, ...(rec ? getEntityContacts(rec).map(contact => contact.number) : [])],
             });
         });
         return m;
@@ -697,12 +703,9 @@ export default function TelemarketerWorkspace() {
             });
         }
         if (searchQuery) {
-            const q = searchQuery.toLowerCase();
             result = result.filter(cg => {
                 const d = cardData.get(cg.key);
-                return cg.name.toLowerCase().includes(q)
-                    || (d?.attrs.fullName || '').toLowerCase().includes(q)
-                    || (cg.mobile && cg.mobile.toLowerCase().includes(q));
+                return matchesContactSearch(searchQuery, [cg.name, d?.attrs.fullName], d?.numbers ?? [cg.mobile]);
             });
         }
         // Six advanced filters
@@ -877,6 +880,10 @@ export default function TelemarketerWorkspace() {
         : undefined, [selectedCustomer?.entityType, activeTaskList?.id, selectedCustomer?.primaryItem.id]);
     const [rights, setRights] = useState<{ key: string; tabs: Record<string, boolean> } | null>(null);
     const allowedTabs = rights?.key === cardContext ? rights.tabs : undefined;
+    // A message belongs to the customer it was raised for. Not cleared on a data
+    // refresh, which would hide a save error of the same customer.
+    useEffect(() => { setCallLogSaveError(null); },
+        [activeTaskList?.id, selectedCustomer?.entityType, selectedCustomer?.entityId]);
     useEffect(() => {
         setActiveTab('card');
         setEditor(null);
@@ -884,8 +891,12 @@ export default function TelemarketerWorkspace() {
         if (!contact) return;
         const controller = new AbortController();
         api.contactView<Record<string, boolean>>(contact, 'tabs', controller.signal)
-            .then(tabs => { if (!controller.signal.aborted) setRights({ key: cardContext, tabs }); })
-            .catch(() => { if (!controller.signal.aborted) setCallLogSaveError('تعذّر تحميل صلاحيات التبويبات'); });
+            .then(tabs => {
+                if (controller.signal.aborted) return;
+                setRights({ key: cardContext, tabs });
+                setCallLogSaveError(message => message === TABS_LOAD_ERROR ? null : message);
+            })
+            .catch(() => { if (!controller.signal.aborted) setCallLogSaveError(TABS_LOAD_ERROR); });
         return () => controller.abort();
     }, [contact, cardContext, selectedClientDetailReloadKey]);
     async function openClientEditor() {
@@ -1099,7 +1110,7 @@ export default function TelemarketerWorkspace() {
     }, [entityDetails, selectedCustomer]);
     const tabs = [
         { id: 'card', label: 'بطاقة الزبون', icon: User },
-        ...PROFILE_TABS.filter(tab => ['calllog', 'devices', 'purchase_history', 'gifts', 'account_statement'].includes(tab.id))
+        ...PROFILE_TABS.filter(tab => ['calllog', 'visits', 'devices', 'purchase_history', 'gifts', 'account_statement'].includes(tab.id))
             .map(tab => ({ ...tab, id: tab.id === 'purchase_history' ? 'purchase' : tab.id === 'account_statement' ? 'account' : tab.id })),
         { id: 'openTasks', label: 'المهام المفتوحة', icon: Layers },
         ...PROFILE_TABS.filter(tab => tab.id === 'lifecycle'),
@@ -1950,6 +1961,7 @@ export default function TelemarketerWorkspace() {
                             </>
                                     );
                                     if (activeTab === 'calllog') return clientForTabs ? <CustomerCallLog customerId={clientForTabs.id} canEdit={canEditCalls && !isCtClosedForSelected && !isLockedByOtherForSelected} /> : onlyClients;
+                                    if (activeTab === 'visits') return clientForTabs ? <VisitsTab client={clientForTabs} /> : onlyClients;
                                     if (activeTab === 'devices') return clientForTabs ? <DevicesTab client={clientForTabs} /> : onlyClients;
                                     if (activeTab === 'purchase') return clientForTabs ? <PurchaseHistoryTab client={clientForTabs} /> : onlyClients;
                                     if (activeTab === 'gifts') return clientForTabs ? <GiftsTab client={clientForTabs} /> : onlyClients;

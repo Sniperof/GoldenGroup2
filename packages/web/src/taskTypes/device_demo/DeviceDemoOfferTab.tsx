@@ -2,7 +2,7 @@
 // a card per offer — device and offer type, the total in large type, the
 // discount, the client's reply as a badge, and the closing state at the
 // bottom. A rejected offer is faded.
-import { labelOf } from '@golden-crm/shared';
+import { discountPercentLabel, labelOf } from '@golden-crm/shared';
 import { Link } from 'react-router-dom';
 import { Monitor, ShoppingCart } from '../../components/ui/icons';
 import { formatMoney } from '../../components/tasks/shared';
@@ -69,7 +69,7 @@ export default function DeviceDemoOfferTab({ data }: { data: TaskDetailData }) {
               <div className="text-[11px] font-bold text-slate-400">الإجمالي</div>
               <div className="text-2xl font-black text-slate-800">{formatMoney(offer?.totalAmount, offer?.currency)}</div>
               <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-slate-500">
-                <span>الحسم: {discount > 0 ? <span className="font-bold text-rose-600">{discount}%</span> : '—'}</span>
+                <span>الحسم: {discount > 0 ? <span className="font-bold text-rose-600">{discountPercentLabel(discount)}</span> : '—'}</span>
                 {offer?.offerType === 'installment' && <span>الدفعة الأولى: {formatMoney(offer?.firstPaymentAmount, offer?.currency)}</span>}
               </div>
             </div>

@@ -33,6 +33,7 @@ export interface FinanceInput {
   downPayment?: number | string | null;
   installmentsCount?: number | null;
   discountAmount?: number | null;
+  lineItems?: { itemType?: string | null; totalPrice?: number | string | null }[] | null;
   paymentEntries: FinancePaymentEntry[];
   installments: FinanceInstallment[];
 }
@@ -46,8 +47,10 @@ export interface ContractFinance {
   signingPaid: number;
   /** What the summary shows as the down payment, or null when there is none. */
   downPaymentShown: number | null;
-  /** Fees / additions on top of the base price (final − base + discount). */
+  /** Fees and accessories recorded as contract lines, within what was added to the base price. */
   extras: number;
+  /** Added to the base price with no fee or accessory line behind it (the device was sold above its list price). */
+  priceDifference: number;
   /** Text for the installments line, or null when not an installment contract. */
   installmentsSummary: string | null;
   /**
@@ -145,7 +148,12 @@ export function computeContractFinance(input: FinanceInput, today: Date = new Da
   const declaredDown = num(input.downPayment);
   const downPaymentShown = declaredDown > 0 ? declaredDown : signingPaid > 0 ? signingPaid : null;
 
-  const extras = Math.max(0, finalPrice - basePrice + num(input.discountAmount));
+  const aboveBase = Math.max(0, finalPrice - basePrice + num(input.discountAmount));
+  const addedLines = (input.lineItems ?? [])
+    .filter((line) => line.itemType !== 'device')
+    .reduce((s, line) => s + num(line.totalPrice), 0);
+  const extras = Math.min(aboveBase, Math.max(0, addedLines));
+  const priceDifference = aboveBase - extras;
 
   const installmentsTotal = installments.reduce((s, i) => s + num(i.amountSyp), 0);
   // What the contract expected at signing = price − scheduled installments.
@@ -184,6 +192,7 @@ export function computeContractFinance(input: FinanceInput, today: Date = new Da
     signingPaid,
     downPaymentShown,
     extras,
+    priceDifference,
     installmentsSummary: summarizeInstallments(input, finalPrice, Math.max(declaredDown, signingPaid)),
     remaining,
     openInstallmentsDue,
