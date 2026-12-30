@@ -7,7 +7,7 @@ import {
   validateStageStatusTransition, isInterviewManagedTransition,
 } from '../domain/stageEngine.js';
 import { checkVacancyCapacity, checkDuplicate } from '../utils/applicationHelpers.js';
-import { sanitizeText } from '../utils/sanitize.js';
+import { isEmailAddress, sanitizeText } from '../utils/sanitize.js';
 import { insertReferrer } from '../repositories/applicationRepository.js';
 import { requirePermission, resolveTargetBranchId } from '../middleware/permission.js';
 import { authorize } from '../services/authorizationService.js';
@@ -358,7 +358,7 @@ router.post('/', requirePermission('jobs.applications.create'), async (req, res)
     if (!a.lastName?.trim()) return res.status(400).json({ error: 'اسم العائلة مطلوب' });
     if (!a.mobileNumber?.trim()) return res.status(400).json({ error: 'رقم الجوال مطلوب' });
     if (!/^\d{10,11}$/.test(a.mobileNumber)) return res.status(400).json({ error: 'رقم الجوال يجب أن يكون من 10 إلى 11 رقمًا' });
-    if (a.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a.email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح' });
+    if (a.email && !isEmailAddress(a.email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح' });
     if (!a.dob) return res.status(400).json({ error: 'تاريخ الميلاد مطلوب' });
     if (!a.gender) return res.status(400).json({ error: 'الجنس مطلوب' });
     if (!a.maritalStatus) return res.status(400).json({ error: 'الحالة الاجتماعية مطلوبة' });

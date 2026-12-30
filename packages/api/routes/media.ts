@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express';
 import multer from 'multer';
 import { requireAuth } from '../middleware/auth.js';
+import { singleFileUpload } from '../middleware/multipartUpload.js';
 import { storeMedia } from '../services/media/mediaService.js';
 import { MAX_UPLOAD_BYTES } from '../services/media/mediaStorage.js';
 import { toPublicAppError } from '../utils/appErrors.js';
@@ -9,11 +10,11 @@ const router = Router();
 
 // Memory storage, not diskStorage: the bytes must be sniffed and re-encoded
 // before anything is written, so multer must not put an unvalidated file on
-// disk first (the legacy /api/upload does exactly that).
-const upload = multer({
+// disk first.
+const upload = singleFileUpload({
   storage: multer.memoryStorage(),
-  limits: { files: 1, fileSize: MAX_UPLOAD_BYTES.video },   // per-kind caps applied after sniffing
-}).single('file');
+  maxFileBytes: MAX_UPLOAD_BYTES.video,   // per-kind caps applied after sniffing
+});
 
 function fail(res: Response, err: unknown, label: string) {
   const { status, body, isInternal } = toPublicAppError(err);

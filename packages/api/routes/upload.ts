@@ -1,5 +1,9 @@
+import fs from 'fs/promises';
+import path from 'path';
 import express from 'express';
-import { upload } from '../storage/uploader.js';
+import { describeUploadError } from '../middleware/multipartUpload.js';
+import { familyForExtension, inspectLegacyUpload } from '../storage/legacyUploadInspect.js';
+import { legacyUpload, publishLegacyUpload } from '../storage/uploader.js';
 
 const router = express.Router();
 
@@ -8,9 +12,12 @@ const router = express.Router();
  * /api/upload:
  *   post:
  *     tags: [System → Upload]
- *     summary: Upload a file (multipart/form-data)
- *     security:
- *       - bearerAuth: []
+ *     summary: Upload a recruitment photo or CV (multipart/form-data)
+ *     description: >
+ *       Anonymous and rate limited per IP, since job applicants have no account.
+ *       Accepts JPG, PNG, WebP, PDF, DOC and DOCX. The type is read from the
+ *       file content, which must match the filename extension.
+ *     security: []
  *     parameters:
  *       - in: header
  *         name: X-Branch-Id
@@ -43,17 +50,44 @@ const router = express.Router();
  *                   example: /uploads/filename.ext
  *       400:
  *         description: No file uploaded or invalid request
+ *       413:
+ *         description: File exceeds the size limit (25 MB by default)
+ *       415:
+ *         description: Unsupported file type, or content that does not match the extension
+ *       429:
+ *         description: Too many uploads from this address
  *       500:
  *         description: Server error
  */
-router.post('/', upload.single('file'), (req, res) => {
-  if (!req.file) {
-    res.status(400).json({ error: 'لم يتم رفع أي ملف' });
-    return;
-  }
+router.post('/', (req, res, next) => {
+  legacyUpload(req, res, async (uploadError: unknown) => {
+    if (uploadError) {
+      const rejection = describeUploadError(uploadError);
+      if (!rejection) return next(uploadError);
+      return res.status(rejection.status).json({ error: rejection.message, code: rejection.code });
+    }
+    const { file } = req;
+    if (!file) return res.status(400).json({ error: 'لم يتم رفع أي ملف', code: 'file_required' });
 
-  const url = `/uploads/${req.file.filename}`;
-  res.json({ url });
+    let name: string | null = null;
+    try {
+      const family = familyForExtension(path.extname(file.originalname));
+      if (family && family === await inspectLegacyUpload(file.path)) {
+        name = await publishLegacyUpload(file.path, file.originalname);
+      }
+    } catch (error) {
+      return next(error);
+    } finally {
+      await fs.rm(file.path, { force: true }).catch(() => undefined);
+    }
+    if (!name) {
+      return res.status(415).json({
+        error: 'نوع الملف غير مدعوم أو محتواه غير صالح. الأنواع المقبولة: JPG وPNG وWebP وPDF وWord',
+        code: 'unsupported_media_type',
+      });
+    }
+    return res.json({ url: `/uploads/${name}` });
+  });
 });
 
 export default router;

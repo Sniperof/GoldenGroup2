@@ -3,6 +3,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import pool from '../db.js';
 import { optionalAppAuth, requireAppAuth } from '../middleware/appAuth.js';
+import { describeUploadError, singleFileUpload } from '../middleware/multipartUpload.js';
 import { processUpload, storePrivateMedia } from '../services/media/mediaService.js';
 import { absolutePathFor } from '../services/media/mediaStorage.js';
 import { sendOtp, verifyOtp } from '../services/otp/otpService.js';
@@ -17,7 +18,7 @@ import {
 
 const router = Router();
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const upload = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: MAX_IMAGE_BYTES } }).single('file');
+const upload = singleFileUpload({ storage: multer.memoryStorage(), maxFileBytes: MAX_IMAGE_BYTES });
 
 function positive(value: unknown): number | null {
   const n = Number(value); return Number.isInteger(n) && n > 0 ? n : null;
@@ -34,11 +35,17 @@ router.get('/complaints/options', optionalAppAuth, (_req,res)=>res.json({
 }));
 
 router.post('/complaint-uploads', optionalAppAuth, (req, res) => upload(req, res, async (uploadError) => {
-  if (uploadError) return res.status((uploadError as any).code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: 'complaint_media_upload_failed' });
+  if (uploadError) {
+    const rejection = describeUploadError(uploadError);
+    return res.status(rejection?.status ?? 400).json({
+      error: 'complaint_media_upload_failed',
+      message: rejection?.message ?? 'تعذّر رفع الملف',
+    });
+  }
   try {
-    if (!req.file?.buffer) return res.status(400).json({ error: 'file_required' });
+    if (!req.file?.buffer) return res.status(400).json({ error: 'file_required', message: 'لم يتم رفع أي ملف' });
     const inspected = await processUpload(req.file.buffer, req.file.originalname);
-    if (inspected.kind !== 'image') return res.status(415).json({ error: 'complaint_images_only' });
+    if (inspected.kind !== 'image') return res.status(415).json({ error: 'complaint_images_only', message: 'يُقبل رفع الصور فقط' });
     const client = await pool.connect();
     let identity;
     try {

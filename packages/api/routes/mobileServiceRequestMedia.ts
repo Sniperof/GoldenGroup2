@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
 import pool from '../db.js';
+import { describeUploadError, singleFileUpload } from '../middleware/multipartUpload.js';
 import { UPLOADS_DIR } from '../storage/uploader.js';
 import { resolveMobileIntakeIdentity, type MobileIntakeIdentity } from '../services/serviceRequests/mobileIntakeIdentity.js';
 import { sendAppError } from '../utils/appErrors.js';
@@ -13,10 +14,23 @@ const DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
 const VIDEO_MAX_BYTES = 25 * 1024 * 1024;
 export const VIDEO_MAX_DURATION_MS = 8_000;
 
-export const mobileServiceRequestMediaUpload = multer({
+const parseUpload = singleFileUpload({
   storage: multer.memoryStorage(),
-  limits: { files: 1, fileSize: VIDEO_MAX_BYTES },
-}).single('file');
+  maxFileBytes: VIDEO_MAX_BYTES,
+});
+
+export function mobileServiceRequestMediaUpload(req: Request, res: Response, next: NextFunction) {
+  parseUpload(req, res, (uploadError: unknown) => {
+    if (!uploadError) return next();
+    const rejection = describeUploadError(uploadError);
+    if (!rejection) return next(uploadError);
+    return res.status(rejection.status).json({
+      error: rejection.code,
+      message: rejection.message,
+      ...(rejection.code === 'file_too_large' ? { details: { maximumBytes: VIDEO_MAX_BYTES } } : {}),
+    });
+  });
+}
 
 type MediaInspection = {
   mediaType: 'image' | 'video' | 'document';
@@ -106,21 +120,22 @@ export function inspectMobileServiceRequestMedia(buffer: Buffer): MediaInspectio
 export async function uploadMobileServiceRequestMedia(req: Request, res: Response) {
   let storagePath: string | null = null;
   try {
-    if (!req.file?.buffer?.length) return res.status(400).json({ error: 'file_required' });
+    if (!req.file?.buffer?.length) return res.status(400).json({ error: 'file_required', message: 'لم يتم رفع أي ملف' });
     const media = inspectMobileServiceRequestMedia(req.file.buffer);
-    if (!media) return res.status(415).json({ error: 'unsupported_or_invalid_media' });
+    if (!media) return res.status(415).json({ error: 'unsupported_or_invalid_media', message: 'نوع الملف غير مدعوم أو محتواه غير صالح' });
     if (media.mediaType === 'image' && req.file.size > IMAGE_MAX_BYTES) {
-      return res.status(413).json({ error: 'image_too_large', details: { maximumBytes: IMAGE_MAX_BYTES } });
+      return res.status(413).json({ error: 'image_too_large', message: 'حجم الصورة أكبر من المسموح', details: { maximumBytes: IMAGE_MAX_BYTES } });
     }
     if (media.mediaType === 'document' && req.file.size > DOCUMENT_MAX_BYTES) {
-      return res.status(413).json({ error: 'document_too_large', details: { maximumBytes: DOCUMENT_MAX_BYTES } });
+      return res.status(413).json({ error: 'document_too_large', message: 'حجم المستند أكبر من المسموح', details: { maximumBytes: DOCUMENT_MAX_BYTES } });
     }
     if (media.mediaType === 'video' && media.durationMs! <= 0) {
-      return res.status(400).json({ error: 'invalid_video_duration' });
+      return res.status(400).json({ error: 'invalid_video_duration', message: 'تعذّرت قراءة مدة الفيديو' });
     }
     if (media.mediaType === 'video' && media.durationMs! > VIDEO_MAX_DURATION_MS) {
       return res.status(422).json({
         error: 'video_duration_exceeded',
+        message: 'مدة الفيديو أطول من المسموح',
         details: { maximumDurationMs: VIDEO_MAX_DURATION_MS, actualDurationMs: media.durationMs },
       });
     }
