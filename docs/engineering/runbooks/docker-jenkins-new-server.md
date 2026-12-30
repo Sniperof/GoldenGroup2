@@ -249,18 +249,33 @@ docker compose exec -T db \
 
 > مرة وحدة فقط بعد أول نشر. السوبر ادمن يُنشأ بدون فرع — يُضاف الفرع من الواجهة بعد الدخول.
 
+لا توجد كلمة سر افتراضية. اختر كلمة سر قوية واحفظها بمدير كلمات السر.
+
+نفّذ هالسطر **لحاله**، واكتب كلمة السر واضغط Enter. ما رح تظهر على الشاشة ولا تنحفظ بسجل الأوامر:
+
 ```bash
-cd /home/Docker/golden-crm
-docker compose run --rm --no-deps \
-  app \
-  node ./node_modules/tsx/dist/cli.mjs packages/api/seed-superadmin.ts
+IFS= read -rsp 'Superadmin password: ' SUPERADMIN_INITIAL_PASSWORD
 ```
 
-بيانات الدخول الافتراضية:
-- **username:** `superadmin`
-- **password:** `Password123!`
+بعدها نفّذ الباقي من نفس الطرفية:
 
-> غيّر الباسورد فور الدخول الأول.
+```bash
+cd /home/Docker/golden-crm
+export SUPERADMIN_INITIAL_PASSWORD
+
+docker compose run --rm --no-deps \
+  -e SUPERADMIN_INITIAL_PASSWORD \
+  app \
+  node ./node_modules/tsx/dist/cli.mjs packages/api/seed-superadmin.ts
+
+unset SUPERADMIN_INITIAL_PASSWORD
+```
+
+بعدها ادخل باسم المستخدم `superadmin` وكلمة السر اللي اخترتها.
+
+> لا تحط `SUPERADMIN_INITIAL_PASSWORD` بملف `.env`، لأن حاويات التطبيق كلها بتقرأه.
+
+> إذا الحساب موجود، السكربت ما بيغيّر فيه شي، لا كلمة السر ولا غيرها. يعني ما بينفع لاسترجاع كلمة سر ضايعة.
 
 ---
 
@@ -433,7 +448,7 @@ docker compose -f /home/Docker/golden-crm/docker-compose.yml logs app --tail=20
 | nginx upstream | استخدم `app` (اسم الـ service) وليس `golden-crm-app` — هذا هو الاسم الصحيح على `proxy-net` |
 | nginx resolver | `resolver 127.0.0.11` مطلوب مع `set $upstream` حتى يعمل الـ reload بدون أخطاء |
 | IPv6 / healthcheck | Alpine يحلّ `localhost` كـ IPv6 — استخدم `127.0.0.1` دائماً في الـ healthcheck |
-| superadmin | شغّل سكريبته مرة وحدة بعد أول deploy فقط |
+| superadmin | شغّل سكريبته مرة وحدة بعد أول deploy، وكلمة السر من `SUPERADMIN_INITIAL_PASSWORD`. إعادة التشغيل ما بتغيّر حساب موجود |
 | Jenkins pipeline | inline script على Jenkins master — لا يوجد Jenkinsfile في الريبو |
 | Jenkins health check | يستخدم `docker exec` لأن Jenkins agent container لا يصل لـ nginx عبر `localhost` |
 | CI/CD | يبني ويعيد تشغيل `app` فقط — `db` لا تتأثر أبداً |

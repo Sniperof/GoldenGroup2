@@ -407,22 +407,26 @@ psql -U postgres -h localhost -d golden_crm_dev -c "SELECT display_name FROM rol
 
 ## الخطوة 8 — إنشاء حساب المدير الأول
 
+اختر كلمة مرور للحساب، ثم نفّذ من نفس الطرفية:
+
 ```powershell
+$env:SUPERADMIN_INITIAL_PASSWORD = 'كلمة_مرور_تختارها'
 pnpm --filter @golden-crm/api exec tsx seed-superadmin.ts
+Remove-Item Env:SUPERADMIN_INITIAL_PASSWORD
 ```
 
-ينشئ (أو يعيد ضبط) مستخدماً بصلاحيات كاملة:
+ينشئ مستخدماً بصلاحيات كاملة:
 
 | الحقل | القيمة |
 |---|---|
 | اسم المستخدم | `superadmin` |
-| كلمة المرور | `Password123!` |
+| كلمة المرور | القيمة التي وضعتها في `SUPERADMIN_INITIAL_PASSWORD` |
 | الدور | `SYSTEM_ADMIN` (`is_super_admin = true`) |
 | الفرع | لا شيء، الفروع تُنشأ من الواجهة |
 
-السكربت آمن للتكرار ولا يلمس أي بيانات أخرى. إن ظهر `SYSTEM_ADMIN role not found` فالخطوة 6 لم تكتمل.
+السكربت آمن للتكرار: إن كان الحساب موجوداً يتركه كما هو، بما فيه كلمة المرور، ولا يلمس أي بيانات أخرى. وإن ظهر `SUPERADMIN_INITIAL_PASSWORD is not set` فالمتغير غير مضبوط في هذه الطرفية. إن ظهر `SYSTEM_ADMIN role not found` فالخطوة 6 لم تكتمل.
 
-> كلمة المرور معروفة ومكتوبة في الكود؛ مقبولة محلياً فقط. في أي بيئة يصل إليها غيرك غيّرها فوراً بعد أول دخول.
+> لا توجد كلمة مرور افتراضية في الكود. لا تكتب كلمة المرور في ملف يُرفع إلى git.
 
 ---
 
@@ -476,13 +480,13 @@ VITE v6.x  ready in ... ms
 | الباك اند حي | افتح `http://localhost:3000/api/health` | `{"status":"ok"}` |
 | توثيق الـ API | افتح `http://localhost:3000/api-docs` | واجهة Swagger |
 | الفرونت اند | افتح `http://localhost:5000` | صفحة تسجيل الدخول |
-| الاتصال بين الطرفين + القاعدة | سجّل دخول بـ `superadmin` / `Password123!` | تدخل إلى لوحة التحكم |
+| الاتصال بين الطرفين + القاعدة | سجّل دخول بـ `superadmin` وكلمة المرور التي اخترتها في الخطوة 8 | تدخل إلى لوحة التحكم |
 | العربي سليم | افتح إدارة الأدوار | «مدير النظام» مكتوبة بشكل صحيح |
 
 اختبار الدخول من الطرفية مباشرة (بدون متصفح):
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/auth/login -ContentType "application/json" -Body '{"username":"superadmin","password":"Password123!"}'
+Invoke-RestMethod -Method Post -Uri http://localhost:3000/api/auth/login -ContentType "application/json" -Body '{"username":"superadmin","password":"كلمة_المرور_من_الخطوة_8"}'
 ```
 
 يجب أن يعيد كائناً فيه `token`.

@@ -73,7 +73,8 @@ test('a raw database message in a tRPC server failure is replaced, never shown',
 
 // Ratchet: the console bridge covers existing calls, but new code should use
 // `logger` (with fields) instead. The ceiling only goes down.
-const CONSOLE_CALL_CEILING = 436;
+// Hand-run scripts (dev-*, seed-*) print to a terminal and are not counted.
+const CONSOLE_CALL_CEILING = 323;
 
 test('no new console calls in the API (use logger)', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
@@ -83,7 +84,7 @@ test('no new console calls in the API (use logger)', () => {
       if (name === 'node_modules' || name === 'dist') continue;
       const full = path.join(dir, name);
       if (statSync(full).isDirectory()) walk(full);
-      else if (name.endsWith('.ts') && !name.endsWith('.test.ts')) {
+      else if (name.endsWith('.ts') && !name.endsWith('.test.ts') && !/^(dev|seed)-/.test(name)) {
         count += (readFileSync(full, 'utf8').match(/\bconsole\.(log|info|warn|error|debug)\(/g) ?? []).length;
       }
     }

@@ -21,6 +21,8 @@
  */
 
 import pool from './db.js';
+import { DATABASE_URL } from './config/env.js';
+import { assertLocalDevelopment } from './dev-local-only.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -61,6 +63,7 @@ async function main() {
 
   section('Environment Check');
   assertNotProduction();
+  assertLocalDevelopment(DATABASE_URL);
 
   const client = await pool.connect();
   try {
