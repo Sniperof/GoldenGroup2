@@ -399,6 +399,8 @@ export function buildServiceDuesQuery(
               SELECT p.id, p.created_at, p.amount_syp, p.method
                 FROM emergency_payment_entries p
                WHERE installment.kind = 'maintenance' AND p.costs_id = installment.costs_id
+                 AND p.entry_type = 'collection'
+                 AND NOT EXISTS (SELECT 1 FROM emergency_payment_entries undone WHERE undone.reverses_entry_id = p.id)
               UNION ALL
               SELECT p.id, p.received_at, p.amount_syp, p.method
                 FROM device_warranty_payments p

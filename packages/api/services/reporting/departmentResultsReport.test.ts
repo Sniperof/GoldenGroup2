@@ -99,7 +99,7 @@ test('sales count definitive contracts only, by stored family and stored points'
 
 test('the three money columns are cash and cannot double count', () => {
   const { sql } = buildDepartmentResultsQuery(GLOBAL_ACCESS, RANGE, { limit: 100 });
-  assert.match(sql, /WHERE movement\.source_type NOT IN \('contract', 'contract_installment', 'contract_payment'\)\), 0\)::numeric AS service_revenue/);
+  assert.match(sql, /WHERE movement\.source_type NOT IN \('contract', 'contract_installment', 'contract_payment'\)\s*\n\s*AND NOT EXISTS \(SELECT 1 FROM financial_movements undone WHERE undone\.reverses_id = movement\.id\)\), 0\)::numeric AS service_revenue/);
   // Receivables are contract money after the first payment: the first payment is the
   // one with no earlier payment, and it is already counted as «مبالغ مبيعات».
   assert.match(sql, /AND EXISTS \(\s*\n\s*SELECT 1 FROM financial_movements earlier[\s\S]*\(earlier\.occurred_at, earlier\.id\) < \(movement\.occurred_at, movement\.id\)/);

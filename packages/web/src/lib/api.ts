@@ -2592,7 +2592,7 @@ export const api = {
       ),
     /** DEC-023 D1/D2: the results «تراجع من هنا» will revert, newest first. */
     revertChain: (visitId: number, visitTaskId: number) =>
-      request<{ chain: Array<{ visitTaskId: number; taskType: string; label: string | null; resultId: number; revertible: boolean }> }>(
+      request<{ chain: Array<{ visitTaskId: number; taskType: string; label: string | null; resultId: number; revertible: boolean; reversedPaidSyp?: number }> }>(
         `/field-visits/${visitId}/tasks/${visitTaskId}/revert-chain`,
       ),
     /** DEC-023: «تراجع من هنا» — revert a task result (and its chain) of a completed visit. */

@@ -44,6 +44,7 @@ export function periodicMoneyLateral(person: ExecutedPersonColumn): string {
             ON movement.source_type = 'periodic_maintenance'
            AND movement.kind = 'payment'
            AND movement.source_id = executed.source_open_task_id
+           AND NOT EXISTS (SELECT 1 FROM financial_movements undone WHERE undone.reverses_id = movement.id)
          WHERE executed.${person} = row.id
            AND executed.task_type = 'periodic_maintenance'
       ) periodic_money ON TRUE`;

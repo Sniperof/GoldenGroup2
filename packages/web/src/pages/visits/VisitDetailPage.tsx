@@ -276,7 +276,7 @@ export default function VisitDetailPage() {
     const handleRevert = async (task: any) => {
         // D1/D2: show the chain the system will revert, newest first.
         setRevertPreviewError(null);
-        let chain: Array<{ label: string | null; taskType: string }> = [];
+        let chain: Array<{ label: string | null; taskType: string; reversedPaidSyp?: number }> = [];
         try { chain = (await api.fieldVisits.revertChain(visitId, Number(task.id))).chain; }
         catch (error) {
             setRevertPreviewError({
@@ -289,11 +289,15 @@ export default function VisitDetailPage() {
         const chainText = chain.length > 1
             ? `سيتراجع النظام بالترتيب: ${chain.map(link => link.label?.trim() || 'نوع مهمة غير محدد').join(' ← ')}. `
             : '';
+        const reversedPaid = chain.reduce((sum, link) => sum + Number(link.reversedPaidSyp ?? 0), 0);
+        const paidText = reversedPaid > 0
+            ? ` في هذه النتيجة دفعة صيانة بقيمة ${reversedPaid.toLocaleString('en-US')} ل.س: سيعكسها النظام بقيد معاكس في كشف حساب الزبون ويلغي إيصالها. هذا تصحيح للسجل فقط، ولا يعني إعادة المبلغ للزبون. سجّل الدفعة الصحيحة عند إعادة إدخال النتيجة.`
+            : '';
         // The reason is chosen from its list (migr 521) in a window that shows the chain.
         setRevertError('');
         setRevertTarget({
             task,
-            message: `${chainText}سيعكس النظام كل ما فعلته ${chain.length > 1 ? 'هذه النتائج' : 'هذه النتيجة'}، وتبقى المهام الموجودة قبل الزيارة فيها بانتظار نتيجة جديدة، والمهام التي أنشأتها النتائج تُلغى. النتائج القديمة تبقى في السجل.`,
+            message: `${chainText}سيعكس النظام كل ما فعلته ${chain.length > 1 ? 'هذه النتائج' : 'هذه النتيجة'}، وتبقى المهام الموجودة قبل الزيارة فيها بانتظار نتيجة جديدة، والمهام التي أنشأتها النتائج تُلغى. النتائج القديمة تبقى في السجل.${paidText}`,
         });
     };
 

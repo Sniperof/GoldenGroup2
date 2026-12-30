@@ -1533,6 +1533,8 @@ router.get('/:taskId/payment-entries', requirePermission(...MAINTENANCE_RESULT_R
          FROM emergency_payment_entries epe
          LEFT JOIN system_lists sl ON sl.id = epe.transfer_company_id
         WHERE epe.costs_id = $1 AND epe.installment_id IS NULL  -- upfront only; installment collections are their own receivable
+          AND epe.reverses_entry_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM emergency_payment_entries undone WHERE undone.reverses_entry_id = epe.id)
         ORDER BY epe.sort_order, epe.id`,
       [meta.costsId],
     );

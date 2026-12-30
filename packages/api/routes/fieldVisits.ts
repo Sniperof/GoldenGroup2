@@ -3621,15 +3621,19 @@ router.get('/:visitId/tasks/:taskId/revert-chain', requirePermission('field_visi
       return res.status(403).json({ error: 'ليست لديك صلاحية تعديل نتائج زيارات هذا الفرع' });
     }
     const chain = await loadRevertChain(pool, visitId, taskId);
+    const paidByResult=new Map<number,number>();
     for(const link of chain) if(isMaintenance(link.taskType)){
       if(!await allowsMaintenanceVisit(pool,authContext,visitId,'field_visits.edit_results'))return res.status(403).json({error:'الزيارة خارج نطاق صلاحيتك'});
       assertVisitEditable(state);
-      await inspectMaintenance(pool,link.openTaskId,link.resultId,false,true);
+      const {detail}=await inspectMaintenance(pool,link.openTaskId,link.resultId,false,true);
+      paidByResult.set(link.resultId,Number(detail.paid??0));
     }
     return res.json({
       chain: chain.map(link => ({
         ...link,
         revertible: Boolean(VISIT_REVERTIBLE_TASK_TYPES[link.taskType]) && link.journaled,
+        // The payment recorded inside a maintenance result: the revert reverses it.
+        reversedPaidSyp: paidByResult.get(link.resultId) ?? 0,
       })),
     });
   } catch (error) {

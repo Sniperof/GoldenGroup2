@@ -1630,6 +1630,7 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
               WHERE c.open_task_id = o.source_id
                 AND e.installment_id IS NULL
                 AND e.entry_type = 'collection'
+                AND NOT EXISTS (SELECT 1 FROM emergency_payment_entries undone WHERE undone.reverses_entry_id = e.id)
                 AND e.ref_rate IS NOT NULL
            ) spot ON o.source_type IN ('periodic_maintenance', 'emergency_maintenance') AND o.kind = 'payment'
          ${displayWhere}
