@@ -1644,8 +1644,10 @@ router.get('/:id/account-statement', requirePermission('clients.account_statemen
                              ELSE 0 END), 0) AS current_balance,
            -- Money actually received only: a discount (a write-off, a cancelled
            -- remainder, the reversal of a wrong charge) lowers the balance but is
-           -- never a payment.
-           COALESCE(SUM(CASE WHEN kind = 'payment' THEN amount_syp ELSE 0 END), 0) AS total_paid,
+           -- never a payment. A payment that was reversed was recorded by mistake,
+           -- so neither it nor its reversal counts.
+           COALESCE(SUM(amount_syp) FILTER (WHERE kind = 'payment' AND reverses_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM financial_movements undone WHERE undone.reverses_id = financial_movements.id)), 0) AS total_paid,
            COALESCE(SUM(CASE WHEN kind = 'charge' AND occurred_at > NOW() THEN amount_syp ELSE 0 END), 0) AS upcoming_total,
            GREATEST(COALESCE(SUM(CASE WHEN occurred_at < date_trunc('day', NOW())
                              THEN (CASE WHEN kind IN ('charge','refund') THEN amount_syp ELSE -amount_syp END)

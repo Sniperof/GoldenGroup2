@@ -365,7 +365,7 @@ export function buildServiceDuesQuery(
                 FROM contract_payment_entries p
                WHERE installment.kind = 'contract' AND p.installment_id = installment.id
               UNION ALL
-              SELECT p.amount_syp, p.created_at
+              SELECT CASE WHEN p.entry_type = 'refund' THEN -p.amount_syp ELSE p.amount_syp END, p.created_at
                 FROM emergency_payment_entries p
                WHERE installment.kind = 'maintenance' AND p.installment_id = installment.id
               UNION ALL

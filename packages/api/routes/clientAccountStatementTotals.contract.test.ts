@@ -4,10 +4,10 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('./clients.ts', import.meta.url), 'utf8');
 
-test('statement «إجمالي المدفوع» counts payments only, never discounts or reversals', () => {
-  const totalPaid = source.match(/COALESCE\(SUM\(CASE WHEN ([^)]*?) THEN amount_syp ELSE 0 END\), 0\) AS total_paid/);
+test('statement «إجمالي المدفوع» counts payments only, never discounts or reversed payments', () => {
+  const totalPaid = source.match(/COALESCE\(SUM\(amount_syp\) FILTER \(WHERE ((?:(?!FILTER)[\s\S])*?)\), 0\) AS total_paid/);
   assert.ok(totalPaid, 'total_paid expression not found');
-  assert.equal(totalPaid[1].trim(), "kind = 'payment'");
+  assert.match(totalPaid[1], /^kind = 'payment' AND reverses_id IS NULL\s+AND NOT EXISTS \(SELECT 1 FROM financial_movements undone WHERE undone\.reverses_id = financial_movements\.id\)$/);
 });
 
 test('a discount still lowers the running balance', () => {

@@ -163,6 +163,8 @@ test('maintenance and warranty installments read their own payments, tasks and s
   const { sql } = buildServiceDuesQuery(globalAccess, dates, { limit: 10 });
 
   assert.match(sql, /installment\.kind = 'maintenance' AND p\.installment_id = installment\.id/);
+  // A reversed collection restores the installment's balance instead of lowering it twice.
+  assert.match(sql, /CASE WHEN p\.entry_type = 'refund' THEN -p\.amount_syp ELSE p\.amount_syp END, p\.created_at\s+FROM emergency_payment_entries p/);
   assert.match(sql, /installment\.kind = 'warranty' AND p\.installment_id = installment\.id/);
   assert.match(sql, /installment\.kind = 'maintenance' AND task\.maintenance_installment_id = installment\.id/);
   assert.match(sql, /installment\.kind = 'warranty' AND task\.warranty_installment_id = installment\.id/);
